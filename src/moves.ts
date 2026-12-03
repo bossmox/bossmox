@@ -71,10 +71,18 @@ export function jobFor(job: JobView | null, who: { full: boolean; nodes: Set<str
   return { ...job, by: "Someone else", error: job.error ? "It stopped before finishing." : null, guests: job.guests.filter((g) => who.guests.has(g.id)).map(shownGuest) };
 }
 
+/** A node down on purpose (ADR 0045): runs on the other nodes go on without it while the majority holds. */
+export interface DownNode {
+  by: string;
+  at: number;
+  why: "shut down" | "maintenance";
+}
 export interface MoveRecord {
   /** By home node. */
   away: Record<string, Away>;
   job: JobView | null;
+  /** By node. An entry is dropped once its node is online and not in Proxmox's maintenance mode. */
+  down?: Record<string, DownNode>;
 }
 
 export const movesPath = (settingsFile: string) => path.join(path.dirname(settingsFile), "moves.json");
@@ -100,7 +108,8 @@ export function readMoves(file: string): MoveRecord {
         if (g.state === "moving" || g.state === "waiting") g.state = "failed";
       }
     }
-    return { away, job };
+    const down = raw.down && typeof raw.down === "object" ? raw.down : {};
+    return { away, job, down };
   } catch {
     return { away: {}, job: null };
   }

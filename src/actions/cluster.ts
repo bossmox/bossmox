@@ -203,6 +203,17 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
         return (deps) => runMoveOff(jobs.moveRecord, deps, name, who.username, moves, batch, self?.id);
       });
     },
+    // Mark a node down for maintenance, and end it (ADR 0045): confirmed with the node's name, root@pam only (in jobs).
+    "maintenance-on": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.startMaintenance(who, name);
+      return null;
+    },
+    "maintenance-off": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.endMaintenance(who, name);
+      return null;
+    },
     "move-home": async (name, who, body) => {
       if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "The move wasn't confirmed.");
       // The record of what's away is rewritten from what this account can see: one that can't see every guest would

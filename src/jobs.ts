@@ -4,15 +4,30 @@
  * against a fake Proxmox. The server only wires it: it passes Proxmox access and settings in through `JobsContext`.
  */
 import { networkInterfaces } from "node:os";
-import type { Session } from "./auth.js";
+import { AuthError, type Session } from "./auth.js";
+import { NODE_NAME } from "./checks.js";
 import { discForm } from "./create.js";
 import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cluster-net.js";
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
-import { readMoves, runMoveHome, runMoveOff, writeMoves, type MoveDeps } from "./moves.js";
+import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { rebootAndWait, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
-import { asEjected, discsStillIn, gbText, guestNeed, pendingDiscs, planMoves, room as roomFor, type Move, type MovePlan, type NodeRoom, type Pending, type RawPending, type RawPrecondition } from "./placement.js";
+import {
+  asEjected,
+  discsStillIn,
+  gbText,
+  guestNeed,
+  pendingDiscs,
+  planMoves,
+  room as roomFor,
+  type Move,
+  type MovePlan,
+  type NodeRoom,
+  type Pending,
+  type RawPending,
+  type RawPrecondition,
+} from "./placement.js";
 import type { Preferences } from "./preferences.js";
 import { PveError, type PveClient } from "./pve.js";
 import { drive, readRun, writeRun, type Choice, type Run, type RunDeps, type RunNode } from "./run.js";
@@ -107,9 +122,99 @@ export function createJobs(ctx: JobsContext) {
    */
   const keepNow = () => ctx.preferences().keepFreePct;
 
+  /** Nodes in Proxmox's HA maintenance mode, read live (ADR 0045). Unreadable (no HA, or no right to read it): none. */
+  async function haMaintenance(ticket: string): Promise<Set<string>> {
+    const r = await pve.get<{ manager_status?: { node_status?: Record<string, string> } }>("/cluster/ha/status/manager_status", ticket).catch(() => null);
+    return new Set(
+      Object.entries(r?.manager_status?.node_status ?? {})
+        .filter(([, s]) => s === "maintenance")
+        .map(([n]) => n),
+    );
+  }
+
+  const saveMoveRecord = () => {
+    try {
+      writeMoves(ctx.movesFile, moveRecord);
+    } catch (err) {
+      console.error("Couldn't save the move record:", (err as Error).message);
+    }
+  };
+
+  /**
+   * Nodes down on purpose (ADR 0045): shut down by a BossMox run or put in maintenance. An entry is dropped once its
+   * node is online and Proxmox doesn't show it in maintenance, so the record can't outlive what it describes.
+   */
+  async function downOnPurpose(ticket: string): Promise<Map<string, DownNode>> {
+    moveRecord.down ??= {};
+    const down = moveRecord.down;
+    if (!Object.keys(down).length) return new Map();
+    const [nodes, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null), haMaintenance(ticket)]);
+    if (nodes) {
+      let changed = false;
+      for (const name of Object.keys(down))
+        if (nodes.some((r) => r.node === name && r.status === "online") && !maint.has(name)) {
+          delete down[name];
+          changed = true;
+        }
+      if (changed) saveMoveRecord();
+    }
+    return new Map(Object.entries(down));
+  }
+
+  /** Turns Proxmox's HA maintenance mode on or off through a root console (no API for it, lab 2026-12-03), then reads it back (R4). */
+  async function setMaintenance(session: Session, node: string, on: boolean) {
+    if (!NODE_NAME.test(node)) throw new HttpError(400, "That server name isn't valid.");
+    const nodes = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket);
+    // The command works from any node; the node itself may be off when maintenance ends.
+    const at = nodes.find((r) => r.node === node && r.status === "online")?.node ?? nodes.find((r) => r.status === "online")?.node;
+    if (!at) throw new HttpError(400, "No node is online to run the command on.");
+    const proxy = await pve.post<TermProxy>(`/nodes/${enc(at)}/termproxy`, session);
+    const r = await runOnNode(ctx.shell(), at, session.ticket, proxy, `ha-manager crm-command node-maintenance ${on ? "enable" : "disable"} ${node}`, 2 * 60 * 1000);
+    if (r.exitCode !== 0) throw new HttpError(502, `Proxmox's ha-manager refused: ${r.tail.trim().split("\n").pop() ?? `exit code ${r.exitCode}`}`);
+    for (const until = Date.now() + 90_000; ; await new Promise((w) => setTimeout(w, 3000))) {
+      if ((await haMaintenance(session.ticket)).has(node) === on) return;
+      if (Date.now() > until)
+        throw new HttpError(502, `Proxmox took the command, but ${node} ${on ? "isn't listed in maintenance" : "is still listed in maintenance"} after 90 seconds. Check HA's status.`);
+    }
+  }
+
+  /** Mark a node down for maintenance (ADR 0045). The guests HA doesn't look after have to be off it first. */
+  async function startMaintenance(session: Session, node: string) {
+    if (session.username !== "root@pam")
+      throw new AuthError(403, "Only root@pam can put a node in maintenance: Proxmox only takes it from a root console, and gives other accounts a login prompt there.");
+    if (currentRun?.running || runState.starting || moveRecord.job?.running || moveJob.starting) throw new HttpError(409, "BossMox is moving guests or running a run. Wait for that to finish.");
+    if ((await haMaintenance(session.ticket)).has(node)) throw new HttpError(400, `${node} is already in maintenance.`);
+    const [vms, ha] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket), pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket).catch(() => null)]);
+    if (!ha) throw new HttpError(400, "BossMox couldn't read which guests HA looks after. Try again.");
+    const inHa = new Set(ha.map((r) => /^(?:vm|ct):(\d+)$/.exec(r.sid ?? "")?.[1]).filter(Boolean));
+    const left = vms.filter((r) => r.node === node && r.template !== 1 && (r.status === "running" || r.status === "paused") && !inHa.has(String(r.vmid)));
+    if (left.length)
+      throw new HttpError(
+        400,
+        `These still run on ${node} and HA doesn't look after them, so maintenance wouldn't move them: ${left.map((r) => r.name ?? `VM ${r.vmid}`).join(", ")}. Empty this node first.`,
+      );
+    // Written before the command (R15), so a BossMox restart part way still knows why the node is down.
+    moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "maintenance" } };
+    saveMoveRecord();
+    await setMaintenance(session, node, true);
+  }
+
+  async function endMaintenance(session: Session, node: string) {
+    if (session.username !== "root@pam") throw new AuthError(403, "Only root@pam can end maintenance: Proxmox only takes it from a root console.");
+    if (!(await haMaintenance(session.ticket)).has(node)) {
+      delete moveRecord.down?.[node];
+      saveMoveRecord();
+      throw new HttpError(400, `Proxmox doesn't list ${node} in maintenance. BossMox's record of it is cleared.`);
+    }
+    await setMaintenance(session, node, false);
+    delete moveRecord.down?.[node];
+    saveMoveRecord();
+  }
+
   async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
-    const resources = await pve.get<RawResource[]>("/cluster/resources", ticket);
-    const online = resources.filter((r) => r.type === "node" && r.status === "online" && (!only || r.node === from || r.node === only));
+    const [resources, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources", ticket), haMaintenance(ticket)]);
+    // Nothing is planned onto a node in maintenance (ADR 0045).
+    const online = resources.filter((r) => r.type === "node" && r.status === "online" && (r.node === from || !maint.has(r.node ?? "")) && (!only || r.node === from || r.node === only));
     const statuses = await Promise.all(online.map((n) => pve.get<RawStatus>(`/nodes/${enc(n.node ?? "")}/status`, ticket).catch(() => null)));
     const storagesOf = (node: string) =>
       Object.fromEntries(
@@ -312,46 +417,50 @@ export function createJobs(ctx: JobsContext) {
 
   async function loadRollingPlan(ticket: string, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
     const data = await ctx.loadOverview(ticket);
+    // A node down on purpose sits the run out instead of blocking it (ADR 0045); the vote checks still count it as gone.
+    const down = await downOnPurpose(ticket);
     const [cluster, tieBreaker, servers] = await Promise.all([
       section(pve.get<{ type?: string; quorate?: number }[]>("/cluster/status", ticket)),
       section(pve.get<{ State?: string }>("/cluster/config/qdevice", ticket)),
       Promise.all(
-        data.nodes.map(async (n): Promise<RollingInput> => {
-          if (!n.online) return { name: n.name, online: false, version: null, updates: null, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
-          const base = `/nodes/${encodeURIComponent(n.name)}`;
-          const [status, updates, active, checks, repos] = await Promise.all([
-            section(pve.get<RawStatus>(`${base}/status`, ticket)),
-            section(pve.get<RawUpdate[]>(`${base}/apt/update`, ticket)),
-            section(pve.get<RawTask[]>(`${base}/tasks?source=active`, ticket)),
-            section(pve.get<RawTask[]>(`${base}/tasks?typefilter=aptupdate&limit=1`, ticket)),
-            section(pve.get<RawRepositories>(`${base}/apt/repositories`, ticket)),
-          ]);
-          // A check that failed leaves a stale list; that node sits the run out instead of looking up to date (#55, #73).
-          const checkFailed = checks.available ? failedCheck(checks.value) : null;
-          const list = updates.available && !checkFailed ? groupUpdates(updates.value) : null;
-          // Each node that restarts is planned against the cluster as it is now: guests go home before the next one.
-          const evac =
-            list?.rebootNeeded && list.total > 0
-              ? await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct).catch((err: Error) => ({
-                  problems: [`BossMox couldn't plan the moves: ${err.message}`],
-                  ejectable: [],
-                }))
-              : { problems: [], ejectable: [] };
-          const cantMove = evac.problems.map((p) => `${n.name}: ${p}`);
-          const ejectable = (evac.ejectable ?? []).map((g) => ({ ...g, node: n.name }));
-          return {
-            name: n.name,
-            online: true,
-            version: status.available ? (status.value.pveversion?.split("/")[1] ?? null) : null,
-            updates: list ? list.total : null,
-            rebootNeeded: list?.rebootNeeded ?? false,
-            busy: buildRebootPlan(active, { available: false }).busy,
-            cantMove,
-            ejectable,
-            checkFailed,
-            releaseMismatch: releaseMismatch(n.name, repos.available ? repos.value : null),
-          };
-        }),
+        data.nodes
+          .filter((n) => n.online || !down.has(n.name))
+          .map(async (n): Promise<RollingInput> => {
+            if (!n.online) return { name: n.name, online: false, version: null, updates: null, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
+            const base = `/nodes/${encodeURIComponent(n.name)}`;
+            const [status, updates, active, checks, repos] = await Promise.all([
+              section(pve.get<RawStatus>(`${base}/status`, ticket)),
+              section(pve.get<RawUpdate[]>(`${base}/apt/update`, ticket)),
+              section(pve.get<RawTask[]>(`${base}/tasks?source=active`, ticket)),
+              section(pve.get<RawTask[]>(`${base}/tasks?typefilter=aptupdate&limit=1`, ticket)),
+              section(pve.get<RawRepositories>(`${base}/apt/repositories`, ticket)),
+            ]);
+            // A check that failed leaves a stale list; that node sits the run out instead of looking up to date (#55, #73).
+            const checkFailed = checks.available ? failedCheck(checks.value) : null;
+            const list = updates.available && !checkFailed ? groupUpdates(updates.value) : null;
+            // Each node that restarts is planned against the cluster as it is now: guests go home before the next one.
+            const evac =
+              list?.rebootNeeded && list.total > 0
+                ? await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct).catch((err: Error) => ({
+                    problems: [`BossMox couldn't plan the moves: ${err.message}`],
+                    ejectable: [],
+                  }))
+                : { problems: [], ejectable: [] };
+            const cantMove = evac.problems.map((p) => `${n.name}: ${p}`);
+            const ejectable = (evac.ejectable ?? []).map((g) => ({ ...g, node: n.name }));
+            return {
+              name: n.name,
+              online: true,
+              version: status.available ? (status.value.pveversion?.split("/")[1] ?? null) : null,
+              updates: list ? list.total : null,
+              rebootNeeded: list?.rebootNeeded ?? false,
+              busy: buildRebootPlan(active, { available: false }).busy,
+              cantMove,
+              ejectable,
+              checkFailed,
+              releaseMismatch: releaseMismatch(n.name, repos.available ? repos.value : null),
+            };
+          }),
       ),
     ]);
     const quorate: Section<boolean> = cluster.available ? { available: true, value: cluster.value.find((c) => c.type === "cluster")?.quorate === 1 } : { available: false };
@@ -490,19 +599,19 @@ export function createJobs(ctx: JobsContext) {
     const haBlock = restarts && members && ha ? haQuorumBlock(votes, members.length, ha.filter((r) => /^(vm|ct):/.test(r.sid ?? "")).length) : null;
     if (haBlock) blocked.push(haBlock);
     // Shut down a node (ADR 0045): a power action, root@pam only, and the nodes left on have to keep the majority.
-    if (kind === "shutdown") {
-      if (session.username !== "root@pam") blocked.push(`Only root@pam can shut a node down from BossMox. You're signed in as ${session.username || "another account"}.`);
+    if (kind === "shutdown" && session.username !== "root@pam") blocked.push(`Only root@pam can shut a node down from BossMox. You're signed in as ${session.username || "another account"}.`);
+    if (restarts) {
       const nodeList = await pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null);
-      if (!members || !nodeList) blocked.push("BossMox couldn't read the cluster's votes or which nodes are online, so it won't shut a node down. Try again.");
-      else {
-        const block = shutdownVoteBlock(
-          server,
-          members.map((m) => ({ name: String((m as Record<string, unknown>).node ?? (m as Record<string, unknown>).name ?? ""), votes: Number(m.quorum_votes ?? 1) })),
-          new Set(nodeList.filter((r) => r.status === "online").map((r) => r.node ?? "")),
-          { votes: qdevice?.State ? 1 : 0, connected: tieBreakerVotes(qdevice) },
-        );
-        if (block) blocked.push(block);
-      }
+      const memberVotes = (members ?? []).map((m) => ({ name: String((m as Record<string, unknown>).node ?? (m as Record<string, unknown>).name ?? ""), votes: Number(m.quorum_votes ?? 1) }));
+      const online = new Set((nodeList ?? []).filter((r) => r.status === "online").map((r) => r.node ?? ""));
+      if (kind === "shutdown" && (!members || !nodeList)) blocked.push("BossMox couldn't read the cluster's votes or which nodes are online, so it won't shut a node down. Try again.");
+      // The same count for every node that goes down in this run: a shutdown always, a restart while another node is
+      // down on purpose (Rocky 2026-12-03: other nodes may still restart "as long as the majority holds").
+      else if (members && nodeList && (kind === "shutdown" || memberVotes.some((m) => !online.has(m.name))))
+        for (const n of out.filter((x) => x.restart)) {
+          const block = shutdownVoteBlock(n.name, memberVotes, online, { votes: qdevice?.State ? 1 : 0, connected: tieBreakerVotes(qdevice) });
+          if (block) blocked.push(block);
+        }
     }
     const net = await readNetCheck(ticket);
     return {
@@ -574,7 +683,8 @@ export function createJobs(ctx: JobsContext) {
         ]);
         if (!status || !resources) return "BossMox can't tell whether the cluster is healthy.";
         if (status.some((c) => c.type === "cluster") && status.find((c) => c.type === "cluster")?.quorate !== 1) return "The cluster has lost its majority.";
-        const off = resources.filter((r) => r.status !== "online").map((r) => r.node);
+        const down = await downOnPurpose(t());
+        const off = resources.filter((r) => r.status !== "online" && !down.has(r.node ?? "")).map((r) => r.node);
         if (off.length) return `Waiting for these to come back online: ${off.join(", ")}.`;
         const busy = buildRebootPlan(active, { available: false }).busy;
         return busy.length ? `${node} is busy: ${busy.join(", ")}.` : null;
@@ -610,7 +720,12 @@ export function createJobs(ctx: JobsContext) {
         return { exitCode: r.exitCode, keptConfig: r.keptConfig, left };
       },
       restart: (node) => rebootAndWait(pve, session, node),
-      powerOff: (node) => shutdownAndWait(pve, session, node),
+      powerOff: (node) => {
+        // Recorded before the node is asked (R15), so runs on the others can go on while it's off.
+        moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "shut down" } };
+        saveMoveRecord();
+        return shutdownAndWait(pve, session, node);
+      },
       upgrade: (node) => (ctx.upgrade ? ctx.upgrade.run(session, node) : Promise.reject(new Error("This BossMox can't upgrade nodes."))),
       start: async (node, vm) => {
         // A node that has just come back can refuse for a few seconds.
@@ -800,6 +915,10 @@ export function createJobs(ctx: JobsContext) {
     loadRollingPlan,
     readNetCheck,
     batchFor,
+    downOnPurpose,
+    haMaintenance,
+    startMaintenance,
+    endMaintenance,
   };
 }
 export type Jobs = ReturnType<typeof createJobs>;

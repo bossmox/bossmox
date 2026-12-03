@@ -2086,7 +2086,8 @@ function renderServerDetail() {
   box.innerHTML = `
     <div class="head"><div><h2>${esc(S.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
-      <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Shut down</button></div></div>
+      <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${S.moves?.down?.[S.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(S.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(S.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
+    ${downLine(S.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],
       ["updates", d?.updates?.total ? `Updates (${d.updates.total})` : "Updates"],
@@ -2812,6 +2813,27 @@ async function followMoves(id, title) {
  * Empty this node (ADR 0044): every running guest moved to other nodes, nothing restarted, for maintenance. The plan
  * comes from the run planner, so it's the same room rules and the same answer about BossMox itself.
  */
+/** A node down on purpose (ADR 0045): what it is, since when, and by whom when this person may see that. */
+function downLine(server) {
+  const d = S.moves?.down?.[server];
+  if (!d) return "";
+  const who = d.by ? ` by ${esc(d.by)}` : "";
+  const when = d.at ? `, ${esc(new Date(d.at).toLocaleString())}` : "";
+  return d.why === "maintenance"
+    ? `<div class="advice"><div><b>In maintenance${who}${when}</b>Proxmox's HA keeps its guests off this node. Runs on the other nodes go on without it while the cluster keeps its majority.</div></div>`
+    : `<div class="advice"><div><b>Shut down on purpose${who}${when}</b>Runs on the other nodes go on without it while the cluster keeps its majority.</div></div>`;
+}
+/** Mark a node down for maintenance, or end it (ADR 0045). Confirmed with the node's name. */
+function askMaintenance(server, on) {
+  const word = server.toLowerCase();
+  const how = on
+    ? `Proxmox's HA maintenance mode moves the guests HA looks after off ${esc(server)} by itself, and keeps them off until maintenance ends. Guests HA doesn't look after have to be off it first: Empty this node moves them. Runs on the other nodes go on without it while the cluster keeps its majority. Only root@pam can do this, because Proxmox only takes it from a root console.`
+    : `HA brings back the guests it moved off ${esc(server)} by itself. Guests that Empty this node moved come back with Move everything back.`;
+  dialog(`<h3>${on ? `Put ${esc(server)} in maintenance?` : `End maintenance on ${esc(server)}?`}</h3><p>${how}</p>
+    <label class="field restartname"><span>Type ${esc(word)} to confirm</span><input id="rname" data-word="${esc(word)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-maintgo="${on ? "on" : "off"}:${esc(server)}" disabled>${on ? "Start maintenance" : "End maintenance"}</button></div>`);
+  $("#rname").focus();
+}
 async function openEmptyNode(server) {
   dialog(`<h3>Planning how to empty ${esc(server)}</h3><p>Reading what runs there and where it can go. This only reads.</p>`);
   let plan;
@@ -4653,6 +4675,16 @@ document.addEventListener("click", (e) => {
     return askMoveBack(d.moveback);
   }
   if (d.emptynode) return openEmptyNode(d.emptynode);
+  if (d.maint) {
+    const [on, server] = [d.maint.slice(0, d.maint.indexOf(":")), d.maint.slice(d.maint.indexOf(":") + 1)];
+    return askMaintenance(server, on === "on");
+  }
+  if (d.maintgo) {
+    const on = d.maintgo.startsWith("on:");
+    const server = d.maintgo.slice(d.maintgo.indexOf(":") + 1);
+    const confirm = $("#rname")?.value ?? "";
+    return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () => loadMoves().then(() => loadServer()));
+  }
   if (d.emptygo) {
     t.disabled = true;
     const server = d.emptygo;

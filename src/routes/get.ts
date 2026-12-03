@@ -286,7 +286,12 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
           .map(([node, a]) => [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: a.at, guests: stillAway(jobs.moveRecord, node, where) }] as const)
           .filter(([, a]) => a.guests.length > 0),
       );
-      return json(res, 200, { away, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
+      // Nodes down on purpose (ADR 0045): BossMox's record, plus any node Proxmox has in maintenance that it didn't record.
+      const [down, maint] = await Promise.all([jobs.downOnPurpose(session.ticket), jobs.haMaintenance(session.ticket)]);
+      const downView: Record<string, { why: string; by: string | null; at: number | null }> = {};
+      for (const [node, d] of down) downView[node] = { why: d.why, by: admin || d.by === session.username ? d.by : "Someone else", at: d.at };
+      for (const node of maint) downView[node] ??= { why: "maintenance", by: null, at: null };
+      return json(res, 200, { away, down: downView, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
     },
     "/api/server": async (_route, session, params, _req, res) => {
       const name = params.get("name") ?? "";

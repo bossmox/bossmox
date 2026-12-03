@@ -22,7 +22,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[] } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[] } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -43,7 +43,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     cpu: 0.05,
     template: 0,
   });
-  const node = (n: string) => ({ type: "node", node: n, status: "online", maxcpu: 8, cpu: 0.1, maxmem: 32 * GB, mem: 4 * GB });
+  const node = (n: string) => ({ type: "node", node: n, status: opts.offline?.includes(n) ? "offline" : "online", maxcpu: 8, cpu: 0.1, maxmem: 32 * GB, mem: 4 * GB });
   const storage = (n: string) => ({ type: "storage", node: n, storage: "san", status: "available", maxdisk: 1000 * GB, disk: 100 * GB, shared: 1 });
   const answer = async (p: string): Promise<unknown> => {
     for (const g of gates) await g;
@@ -55,6 +55,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/config/nodes") return nodes.map((n, i) => ({ node: n, ring0_addr: `10.0.0.${i + 1}`, quorum_votes: 1 }));
     if (p === "/cluster/options") return {};
     if (p === "/cluster/ha/resources") return (opts.ha ?? []).map((sid) => ({ sid }));
+    if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
@@ -514,5 +515,71 @@ test("shut down a node: root@pam only, and refused when the nodes left on would 
     assert.deepEqual((await tie.jobs.runPlan(person, "shutdown", "n1")).blocked, [], "with a connected tie-breaker");
   } finally {
     tie.done();
+  }
+});
+
+test("maintenance: root@pam only, and refused while a guest HA doesn't look after still runs there (ADR 0045)", async () => {
+  const bob = { ...person, username: "bob@pve" } as Session;
+  const c = cluster({ ha: ["vm:100"] });
+  try {
+    await assert.rejects(c.jobs.startMaintenance(bob, "n1"), /Only root@pam can put a node in maintenance/);
+    await assert.rejects(c.jobs.startMaintenance(person, "n1"), /These still run on n1 and HA doesn't look after them, so maintenance wouldn't move them: db\. Empty this node first\./);
+    assert.equal(c.jobs.moveRecord.down?.n1, undefined, "nothing recorded");
+    assert.equal(c.writes.length, 0, "nothing was touched");
+  } finally {
+    c.done();
+  }
+});
+
+test("nothing is planned onto a node in maintenance (ADR 0045)", async () => {
+  const c = cluster({ maintenance: ["n2"] });
+  try {
+    const plan = await c.jobs.planEvacuation("t", "n1");
+    assert.deepEqual(plan.problems, []);
+    assert.deepEqual([...new Set(plan.moves.map((m) => m.target))], ["n3"]);
+  } finally {
+    c.done();
+  }
+});
+
+test("a node down on purpose: its record lasts while it's off or in maintenance, and goes once it's back (ADR 0045)", async () => {
+  const off = cluster({ offline: ["n3"] });
+  try {
+    off.jobs.moveRecord.down = { n3: { by: "root@pam", at: 1, why: "shut down" }, n2: { by: "root@pam", at: 1, why: "shut down" } };
+    const down = await off.jobs.downOnPurpose("t");
+    assert.deepEqual([...down.keys()], ["n3"], "n2 is online and not in maintenance: dropped");
+  } finally {
+    off.done();
+  }
+  const maint = cluster({ maintenance: ["n2"] });
+  try {
+    maint.jobs.moveRecord.down = { n2: { by: "root@pam", at: 1, why: "maintenance" } };
+    assert.deepEqual([...(await maint.jobs.downOnPurpose("t")).keys()], ["n2"], "online but in maintenance: kept");
+  } finally {
+    maint.done();
+  }
+});
+
+test("with a node down on purpose, another may still restart while the majority holds (Rocky 2026-12-03)", async () => {
+  const three = cluster({ offline: ["n3"] });
+  try {
+    three.jobs.moveRecord.down = { n3: { by: "root@pam", at: 1, why: "shut down" } };
+    assert.match((await three.jobs.runPlan(person, "restart", "n1")).blocked.join(" "), /With n1 off, the cluster would have 1 of its 3 votes/);
+  } finally {
+    three.done();
+  }
+  const four = cluster({ nodes: ["n1", "n2", "n3", "n4"], offline: ["n4"] });
+  try {
+    four.jobs.moveRecord.down = { n4: { by: "root@pam", at: 1, why: "shut down" } };
+    assert.match((await four.jobs.runPlan(person, "restart", "n1")).blocked.join(" "), /2 of its 4 votes/, "half isn't a majority");
+  } finally {
+    four.done();
+  }
+  const five = cluster({ nodes: ["n1", "n2", "n3", "n4", "n5"], offline: ["n5"] });
+  try {
+    five.jobs.moveRecord.down = { n5: { by: "root@pam", at: 1, why: "shut down" } };
+    assert.deepEqual((await five.jobs.runPlan(person, "restart", "n1")).blocked, [], "3 of 5 left");
+  } finally {
+    five.done();
   }
 });
