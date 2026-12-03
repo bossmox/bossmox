@@ -483,7 +483,8 @@ export const onlyBusy = (plan: MovePlan) => (plan.unplaced ?? []).length > 0 && 
  * away only because the node is busy (a node just back from a restart, busier with each guest that returns) is
  * tried again every 15 seconds until that time runs out.
  */
-export async function runMoveHome(record: MoveRecord, deps: MoveDeps, node: string, by: string, batch = BATCH, patienceMs = 0): Promise<void> {
+/** `last` is BossMox's own guest, when it's one of them: it comes home once everything else has (ADR 0045, A7). */
+export async function runMoveHome(record: MoveRecord, deps: MoveDeps, node: string, by: string, batch = BATCH, patienceMs = 0, last?: number): Promise<void> {
   // The job is on the record before anything waits, so whoever started it can follow it at once.
   const job: JobView = {
     kind: "home",
@@ -521,6 +522,12 @@ export async function runMoveHome(record: MoveRecord, deps: MoveDeps, node: stri
       const take: { g: AwayGuest; move: Move }[] = [];
       const pending: Pending = {};
       while (queue.length && take.length < batch) {
+        // BossMox's own guest waits while anything else is still to go in this round.
+        if (queue[0]?.id === last && (queue.length > 1 || take.length > 0)) {
+          if (queue.length === 1) break;
+          queue.push(queue.shift() as AwayGuest);
+          continue;
+        }
         const g = queue.shift() as AwayGuest;
         const jg = job.guests.find((x) => x.id === g.id) as JobGuest;
         const fresh = await deps.plan(g.to, [g.id], node, pending);

@@ -210,9 +210,12 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (!(await c.seesAllGuests(who.ticket)))
         throw new HttpError(403, `Your Proxmox account can't see every guest, so BossMox can't bring ${name}'s guests home for you. Sign in with an account that can see the whole cluster.`);
       return jobs.startMoveJob(who, async () => {
-        if (!jobs.moveRecord.away[name]?.guests.length) throw new HttpError(400, `BossMox has nothing recorded as moved off ${name}.`);
+        const away = jobs.moveRecord.away[name]?.guests ?? [];
+        if (!away.length) throw new HttpError(400, `BossMox has nothing recorded as moved off ${name}.`);
         const batch = await jobs.batchFor(who.ticket);
-        return (deps) => runMoveHome(jobs.moveRecord, deps, name, who.username, batch);
+        // BossMox's own guest comes home last, as it leaves last (ADR 0045, A7). Unreadable settings refuse (R12).
+        const self = await jobs.selfAway(who.ticket, away);
+        return (deps) => runMoveHome(jobs.moveRecord, deps, name, who.username, batch, 0, self ?? undefined);
       });
     },
     "run-start": async (_name, who, body) => {

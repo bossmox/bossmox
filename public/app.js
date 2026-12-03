@@ -3059,7 +3059,10 @@ async function openRun() {
     renderHealth();
     if (!S.run?.running) {
       await refresh();
-      return loadMoves().catch(() => {});
+      await loadMoves().catch(() => {});
+      // Drawn again with the move record, so what's still away shows (ADR 0045, A7).
+      if (me === S.runView && S.run) drawRun(S.run);
+      return;
     }
     await wait(3000);
   }
@@ -3141,8 +3144,19 @@ function drawRun(run) {
     ${run.nodes.map(nodeBlock).join("")}
     ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
     ${stayed.length ? `<p class="meta">Move everything back on a node's Overview tries again later.</p>` : ""}
+    ${!run.running ? stillAwayBlocks() : ""}
     ${kept.length ? `<p class="meta">Config files you'd changed kept your version. The new one from the update sits beside each as .dpkg-dist: ${esc(kept.join(", "))}.</p>` : ""}
     <div class="row-end">${run.running && !run.stop ? `<button class="btn" data-runstop="1">Stop after this step</button>` : run.running ? `<button class="btn" disabled>Stopping after this step</button>` : ""}${!run.running && run.kind !== "restart" && run.nodes.some((n) => n.phase === "waiting") ? `<button class="btn primary" data-runagain="run:${esc(run.kind)}::${run.kind === "upgrade" && run.nodes.length === 1 ? esc(run.nodes[0].name) : ""}:${run.keepFreePct ?? ""}">Start again with the nodes not done</button>` : ""}<button class="btn" data-runclose="1">Close</button></div>`);
+}
+/**
+ * After a run: every guest BossMox still has recorded as away, by home node, with Move everything back (ADR 0045, A7).
+ * From the move record the server already cut to what this viewer may see.
+ */
+function stillAwayBlocks() {
+  return Object.entries(S.moves?.away ?? {})
+    .filter(([, a]) => a?.guests?.length)
+    .map(([home, a]) => `<div class="advice"><div><b>Still away from ${esc(home)}</b>${esc(awayWords(a))}</div><button class="btn" data-moveback="${esc(home)}">Move everything back</button></div>`)
+    .join("");
 }
 /** A line on the desktop while a run is going, for any browser. */
 function runLine() {

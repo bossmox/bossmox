@@ -620,7 +620,9 @@ export function createJobs(ctx: JobsContext) {
             if (s && (s.cpu ?? 0) * 100 <= cap) break;
           }
           // Each guest that comes home makes the node busier, so one turned away for that alone gets the rest of the window.
-          await runMoveHome(moveRecord, moves, node, session.username, await batchFor(t()), Math.max(0, until - Date.now()));
+          // BossMox's own guest last; if that can't be told here, the run still brings everything home.
+          const self = await selfAway(t(), moveRecord.away[node]?.guests ?? []).catch(() => null);
+          await runMoveHome(moveRecord, moves, node, session.username, await batchFor(t()), Math.max(0, until - Date.now()), self ?? undefined);
           const job = moveRecord.job;
           if (job?.error) throw new Error(job.error);
           for (const g of job?.guests ?? []) if (g.state === "stayed") notes.set(g.id, g.note ?? "its home had no room");
@@ -742,6 +744,15 @@ export function createJobs(ctx: JobsContext) {
    * BossMox's own guest among these moves, if it's one of them (Empty this node, ADR 0044, design review M7). A guest
    * whose settings can't be read is a refusal, not a pass: it could be BossMox (rule R12).
    */
+  /** BossMox's own guest among guests recorded as away, each read where it is now; null when none is. */
+  async function selfAway(ticket: string, away: { id: number; name: string; type: "qemu" | "lxc"; to: string }[]): Promise<number | null> {
+    for (const g of away) {
+      const found = await selfGuest(ticket, g.to, [{ id: g.id, name: g.name, type: g.type, target: "" }]);
+      if (found) return found.id;
+    }
+    return null;
+  }
+
   async function selfGuest(ticket: string, node: string, moves: Move[]): Promise<Move | null> {
     const macs = (ctx.macs ?? ownMacs)();
     for (const m of moves) {
@@ -762,6 +773,7 @@ export function createJobs(ctx: JobsContext) {
     saveRun,
     planEvacuation,
     selfGuest,
+    selfAway,
     runPlan,
     startRun,
     startMoveJob,

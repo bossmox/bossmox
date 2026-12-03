@@ -465,3 +465,28 @@ test("a guest name can't forge a log line (ADR 0045, A6)", () => {
   assert.equal(line.includes(nl), false);
   assert.match(line, /evil\?Room check on n2/);
 });
+
+test("BossMox's own guest among the ones away is found on the node it's on now; unreadable settings refuse (ADR 0045, A7, R12)", async () => {
+  const c = cluster({ guests: [{ id: 100, name: "web", node: "n2" }, { id: 126, name: "bossmox", node: "n3" }] });
+  c.ctx.macs = () => new Set(["bc:24:11:00:00:126"]);
+  const asked: string[] = [];
+  const get = c.ctx.pve.get;
+  c.ctx.pve.get = ((p: string, t: string) => {
+    asked.push(p);
+    return get(p, t);
+  }) as never;
+  try {
+    const jobs = createJobs(c.ctx);
+    const away = [
+      { id: 100, name: "web", type: "qemu" as const, to: "n2" },
+      { id: 126, name: "bossmox", type: "qemu" as const, to: "n3" },
+    ];
+    assert.equal(await jobs.selfAway("t", away), 126);
+    assert.ok(asked.includes("/nodes/n3/qemu/126/config?current=1"), asked.join(" "));
+    assert.equal(await jobs.selfAway("t", away.slice(0, 1)), null);
+    c.ctx.pve.get = ((p: string, t: string) => (p.includes("/qemu/100/") ? Promise.reject(new Error("403")) : get(p, t))) as never;
+    await assert.rejects(createJobs(c.ctx).selfAway("t", away), /couldn't read web's settings/);
+  } finally {
+    c.done();
+  }
+});

@@ -431,3 +431,40 @@ test("moving a guest back onto its own home clears it from the away record (#50)
   assert.equal(record.away.n1, undefined, "home again, so not away");
   assert.equal(record.away.n2, undefined, "and not recorded as away from n2 either");
 });
+
+test("Move everything back brings BossMox's own guest home last, after the others (ADR 0045, A7)", async () => {
+  for (const batch of [1, 3]) {
+    const c = cluster({ 1: "n2", 2: "n3", 3: "n2" });
+    const record: MoveRecord = {
+      away: {
+        n1: {
+          by: "root@pam",
+          at: 1,
+          guests: [
+            { id: 1, name: "a", type: "qemu", to: "n2" },
+            { id: 2, name: "b", type: "qemu", to: "n3" },
+            { id: 3, name: "c", type: "qemu", to: "n2" },
+          ],
+        },
+      },
+      job: null,
+    };
+    // Home plans send each guest back to n1.
+    c.deps.plan = async (from, ids, only) => ({ moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })), problems: [] });
+    const rounds: string[][] = [];
+    const migrate = c.deps.migrate;
+    let round: string[] = [];
+    c.deps.save = (r) => {
+      const moving = (r.job?.guests ?? []).filter((g) => g.state === "moving").map((g) => g.name);
+      if (moving.length && moving.join() !== round.join()) {
+        round = moving;
+        rounds.push(moving);
+      }
+    };
+    c.deps.migrate = migrate;
+    await runMoveHome(record, c.deps, "n1", "root@pam", batch, 0, 1);
+    assert.equal(record.job?.error, null);
+    assert.deepEqual(rounds.at(-1), ["a"], `batch ${batch}: rounds ${JSON.stringify(rounds)}`);
+    assert.equal(rounds.slice(0, -1).flat().includes("a"), false, `batch ${batch}: a moved with others`);
+  }
+});
