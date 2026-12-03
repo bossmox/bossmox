@@ -3044,6 +3044,10 @@ async function startRun() {
 async function openRun() {
   S.runView = (S.runView ?? 0) + 1;
   const me = S.runView;
+  // Once per window: the cluster's own move speed limit, if this account may read it (ADR 0045, A8).
+  S.moveLimit = await signal("api/move-limit")
+    .then((r) => r.mb ?? null)
+    .catch(() => null);
   for (;;) {
     try {
       S.run = (await signal("api/run")).run;
@@ -3140,6 +3144,7 @@ function drawRun(run) {
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
+    ${run.running && S.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(S.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
     ${run.running && run.nodes.length > 1 ? `<p class="meta">Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}. ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
     ${run.nodes.map(nodeBlock).join("")}
     ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
@@ -5099,6 +5104,12 @@ document.addEventListener("click", (e) => {
   if (d.runclose) {
     S.runView = (S.runView ?? 0) + 1;
     return closeDialog();
+  }
+  // The move speed limit lives in Settings: the run window closes first, the run carries on (ADR 0045, A8).
+  if (d.runsettings) {
+    S.runView = (S.runView ?? 0) + 1;
+    closeDialog();
+    return openWin("settings");
   }
   if (d.runstop) {
     t.disabled = true;

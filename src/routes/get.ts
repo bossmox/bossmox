@@ -12,6 +12,7 @@ import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
 import { KEEP_FREE_CHOICES } from "../preferences.js";
+import { moveLimitMb } from "../recommended.js";
 import { buildMovePlan, buildRebootPlan, buildTaskLog, section, taskView, type RawBackupStorage, type RawMovePrecondition, type RawTask, type RawTaskStatus } from "../server-detail.js";
 import type { Session } from "../auth.js";
 import type { RawStorage, RouteContext } from "../server.js";
@@ -252,6 +253,11 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
         jobs.planEvacuation(session.ticket, name),
       ]);
       return json(res, 200, { ...buildRebootPlan(active, storages, evacuate.problems), evacuate });
+    },
+    // Read with the viewer's own sign-in: one that can't read the cluster's options gets nothing (ADR 0045, A8).
+    "/api/move-limit": async (_route, session, _params, _req, res) => {
+      const options = await pve.get<{ bwlimit?: unknown }>("/cluster/options", session.ticket).catch(() => null);
+      return json(res, 200, { mb: options ? moveLimitMb(options) : null });
     },
     "/api/run": async (_route, session, _params, _req, res) => {
       return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)) });

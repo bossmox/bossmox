@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRecommended, optionsForm, props, type RecommendedInput } from "../src/recommended.js";
+import { buildRecommended, moveLimitMb, optionsForm, props, type RecommendedInput } from "../src/recommended.js";
 
 /** A three-node cluster laid out like the production one on 2026-11-10: moves on the heartbeat's only network. */
 const shared = { known: true, shared: true, moveNet: "10.0.0.0/24", others: ["10.0.100.0/24"], batch: 1, current: null };
@@ -109,4 +109,15 @@ test("a move network that also carries storage is named, and a limit of 250 MB/s
   assert.match(limit.detail, /keeps most of it for the disks/);
   // The same layout without storage on that network: a limit only slows moves.
   assert.equal(by(buildRecommended({ ...base(), net: own }), "move-limit").recommend, false);
+});
+
+test("the cluster's move speed limit, as the run window names it (ADR 0045, A8)", () => {
+  // Maverick's datacenter.cfg, 2026-12-03: bwlimit: migration=256000 (KiB/s).
+  assert.equal(moveLimitMb({ bwlimit: "migration=256000" }), 250);
+  assert.equal(moveLimitMb({ bwlimit: { migration: 256000 } }), 250, "already split up by newer Proxmox");
+  assert.equal(moveLimitMb({ bwlimit: "default=102400,restore=51200" }), 100, "default limits moves too");
+  assert.equal(moveLimitMb({ bwlimit: "migration=51200,default=102400" }), 50, "migration wins");
+  assert.equal(moveLimitMb({ bwlimit: "restore=51200" }), null);
+  assert.equal(moveLimitMb({}), null);
+  assert.equal(moveLimitMb({ bwlimit: "migration=0" }), null);
 });

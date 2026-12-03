@@ -57,6 +57,16 @@ export const STORAGE_LIMIT = 250;
 export const storageOn = (net: string | null, storage: { id: string; ip: string }[] = []) => (net ? [...new Set(storage.filter((s) => inNetwork(s.ip, net)).map((s) => s.id))] : []);
 const kib = (mb: number) => mb * 1024;
 
+/**
+ * The speed moves are held to by the cluster's own settings, in MB/s as the move-limit setting shows it, or null when
+ * there's none (ADR 0045, A8). Proxmox's `bwlimit` is in KiB/s; `migration` wins, and `default` covers moves too.
+ */
+export function moveLimitMb(options: { bwlimit?: unknown }): number | null {
+  const b = props(options.bwlimit);
+  const kibs = Number(b.migration ?? b.default);
+  return Number.isFinite(kibs) && kibs > 0 ? Math.max(1, Math.round(kibs / 1024)) : null;
+}
+
 /** Proxmox gives property strings ("a=1,b=2") either as text or already split up, depending on the version. */
 export function props(v: unknown): Record<string, string> {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, String(x)]));
