@@ -207,8 +207,32 @@ export function createJobs(ctx: JobsContext) {
         return { finished: s.status === "stopped", ok: exit === "OK" || exit.startsWith("WARNINGS"), error: exit || "unknown error" };
       },
       where: async () => new Map((await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket)).map((r) => [Number(r.vmid), r.node ?? ""])),
-      // A few lines at a time from where the last read ended: only moves BossMox started reach here (ADR 0044, R11).
+      // A few lines at a time from where the last read ended: only moves BossMox started, or the real move behind its
+      // HA request checked by R14, reach here (ADR 0044, 0045, R11).
       progress: async (node, upid, start) => (await pve.get<{ n?: number; t?: string }[]>(`/nodes/${enc(node)}/tasks/${enc(upid)}/log?start=${start}&limit=50`, session.ticket)).map((l) => l.t ?? ""),
+      // The real move behind an HA request: Proxmox's task list for the guest, running ones included (source=all).
+      // `since` is whole seconds, so one second earlier is asked and each start time checked here (review 0.3.3).
+      haTasks: async (node, id, type, since) => {
+        try {
+          const list = await pve.get<RawTask[]>(`/nodes/${enc(node)}/tasks?vmid=${id}&typefilter=${enc(type)}&source=all&since=${since - 1}&limit=20`, session.ticket);
+          return list
+            .filter((t) => typeof t.upid === "string" && (t.starttime ?? 0) >= since)
+            .map((t) => ({ upid: t.upid, type: t.type ?? "", id: String(t.id ?? ""), user: t.user ?? "", starttime: t.starttime ?? 0 }));
+        } catch (err) {
+          if (err instanceof PveError && err.status === 403) return null;
+          throw err;
+        }
+      },
+      haState: async (sid) => {
+        try {
+          const all = await pve.get<{ type?: string; sid?: string; state?: string; node?: string }[]>("/cluster/ha/status/current", session.ticket);
+          const s = all.find((e) => e.type === "service" && e.sid === sid);
+          return s ? { state: s.state ?? "", node: s.node ?? "" } : null;
+        } catch (err) {
+          if (err instanceof PveError && err.status === 403) return null;
+          throw err;
+        }
+      },
       stopped: () => moveJob.stop,
       wait: (ms) => new Promise((r) => setTimeout(r, ms)),
       save: (record) => {

@@ -93,8 +93,18 @@ export interface MoveDeps {
   /** Starts one move and returns the Proxmox task. */
   migrate(move: Move, from: string): Promise<string>;
   task(node: string, upid: string): Promise<TaskEnd>;
-  /** Lines of a move BossMox started, from `start`, a few at a time (ADR 0044). Never a task BossMox didn't start. */
+  /**
+   * Lines of a move BossMox started, or of the real move behind an HA request once it passed `realHaMove` (R14), from
+   * `start`, a few at a time (ADR 0044, 0045). Never any other task.
+   */
   progress?(node: string, upid: string, start: number): Promise<string[]>;
+  /**
+   * Proxmox's tasks of `type` for guest `id` on `node` that started at or after `since` (seconds), newest first: the
+   * candidates for the real move behind an HA request (ADR 0045). null when this account can't read them.
+   */
+  haTasks?(node: string, id: number, type: string, since: number): Promise<HaTask[] | null>;
+  /** HA's state for a guest (`vm:101`) and the node it's on, or null when this account can't read it. */
+  haState?(sid: string): Promise<{ state: string; node: string } | null>;
   /** Where every guest is right now. */
   where(): Promise<Map<number, string>>;
   /** Why to stop before the next move (signed out, or someone pressed Stop), or null to carry on. */
@@ -126,8 +136,98 @@ export function movePercent(lines: string[]): number | null {
   return null;
 }
 
+/** The parts of a Proxmox task id, `UPID:node:pid:pstart:starttime:type:id:user:`, or null if it isn't one. */
+export function upidParts(upid: string): { node: string; start: number; type: string; id: string; user: string } | null {
+  const p = upid.split(":");
+  if (p[0] !== "UPID" || p.length < 8) return null;
+  const start = Number.parseInt(p[4] ?? "", 16);
+  if (!Number.isFinite(start)) return null;
+  return { node: p[1] ?? "", start, type: p[5] ?? "", id: p[6] ?? "", user: p[7] ?? "" };
+}
+
+export interface HaTask {
+  upid: string;
+  type: string;
+  id: string;
+  user: string;
+  starttime: number;
+}
+
+/** The task type of a guest's real move: what Proxmox's HA agent starts after an `hamigrate` (lab 2026-12-03). */
+export const realMoveType = (move: Pick<Move, "type">) => (move.type === "lxc" ? "vzmigrate" : "qmigrate");
+
+/**
+ * Whether a task is the real move behind BossMox's HA request (rule R14): the exact type for the guest, its id, started
+ * by root@pam (Proxmox's HA agent) no earlier than the request, its first log line the HA agent's, and the line naming
+ * the target saying this guest and this target. "not yet" while the log hasn't got that far.
+ */
+export function realHaMove(task: HaTask, log: string[], move: Move, since: number): "yes" | "no" | "not yet" {
+  if (task.type !== realMoveType(move) || task.id !== String(move.id) || task.user !== "root@pam" || task.starttime < since) return "no";
+  if (!log.length) return "not yet";
+  if ((log[0] ?? "").trim() !== "task started by HA resource agent") return "no";
+  for (const line of log) {
+    const m = /starting migration of (VM|CT) (\d+) to node '([^']+)'/.exec(line);
+    if (m) return m[1] === (move.type === "lxc" ? "CT" : "VM") && m[2] === String(move.id) && m[3] === move.target ? "yes" : "no";
+  }
+  return "not yet";
+}
+
+/**
+ * Why a move failed, in plain words. Only lines Proxmox's migration prints for a known reason are used; anything else
+ * gives Proxmox's short exit text, as before (ADR 0044's rule that log lines aren't shown).
+ */
+export function moveFailure(name: string, from: string, lines: string[], exit: string): string {
+  for (const line of lines) {
+    const cd = /can't migrate local disk '([^']+)': local cdrom image/.exec(line);
+    if (cd) return `${name} still has a disc (${cd[1]}) from ${from}'s own storage in its drive, so Proxmox won't move it. Eject the disc, or choose Shut down for ${name}.`;
+    const disk = /can't migrate local disk '([^']+)'/.exec(line);
+    if (disk) return `${name} has a disk on ${from}'s own storage (${disk[1]}) that Proxmox can't move with it.`;
+  }
+  return `Proxmox couldn't move ${name}: ${exit}`;
+}
+
+const HA_MOVING = new Set(["migrate", "relocate", "request_start_balance"]);
+
+/**
+ * After an HA request: finds the real move Proxmox's HA agent starts (R14) and returns its task id. "arrived" when the
+ * guest got there before it was found, null when this account can't see HA's tasks (then only arrival is waited for).
+ * Fails as soon as HA has visibly given up: the guest settled back on `from` after moving, or never started moving.
+ */
+async function followHa(deps: MoveDeps, move: Move, from: string, since: number, read: <T>(get: () => Promise<T>) => Promise<T | undefined>): Promise<string | "arrived" | null> {
+  const haTasks = deps.haTasks;
+  const progress = deps.progress;
+  if (!haTasks || !progress) return null;
+  const sid = `${move.type === "lxc" ? "ct" : "vm"}:${move.id}`;
+  const ruledOut = new Set<string>();
+  const began = Date.now();
+  let sawMoving = false;
+  for (;;) {
+    await deps.wait(2000);
+    const tasks = await read(() => haTasks(from, move.id, realMoveType(move), since));
+    if (tasks === null) return null;
+    for (const t of tasks ?? []) {
+      if (ruledOut.has(t.upid)) continue;
+      const log = await read(() => progress(from, t.upid, 0));
+      const verdict = realHaMove(t, log ?? [], move, since);
+      if (verdict === "yes") return t.upid;
+      if (verdict === "no") ruledOut.add(t.upid);
+    }
+    if ((await read(() => deps.where()))?.get(move.id) === move.target) return "arrived";
+    const ha = deps.haState ? await read(() => (deps.haState as NonNullable<MoveDeps["haState"]>)(sid)) : undefined;
+    if (ha) {
+      if (HA_MOVING.has(ha.state)) sawMoving = true;
+      // Lab 2026-12-03: HA shows "migrate" 3-15 s after the request. Settled back on the source after that, or never
+      // moving after a minute, means HA isn't moving it now.
+      else if ((ha.state === "started" || ha.state === "stopped") && ha.node === from && (sawMoving || Date.now() - began > 60_000))
+        throw new Error(`Proxmox's HA didn't move ${move.name}: it's ${ha.state} on ${from} again. Proxmox's task list for ${from} says why.`);
+      else if (ha.state === "error" || ha.state === "fence") throw new Error(`Proxmox's HA reports ${move.name} as "${ha.state}", so BossMox stopped. Check HA in Proxmox.`);
+    }
+    if (Date.now() - began > ARRIVE_MS) throw new Error(`Proxmox's HA was asked to move ${move.name} to ${move.target}, but it hasn't in 10 minutes. Proxmox may still move it.`);
+  }
+}
+
 async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number) => void): Promise<void> {
-  const upid = await deps.migrate(move, from);
+  let upid = await deps.migrate(move, from);
   let logAt = 0;
   // Watching is a read: a blip in reaching Proxmox is waited out for a while, since the move carries on regardless.
   let failingSince = 0;
@@ -142,6 +242,14 @@ async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent
       return undefined;
     }
   };
+  const asked = upidParts(upid);
+  if (asked?.type === "hamigrate") {
+    // Proxmox answers a move of an HA guest with a task that only queues it and ends at once (ADR 0045).
+    const real = await followHa(deps, move, from, asked.start, read);
+    if (real === "arrived") return;
+    if (real === null) return arrive(deps, move, read);
+    upid = real;
+  }
   for (let polls = 0; ; polls++) {
     await deps.wait(2000);
     const end = await read(() => deps.task(from, upid));
@@ -155,9 +263,26 @@ async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent
       }
       continue;
     }
-    if (!end.ok) throw new Error(`Proxmox couldn't move ${move.name}: ${end.error}`);
+    if (!end.ok) {
+      // The reason is near the end of the log: read on from where progress got to, a few pages at most.
+      const lines: string[] = [];
+      if (deps.progress) {
+        for (let at = Math.max(0, logAt - 10), page = 0; page < 6; page++) {
+          const more = await deps.progress(from, upid, at).catch((): string[] => []);
+          lines.push(...more);
+          at += more.length;
+          if (more.length < 50) break;
+        }
+      }
+      throw new Error(moveFailure(move.name, from, lines, end.error));
+    }
     break;
   }
+  return arrive(deps, move, read);
+}
+
+/** After Proxmox says a move finished: the guest seen on its target. */
+async function arrive(deps: MoveDeps, move: Move, read: <T>(get: () => Promise<T>) => Promise<T | undefined>): Promise<void> {
   for (const until = Date.now() + ARRIVE_MS; ; await deps.wait(3000)) {
     if ((await read(() => deps.where()))?.get(move.id) === move.target) return;
     if (Date.now() > until) throw new Error(`Proxmox finished moving ${move.name}, but it hasn't shown up on ${move.target}.`);
