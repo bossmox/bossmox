@@ -48,6 +48,7 @@ export function roomRefusalLine(
   refused: { name: string; why: string }[],
   room: { name: string; freeNow: string; freeAfter: string; keeps: string }[],
 ): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point.
   const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, "?");
   // Each reason already names its guest; one that doesn't gets the name in front.
   const guests = refused.map((g) => (g.why.includes(g.name) ? g.why : `${g.name}: ${g.why}`).replace(/\.$/, "")).join(" | ");

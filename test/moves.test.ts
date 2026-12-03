@@ -450,7 +450,7 @@ test("Move everything back brings BossMox's own guest home last, after the other
       job: null,
     };
     // Home plans send each guest back to n1.
-    c.deps.plan = async (from, ids, only) => ({ moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })), problems: [] });
+    c.deps.plan = async (_from, ids, only) => ({ moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })), problems: [] });
     const rounds: string[][] = [];
     const migrate = c.deps.migrate;
     let round: string[] = [];
