@@ -468,3 +468,37 @@ test("Move everything back brings BossMox's own guest home last, after the other
     assert.equal(rounds.slice(0, -1).flat().includes("a"), false, `batch ${batch}: a moved with others`);
   }
 });
+
+test("a guest caught moving off when BossMox restarted goes in the away record, so it can come home if it landed (ADR 0045, F M1)", () => {
+  const dir = mkdtempSync(join(process.cwd(), "moves-test-"));
+  try {
+    const file = join(dir, "moves.json");
+    writeMoves(file, {
+      away: {},
+      job: {
+        kind: "off",
+        node: "n1",
+        by: "root@pam",
+        startedAt: 1,
+        finishedAt: null,
+        running: true,
+        error: null,
+        guests: [
+          { id: 1, name: "a", type: "qemu", target: "n2", state: "moving" },
+          { id: 2, name: "b", type: "lxc", target: "n3", state: "waiting" },
+        ],
+      },
+    });
+    const back = readMoves(file);
+    assert.deepEqual(back.away.n1?.guests, [{ id: 1, name: "a", type: "qemu", to: "n2" }]);
+    assert.deepEqual(
+      back.job?.guests.map((g) => g.state),
+      ["failed", "failed"],
+    );
+    // Move everything back only brings it home if it really landed there.
+    assert.deepEqual(stillAway(back, "n1", new Map([[1, "n1"]])), [], "it never left: dropped");
+    assert.equal(stillAway(back, "n1", new Map([[1, "n2"]])).length, 1, "it landed: comes home");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

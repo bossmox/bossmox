@@ -109,6 +109,13 @@ export function readRun(file: string): Run | null {
       run.finishedAt = Date.now();
       run.error = `BossMox restarted during the run${at ? `, while ${at.name} was ${at.phase}` : ""}. Nothing more was done. Check that node, then start again if needed.`;
       if (at && at.phase !== "done") at.phase = "failed";
+      // A guest caught halfway is shown as that, never left "Moving" for good (ADR 0045, A5).
+      for (const n of run.nodes)
+        for (const vm of n.vms)
+          if (vm.state === "moving" || vm.state === "stopping" || vm.state === "starting") {
+            vm.note = `BossMox restarted while it was ${vm.state}: check where it is`;
+            vm.state = "failed";
+          }
     }
     return run;
   } catch {

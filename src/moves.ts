@@ -24,6 +24,8 @@ export interface JobGuest {
   name: string;
   target: string;
   state: "waiting" | "moving" | "done" | "failed" | "stayed";
+  /** VM or container, so a restart can still record it as away (ADR 0045). */
+  type?: "qemu" | "lxc";
   /** Why it stayed where it is, when it did. */
   note?: string;
   /** While moving: how much is copied, from Proxmox's own task log (ADR 0044). A number only. */
@@ -87,7 +89,16 @@ export function readMoves(file: string): MoveRecord {
       job.running = false;
       job.finishedAt = Date.now();
       job.error = "BossMox restarted during the moves. Anything already moved is listed as away.";
-      for (const g of job.guests) if (g.state === "moving" || g.state === "waiting") g.state = "failed";
+      for (const g of job.guests) {
+        // One caught moving off may still land: it goes in the away record, and Move everything back only brings
+        // a guest home if it's where this says, so one that never left is simply dropped then (ADR 0045, F M1).
+        if (g.state === "moving" && job.kind === "off") {
+          away[job.node] ??= { by: job.by, at: Date.now(), guests: [] };
+          const home = away[job.node] as Away;
+          if (!home.guests.some((x) => x.id === g.id)) home.guests.push({ id: g.id, name: g.name, type: g.type ?? "qemu", to: g.target });
+        }
+        if (g.state === "moving" || g.state === "waiting") g.state = "failed";
+      }
     }
     return { away, job };
   } catch {
@@ -381,7 +392,7 @@ export async function runMoveOff(
     finishedAt: null,
     running: true,
     error: null,
-    guests: first.map((m) => ({ id: m.id, name: m.name, target: m.target, state: "waiting" })),
+    guests: first.map((m) => ({ id: m.id, name: m.name, type: m.type, target: m.target, state: "waiting" })),
   };
   record.job = job;
   deps.save(record);
