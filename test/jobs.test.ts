@@ -59,6 +59,9 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
     if (/^\/nodes\/[^/]+\/(qemu|lxc)\/\d+\/status\/current$/.test(p)) return { status: "running" };
+    // A move the fake started ends at once, failed, so a run in a test stops by itself and nothing is left polling.
+    if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "migration aborted" };
+    if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/log/.test(p)) return [];
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
     if (m) return { pveversion: "pve-manager/8.4.21/abc", cpuinfo: { model: "cpu", cpus: 8 }, cpu: 0.1, uptime: 1000 };
     m = /^\/nodes\/([^/]+)\/(qemu|lxc)\/(\d+)\/(config|snapshot|migrate|pending)(\?current=1)?$/.exec(p);
@@ -593,9 +596,6 @@ test("in a run, BossMox's own VM leaves its node last, as in Empty this node (AD
     ],
   });
   c.ctx.macs = () => new Set(["bc:24:11:00:00:100"]);
-  // Each move ends at once, failed, so the run stops by itself after the first and nothing is left polling.
-  const real = c.ctx.pve.get;
-  c.ctx.pve.get = ((p: string, t: string) => (/\/tasks\/UPID/.test(p) ? Promise.resolve(p.endsWith("/status") ? { status: "stopped", exitstatus: "migration aborted" } : []) : real(p, t))) as never;
   try {
     const jobs = createJobs(c.ctx);
     await jobs.startRun(person, "restart", "n1", true, {});
