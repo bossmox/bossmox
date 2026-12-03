@@ -94,6 +94,9 @@ export function compareVersions(a: string | null, b: string | null): number {
   return 0;
 }
 
+/** "9.2.31" to "9.2": the part of a version a move between nodes depends on. */
+export const minorOf = (v: string | null) => (v ? v.split(".").slice(0, 2).join(".") : v);
+
 export interface RawPrecondition {
   allowed_nodes?: string[];
   not_allowed_nodes?: Record<string, { unavailable_storages?: string[]; "blocking-ha-resources"?: { sid?: string; cause?: string }[] }>;
@@ -252,7 +255,8 @@ function roomCheck(g: GuestNeed, n: Projected, from: NodeRoom, keepPct: number):
   if (g.onlyNodes && !g.onlyNodes.includes(n.name)) return `isn't in ${g.name}'s HA group (${g.onlyNodes.join(", ")})`;
   const missing = g.storages.filter((s) => !n.storages[s]);
   if (missing.length) return `doesn't have the storage ${missing.join(", ")}`;
-  if (compareVersions(n.version, from.version) < 0) return `runs an older Proxmox (${n.version ?? "unknown"}) than ${from.name} (${from.version ?? "unknown"})`;
+  // Major and minor only: Proxmox moves 9.2.31 to 9.2.30 itself, with a skipped config check (lab 2026-12-03, ADR 0045).
+  if (compareVersions(minorOf(n.version), minorOf(from.version)) < 0) return `runs an older Proxmox (${n.version ?? "unknown"}) than ${from.name} (${from.version ?? "unknown"})`;
   if (g.hostCpu && n.cpuModel !== from.cpuModel) return `has a different processor, and ${g.name} is set to the host's exact processor type`;
   if (g.cores > n.cores) return `has ${n.cores} cores and ${g.name} needs ${g.cores}`;
   const keep = (n.memTotal * ROOM.memFreePct) / 100;

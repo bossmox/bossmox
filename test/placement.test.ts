@@ -106,8 +106,13 @@ test("disks on a node's own storage need room on the target, keeping 10% free", 
 });
 
 test("never to an older Proxmox, and host-processor VMs only to the same processor", () => {
-  const older = planMoves("n1", [guest(1, "a", 2)], [node("n1", 64, 1, { version: "9.0.5" }), node("n2", 64, 1, { version: "9.0.3" })]);
+  const older = planMoves("n1", [guest(1, "a", 2)], [node("n1", 64, 1, { version: "9.2.5" }), node("n2", 64, 1, { version: "9.1.9" })]);
   assert.match(older.problems[0] as string, /older Proxmox/);
+  const major = planMoves("n1", [guest(1, "a", 2)], [node("n1", 64, 1, { version: "9.0.1" }), node("n2", 64, 1, { version: "8.4.21" })]);
+  assert.match(major.problems[0] as string, /older Proxmox/);
+  // Proxmox itself moves 9.2.31 to 9.2.30, skipping only its config check (lab 2026-12-03, ADR 0045).
+  const patch = planMoves("n1", [guest(1, "a", 2)], [node("n1", 64, 1, { version: "9.2.31" }), node("n2", 64, 1, { version: "9.2.30" })]);
+  assert.deepEqual(patch.problems, []);
   const newer = planMoves("n1", [guest(1, "a", 2)], [node("n1", 64, 1, { version: "8.4.1" }), node("n2", 64, 1, { version: "9.0.3" })]);
   assert.deepEqual(newer.problems, []);
   const host = planMoves("n1", [guest(1, "a", 2, { hostCpu: true })], [node("n1", 64, 1), node("n2", 64, 1, { cpuModel: "EPYC" }), node("n3", 64, 30)]);
