@@ -37,8 +37,28 @@ import type { RunUpgrade } from "./upgrade-node.js";
 import { HttpError } from "./http-error.js";
 
 /** What the jobs need from the server. Tests pass a fake Proxmox and files in a temporary folder. */
+/**
+ * The room check's refusal for one node, as one log line (ADR 0045, A6): who asked, Keep free, each guest that didn't fit
+ * and why, and each other node's room. Control characters are stripped, as in the audit log, so a name can't forge a line.
+ */
+export function roomRefusalLine(
+  node: string,
+  keepFreePct: number,
+  by: string,
+  refused: { name: string; why: string }[],
+  room: { name: string; freeNow: string; freeAfter: string; keeps: string }[],
+): string {
+  const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, "?");
+  // Each reason already names its guest; one that doesn't gets the name in front.
+  const guests = refused.map((g) => (g.why.includes(g.name) ? g.why : `${g.name}: ${g.why}`).replace(/\.$/, "")).join(" | ");
+  const nodes = room.map((r) => `${r.name} has ${r.freeNow} free, ${r.freeAfter} after, keeps ${r.keeps}`).join("; ");
+  return clean(`Room check on ${node} (Keep free ${keepFreePct}%, asked by ${by || "unknown"}) refused ${refused.length}: ${guests}. Room: ${nodes || "no other node"}.`);
+}
+
 export interface JobsContext {
   pve: Pick<PveClient, "get" | "post" | "put">;
+  /** One line to BossMox's log; console by default, which the service writes to /var/log/bossmox.log. */
+  log?: (line: string) => void;
   preferences: () => Preferences;
   loadOverview: (ticket: string) => Promise<Overview>;
   audit: (event: string, who: string, address: string, fields?: Record<string, string | number>) => void;
@@ -373,6 +393,19 @@ export function createJobs(ctx: JobsContext) {
     choice: "move" | "shutdown";
   }
   /** What a run would do on each node, with a choice per running VM: what it can do, and the safe default. */
+  /** Refusals already logged, so the same one, asked for on every refresh, is written once per 10 minutes. */
+  const refusalsLogged = new Map<string, number>();
+  function logRefusals(node: string, keepFreePct: number, by: string, plan: Awaited<ReturnType<typeof planEvacuation>>, names: Map<number, string>) {
+    const refused = (plan.unplaced ?? []).map((u) => ({ name: names.get(u.id) ?? `VM ${u.id}`, why: u.why }));
+    if (!refused.length) return;
+    const key = `${node}|${keepFreePct}|${(plan.unplaced ?? []).map((u) => u.id).sort((a, b) => a - b).join(",")}`;
+    const now = Date.now();
+    if (now - (refusalsLogged.get(key) ?? 0) < 10 * 60 * 1000) return;
+    refusalsLogged.set(key, now);
+    if (refusalsLogged.size > 200) for (const k of [...refusalsLogged.keys()].slice(0, 100)) refusalsLogged.delete(k);
+    (ctx.log ?? console.log)(roomRefusalLine(node, keepFreePct, by, refused, plan.room ?? []));
+  }
+
   async function runPlan(who: string | Pick<Session, "username" | "ticket">, kind: RunKind, server: string, assumeEjected: number[] = [], only = "", keepFreePct: number = keepNow()) {
     // A ticket alone is enough for updates and restarts; an upgrade also needs to know it's root@pam.
     const session = typeof who === "string" ? { username: "", ticket: who } : who;
@@ -421,6 +454,7 @@ export function createJobs(ctx: JobsContext) {
             };
           }),
         );
+        logRefusals(n.name, keepFreePct, session.username, evac, new Map(running.map((r) => [Number(r.vmid), r.name ?? `VM ${r.vmid}`])));
         return { ...n, vms: vms.sort((a, b) => a.name.localeCompare(b.name)) };
       }),
     );

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Session } from "../src/auth.js";
-import { createJobs, type JobsContext } from "../src/jobs.js";
+import { createJobs, roomRefusalLine, type JobsContext } from "../src/jobs.js";
 
 /**
  * A fake three-node cluster for the move and run logic (review #61). Each test starts from this and changes what
@@ -435,4 +435,33 @@ test("a disc only in a waiting change is dropped from that change, then read bac
   } finally {
     c.done();
   }
+});
+
+test("the room check's refusals go to BossMox's log, once per 10 minutes for the same refusal (ADR 0045, A6)", async () => {
+  const c = cluster();
+  const lines: string[] = [];
+  c.ctx.log = (l) => lines.push(l);
+  try {
+    const jobs = createJobs(c.ctx);
+    await jobs.runPlan(person, "restart", "n1", [], "", 95);
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0] ?? "", /^Room check on n1 \(Keep free 95%, asked by root@pam\) refused 2: /);
+    assert.match(lines[0] ?? "", /: db \(2 GB memory\) has nowhere to go: .* \| web \(2 GB memory\) has nowhere to go/);
+    assert.match(lines[0] ?? "", /Room: n2 has .* free, .* after, keeps /);
+    await jobs.runPlan(person, "restart", "n1", [], "", 95);
+    assert.equal(lines.length, 1, "the same refusal on the next refresh isn't written again");
+    await jobs.runPlan(person, "restart", "n1", [], "", 90);
+    assert.equal(lines.length, 2, "another Keep free is another refusal");
+    await jobs.runPlan(person, "restart", "n1", [], "", 10);
+    assert.equal(lines.length, 2, "nothing refused, nothing written");
+  } finally {
+    c.done();
+  }
+});
+
+test("a guest name can't forge a log line (ADR 0045, A6)", () => {
+  const nl = String.fromCharCode(10);
+  const line = roomRefusalLine("n1", 5, "root@pam", [{ name: `evil${nl}Room check on n2 refused 0`, why: "no room" }], []);
+  assert.equal(line.includes(nl), false);
+  assert.match(line, /evil\?Room check on n2/);
 });
