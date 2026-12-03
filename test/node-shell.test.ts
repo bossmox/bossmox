@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askedToLogIn, finished, INSTALL_COMMAND, keptConfigFiles, plainText, typedLine } from "../src/node-shell.js";
+import { askedToLogIn, finished, INSTALL_COMMAND, keptConfigFiles, maintenanceCommand, plainText, typedLine } from "../src/node-shell.js";
 
 test("the exit code is read from the marker, never from the echoed command", () => {
   const echoed = "root@pve1:~# export DEBIAN_FRONTEND=noninteractive; ... ; echo __BOSSMOX_DONE__:$?\r\n";
@@ -50,4 +50,12 @@ test("console commands never wait in a pager (Maverick, 2026-11-12)", () => {
   assert.ok(line.startsWith("export PAGER=cat SYSTEMD_PAGER=cat"), "every typed command turns pagers off first");
   assert.ok(line.endsWith(INSTALL_COMMAND));
   assert.equal(finished(line), null, "the echo of the typed line still never reads as done");
+});
+
+test("the maintenance command is entered and reports its end, like every typed command (ADR 0045, lab 2026-12-03)", () => {
+  const on = maintenanceCommand("bmx8-node1", true);
+  assert.equal(on, "ha-manager crm-command node-maintenance enable bmx8-node1; echo __BOSSMOX_DONE__:$?\n");
+  assert.ok(on.endsWith("\n"), "without the newline it's never entered");
+  assert.equal(finished(`${on}__BOSSMOX_DONE__:0\r\n`), 0);
+  assert.match(maintenanceCommand("n2", false), /node-maintenance disable n2;/);
 });

@@ -10,7 +10,7 @@ import { discForm } from "./create.js";
 import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cluster-net.js";
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type MoveDeps } from "./moves.js";
-import { INSTALL_COMMAND, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
+import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { rebootAndWait, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
 import {
@@ -169,7 +169,7 @@ export function createJobs(ctx: JobsContext) {
     const at = nodes.find((r) => r.node === node && r.status === "online")?.node ?? nodes.find((r) => r.status === "online")?.node;
     if (!at) throw new HttpError(400, "No node is online to run the command on.");
     const proxy = await pve.post<TermProxy>(`/nodes/${enc(at)}/termproxy`, session);
-    const r = await runOnNode(ctx.shell(), at, session.ticket, proxy, `ha-manager crm-command node-maintenance ${on ? "enable" : "disable"} ${node}`, 2 * 60 * 1000);
+    const r = await runOnNode(ctx.shell(), at, session.ticket, proxy, maintenanceCommand(node, on), 2 * 60 * 1000, "The maintenance command");
     if (r.exitCode !== 0) throw new HttpError(502, `Proxmox's ha-manager refused: ${r.tail.trim().split("\n").pop() ?? `exit code ${r.exitCode}`}`);
     for (const until = Date.now() + 90_000; ; await new Promise((w) => setTimeout(w, 3000))) {
       if ((await haMaintenance(session.ticket)).has(node) === on) return;
