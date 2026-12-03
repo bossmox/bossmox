@@ -12,7 +12,7 @@ import { readMoves, runMoveHome, runMoveOff, writeMoves, type MoveDeps } from ".
 import { INSTALL_COMMAND, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { rebootAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
-import { asEjected, gbText, guestNeed, planMoves, room as roomFor, type Move, type MovePlan, type NodeRoom, type Pending, type RawPrecondition } from "./placement.js";
+import { asEjected, discsStillIn, gbText, guestNeed, pendingDiscs, planMoves, room as roomFor, type Move, type MovePlan, type NodeRoom, type Pending, type RawPending, type RawPrecondition } from "./placement.js";
 import type { Preferences } from "./preferences.js";
 import { PveError, type PveClient } from "./pve.js";
 import { drive, readRun, writeRun, type Choice, type Run, type RunDeps, type RunNode } from "./run.js";
@@ -140,7 +140,8 @@ export function createJobs(ctx: JobsContext) {
         const id = Number(g.vmid);
         const base = `/nodes/${enc(from)}/${type}/${id}`;
         const [read, snaps, checked] = await Promise.all([
-          pve.get<RawConfig>(`${base}/config`, ticket),
+          // The running VM's own settings: plain `config` shows waiting changes as if made (ADR 0045, A3).
+          pve.get<RawConfig>(`${base}/config?current=1`, ticket),
           pve.get<RawSnapshot[]>(`${base}/snapshot`, ticket).catch((): RawSnapshot[] => []),
           // Older Proxmox has no migrate check for containers; BossMox's own storage check still applies.
           pve.get<RawPrecondition>(`${base}/migrate`, ticket).catch((): RawPrecondition => ({})),
@@ -148,7 +149,8 @@ export function createJobs(ctx: JobsContext) {
         // Planned as if its discs were out, when a person chose to eject them; they only come out once every check passes.
         const assumed = assumeEjected.includes(id);
         const config = assumed ? (asEjected(read).config as RawConfig) : read;
-        const precondition = assumed ? { ...checked, local_disks: (checked.local_disks ?? []).filter((d) => !d.cdrom) } : checked;
+        // Only discs in a drive come out with an eject; one kept in a snapshot still blocks.
+        const precondition = assumed ? { ...checked, local_disks: (checked.local_disks ?? []).filter((d) => !(d.cdrom && d.drivename)) } : checked;
         return guestNeed({
           id,
           type,
@@ -400,7 +402,7 @@ export function createJobs(ctx: JobsContext) {
           running.map(async (r) => {
             const id = Number(r.vmid);
             const type = r.type === "lxc" ? "lxc" : "qemu";
-            const config = await pve.get<RawConfig>(`/nodes/${enc(n.name)}/${type}/${id}/config`, ticket).catch(() => null);
+            const config = await pve.get<RawConfig>(`/nodes/${enc(n.name)}/${type}/${id}/config?current=1`, ticket).catch(() => null);
             // Not readable means BossMox can't tell whether it's itself: never planned for a shut down (review 0.3.2, R12).
             if (!config) unreadable.push(`${r.name ?? `VM ${id}`} on ${n.name}`);
             const unplaced = evac.unplaced?.find((u) => u.id === id);
@@ -649,14 +651,28 @@ export function createJobs(ctx: JobsContext) {
         const check = await planEvacuation(session.ticket, n.name, moving, undefined, {}, eject, keep);
         if (check.problems.length) throw new HttpError(400, `${n.name}: ${check.problems.join(" ")} Choose Shut down for it, or lower Keep free.`);
       }
-      // Every check passed. Only now do the chosen discs come out.
+      // Every check passed. Only now do the chosen discs come out, each read back before the next (R4, ADR 0045, A3).
+      const ejected: string[] = [];
       for (const n of plan.nodes)
         for (const v of n.vms.filter((x) => eject.includes(x.id) && x.type === "qemu")) {
           const path = `/nodes/${enc(n.name)}/qemu/${v.id}`;
-          const current = await pve.get<RawConfig>(`${path}/config`, session.ticket);
-          const { slots } = asEjected(current);
-          for (const slot of slots) await pve.put<null>(`${path}/config`, session, discForm("", current, slot));
-          if (slots.length) ctx.audit("eject", session.username, "run", { node: n.name, guest: v.id });
+          const [live, pending] = await Promise.all([
+            pve.get<RawConfig>(`${path}/config?current=1`, session.ticket),
+            pve.get<RawPending[]>(`${path}/pending`, session.ticket).catch((): RawPending[] => []),
+          ]);
+          const { slots } = asEjected(live);
+          const waiting = pendingDiscs(pending).filter((s) => !slots.includes(s));
+          for (const slot of slots) await pve.put<null>(`${path}/config`, session, discForm("", live, slot));
+          // A disc only in a waiting change (a drive added while it runs) is dropped from that change.
+          for (const slot of waiting) await pve.put<null>(`${path}/config`, session, { revert: slot });
+          if (slots.length || waiting.length) {
+            ctx.audit("eject", session.username, "run", { node: n.name, guest: v.id });
+            ejected.push(v.name);
+          }
+          // Proxmox's own move check, with nothing assumed: what it lists is what a move would refuse.
+          const after = await pve.get<RawPrecondition>(`${path}/migrate`, session.ticket).catch(() => null);
+          const left = after ? discsStillIn(v.name, after) : `BossMox couldn't read ${v.name}'s drives back after ejecting, so it didn't start.`;
+          if (left) throw new HttpError(400, `${left}${ejected.length ? ` Discs already taken out: ${ejected.join(", ")}.` : ""} Nothing was moved.`);
         }
       currentRun = {
         id: `run:${Date.now()}`,
@@ -695,7 +711,7 @@ export function createJobs(ctx: JobsContext) {
   async function selfGuest(ticket: string, node: string, moves: Move[]): Promise<Move | null> {
     const macs = (ctx.macs ?? ownMacs)();
     for (const m of moves) {
-      const config = await pve.get<RawConfig>(`/nodes/${enc(node)}/${m.type}/${m.id}/config`, ticket).catch(() => null);
+      const config = await pve.get<RawConfig>(`/nodes/${enc(node)}/${m.type}/${m.id}/config?current=1`, ticket).catch(() => null);
       if (!config) throw new HttpError(400, `BossMox couldn't read ${m.name}'s settings, so it can't tell whether that's BossMox itself. Try again.`);
       if (isSelf(config, macs)) return m;
     }

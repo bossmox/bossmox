@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asEjected, compareVersions, guestNeed, parseSize, planMoves, type GuestNeed, type NodeRoom } from "../src/placement.js";
+import { asEjected, compareVersions, discsStillIn, guestNeed, parseSize, pendingDiscs, planMoves, type GuestNeed, type NodeRoom } from "../src/placement.js";
 
 const GB = 1024 ** 3;
 const node = (name: string, memGb: number, usedGb: number, extra: Partial<NodeRoom> = {}): NodeRoom => ({
@@ -264,4 +264,44 @@ test("a container with a bind mount can't move, and a guest in a restricted HA g
   );
   const nowhere = planMoves("n1", [guestNeed({ ...facts, name: "db", type: "qemu", config: {}, haNodes: ["n1"] })], [room("n1"), room("n2")], 10);
   assert.match(nowhere.problems[0] ?? "", /n2 isn't in db's HA group \(n1\)/);
+});
+
+test("Proxmox's own list of local discs makes a guest stuck, whatever its settings show (ADR 0045, A3)", () => {
+  const need = guestNeed({
+    id: 128,
+    name: "task",
+    type: "qemu",
+    mem: 1,
+    cores: 1,
+    cpuLoad: 0,
+    config: { ide0: "none,media=cdrom", scsi0: "san:vm-128-disk-0,size=10G" },
+    hasSnapshots: false,
+    precondition: { local_disks: [{ volid: "local:iso/setup.iso", cdrom: 1, drivename: "ide0", is_attached: 1 }] },
+    sourceStorages: { san: { shared: true }, local: { shared: false } } as never,
+  });
+  assert.match(need.stuck ?? "", /disc image from its node's own storage in its drive/);
+  assert.deepEqual(need.discSlots, ["ide0"]);
+  const snap = guestNeed({
+    id: 129,
+    name: "old",
+    type: "qemu",
+    mem: 1,
+    cores: 1,
+    cpuLoad: 0,
+    config: { scsi0: "san:vm-129-disk-0,size=10G" },
+    hasSnapshots: true,
+    precondition: { local_disks: [{ volid: "local:iso/setup.iso", cdrom: 1, referenced_in_snapshot: 1 }] },
+    sourceStorages: { san: { shared: true } } as never,
+  });
+  assert.match(snap.stuck ?? "", /in a snapshot/);
+  assert.deepEqual(snap.discSlots, [], "an eject can't take it out of a snapshot");
+});
+
+test("after an eject: what's still in, in plain words, by where Proxmox found it", () => {
+  assert.equal(discsStillIn("db", { local_disks: [] }), null);
+  assert.equal(discsStillIn("db", { local_disks: [{ volid: "san:vm-1-disk-1", size: 1 }] }), null, "a disk that isn't a disc isn't this check's business");
+  assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, is_attached: 1 }] }) ?? "", /still in its drive while it runs/);
+  assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, referenced_in_pending: 1 }] }) ?? "", /waiting for the next start/);
+  assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, referenced_in_snapshot: 1 }] }) ?? "", /snapshots.*Restarting won't help/);
+  assert.deepEqual(pendingDiscs([{ key: "ide2", pending: "local:iso/a.iso,media=cdrom" }, { key: "ide0", pending: "none,media=cdrom" }, { key: "boot", pending: "order=ide2" }, { key: "ide3", pending: "local:vm-1-cloudinit,media=cdrom" }]), ["ide2"]);
 });

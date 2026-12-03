@@ -16,6 +16,11 @@ interface Guest {
   type?: "qemu" | "lxc";
   running?: boolean;
   config?: Record<string, unknown>;
+  /** What the running VM really has (`config?current=1`), when it differs from `config` (waiting changes). */
+  live?: Record<string, unknown>;
+  pending?: { key: string; value?: string; pending?: string }[];
+  /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
+  migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
 function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[] } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
@@ -54,12 +59,14 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
     if (m) return { pveversion: "pve-manager/8.4.21/abc", cpuinfo: { model: "cpu", cpus: 8 }, cpu: 0.1, uptime: 1000 };
-    m = /^\/nodes\/([^/]+)\/(qemu|lxc)\/(\d+)\/(config|snapshot|migrate)$/.exec(p);
+    m = /^\/nodes\/([^/]+)\/(qemu|lxc)\/(\d+)\/(config|snapshot|migrate|pending)(\?current=1)?$/.exec(p);
     if (m) {
       const g = guests.find((x) => x.id === Number(m?.[3]));
-      if (m[4] === "config") return { scsi0: `san:vm-${m[3]}-disk-0,size=10G`, net0: `virtio=BC:24:11:00:00:${m[3]},bridge=vmbr0`, ...(g?.config ?? {}) };
+      const base = { scsi0: `san:vm-${m[3]}-disk-0,size=10G`, net0: `virtio=BC:24:11:00:00:${m[3]},bridge=vmbr0` };
+      if (m[4] === "config") return { ...base, ...(m[5] && g?.live ? g.live : (g?.config ?? {})) };
       if (m[4] === "snapshot") return [{ name: "current" }];
-      return {};
+      if (m[4] === "pending") return g?.pending ?? [];
+      return typeof g?.migrate === "function" ? g.migrate(writes) : (g?.migrate ?? {});
     }
     if (/^\/nodes\/[^/]+\/tasks\?source=active$/.test(p)) return [];
     if (/^\/nodes\/[^/]+\/apt\/update$/.test(p)) return [];
@@ -350,7 +357,7 @@ test("while a run with its own Keep free goes, other planning still uses the sav
 test("a guest whose settings can't be read is never quietly planned for a shut down: it could be BossMox (review 0.3.2, R12)", async () => {
   const c = cluster();
   const real = c.ctx.pve.get;
-  c.ctx.pve.get = ((p: string, t: string) => (p.endsWith("/qemu/101/config") ? Promise.reject(new Error("403")) : real(p, t))) as never;
+  c.ctx.pve.get = ((p: string, t: string) => (p.includes("/qemu/101/config") ? Promise.reject(new Error("403")) : real(p, t))) as never;
   try {
     const outcome = await createJobs(c.ctx)
       .runPlan("t", "restart", "n1")
@@ -359,6 +366,72 @@ test("a guest whose settings can't be read is never quietly planned for a shut d
         () => ({ refused: true, plan: null }),
       );
     assert.ok(outcome.refused, "the plan is refused, never offered with db shut down as if it weren't BossMox");
+  } finally {
+    c.done();
+  }
+});
+
+test("a disc in the running VM's drive blocks its move even when a waiting change shows the drive empty (ADR 0045, A3)", async () => {
+  // Maverick, 2026-12-03: plain `config` showed the drive empty (a waiting change), the running VM still had the ISO.
+  const c = cluster({
+    guests: [
+      {
+        id: 101,
+        name: "db",
+        node: "n1",
+        config: { ide0: "none,media=cdrom" },
+        live: { ide0: "local:iso/setup.iso,media=cdrom" },
+        migrate: { local_disks: [{ volid: "local:iso/setup.iso", cdrom: 1, drivename: "ide0", is_attached: 1 }] },
+      },
+    ],
+  });
+  try {
+    const plan = await c.jobs.runPlan("t", "restart", "n1");
+    const db = plan.nodes[0]?.vms.find((v) => v.id === 101);
+    assert.deepEqual(db?.discSlots, ["ide0"], "offered Eject for the drive that really has the disc");
+  } finally {
+    c.done();
+  }
+});
+
+test("a disc that's still in after the eject stops the run before anything moves, and says where it is (ADR 0045, A3)", async () => {
+  const stillIn = { local_disks: [{ volid: "local:iso/setup.iso", cdrom: 1, drivename: "ide2", is_attached: 1 }] };
+  const c = cluster({ guests: [{ id: 101, name: "db", node: "n1", config: { ide2: "local:iso/setup.iso,media=cdrom" }, migrate: stillIn }] });
+  try {
+    await assert.rejects(createJobs(c.ctx).startRun(person, "restart", "n1", true, { 101: "eject" }), (err: Error) => {
+      assert.match(err.message, /db's disc didn't come out: local:iso\/setup\.iso is still in its drive while it runs/);
+      assert.match(err.message, /Discs already taken out: db\. Nothing was moved\./);
+      return true;
+    });
+    assert.deepEqual(c.writes, ["PUT /nodes/n1/qemu/101/config"], "the eject, and no move");
+  } finally {
+    c.done();
+  }
+});
+
+test("a disc only in a waiting change is dropped from that change, then read back (ADR 0045, A3)", async () => {
+  const c = cluster({
+    guests: [
+      {
+        id: 101,
+        name: "db",
+        node: "n1",
+        config: { ide2: "local:iso/setup.iso,media=cdrom" },
+        live: {},
+        pending: [{ key: "ide2", pending: "local:iso/setup.iso,media=cdrom" }],
+        migrate: (w) => (w.length ? { local_disks: [] } : { local_disks: [{ volid: "local:iso/setup.iso", cdrom: 1, drivename: "ide2", referenced_in_pending: 1 }] }),
+      },
+    ],
+  });
+  const puts: unknown[] = [];
+  const put = c.ctx.pve.put;
+  c.ctx.pve.put = (async (p: string, s: unknown, form: unknown) => {
+    puts.push(form);
+    return put(p, s as never, form as never);
+  }) as never;
+  try {
+    await c.jobs.startRun(person, "restart", "n1", true, { 101: "eject" }).catch(() => {});
+    assert.deepEqual(puts[0], { revert: "ide2" });
   } finally {
     c.done();
   }
