@@ -249,7 +249,7 @@ async function followHa(deps: MoveDeps, move: Move, from: string, since: number,
 }
 
 const SIZE = String.raw`(\d+(?:\.\d+)?) (B|KiB|MiB|GiB|TiB)`;
-const MEMORY_LINE = new RegExp(String.raw`transferred ${SIZE} of ${SIZE} VM-state, ${SIZE}/s`);
+const MEMORY_LINE = new RegExp(`transferred ${SIZE} of ${SIZE} VM-state, ${SIZE}/s`);
 const DRIVE_LINE = new RegExp(String.raw`drive-([a-z]+\d+): transferred ${SIZE} of ${SIZE}`);
 const bytes = (n: string | undefined, unit: string | undefined) => Math.round(Number(n) * (UNITS[unit ?? "B"] ?? 1));
 
