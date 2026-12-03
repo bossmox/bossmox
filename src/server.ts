@@ -847,7 +847,7 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
             ...(text(body.only, 64) ? { only: text(body.only, 64) } : {}),
             ...(body.keepFreePct !== undefined ? { keep: Number(body.keepFreePct) } : {}),
             // Only that root's password was typed, never the password itself (R13).
-            ...(body.rootPassword !== undefined ? { root: "for this run" } : {}),
+            ...(body.rootPassword !== undefined ? { root: "this-run" } : {}),
           }
         : {};
     audit(action, session.username, addressOf(req), {

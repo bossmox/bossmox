@@ -634,6 +634,7 @@ test("an update started by anyone but root@pam needs root before anything moves,
   const typed: string[] = [];
   c.ctx.rootForRun = async (password, address, expiresAt) => {
     typed.push(`${password}@${address}`);
+    if (password === "wrong") throw new Error("That isn't root@pam's password.");
     return { username: "root@pam", ticket: "ROOTTICKET", csrf: "c", renewedAt: Date.now(), expiresAt };
   };
   try {
@@ -646,6 +647,10 @@ test("an update started by anyone but root@pam needs root before anything moves,
     );
     await assert.rejects(c.jobs.startRun(bob, "update", "n1", true, {}, "n1"), /Installing updates needs root@pam/);
     assert.deepEqual([c.writes, typed], [[], []], "refused before anything was touched");
+    await assert.rejects(c.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "wrong", address: "1.2.3.4" }), /isn't root@pam's password/);
+    assert.ok(audits.some((a) => a.includes("root-for-run-refused") && a.includes("bob@pve")), "a refused root password is recorded");
+    assert.equal(c.writes.length, 0);
+    typed.length = 0;
 
     await c.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "rootpw", address: "1.2.3.4" });
     for (let i = 0; i < 300 && c.jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 10));

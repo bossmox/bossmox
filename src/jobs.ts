@@ -830,7 +830,13 @@ export function createJobs(ctx: JobsContext) {
             "Installing updates needs root@pam: Proxmox gives every other account a login prompt on the node's console. Choose Sign in as root for this run, or Proxmox's updater window.",
           );
         if (!ctx.rootForRun) throw new HttpError(400, "This BossMox can't sign in as root for a run.");
-        rootSession = await ctx.rootForRun(root.password, root.address, session.expiresAt);
+        try {
+          rootSession = await ctx.rootForRun(root.password, root.address, session.expiresAt);
+        } catch (err) {
+          // A refused root password leaves a trace, like a refused sign-in (R13).
+          ctx.audit("root-for-run-refused", session.username, root.address, { kind });
+          throw err;
+        }
         // Proxmox's task log will say root@pam; this line says who typed root's password (R13).
         ctx.audit("root-for-run", session.username, root.address, { kind, ...(only ? { only } : {}) });
       }
