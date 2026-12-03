@@ -58,6 +58,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
+    if (/^\/nodes\/[^/]+\/(qemu|lxc)\/\d+\/status\/current$/.test(p)) return { status: "running" };
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
     if (m) return { pveversion: "pve-manager/8.4.21/abc", cpuinfo: { model: "cpu", cpus: 8 }, cpu: 0.1, uptime: 1000 };
     m = /^\/nodes\/([^/]+)\/(qemu|lxc)\/(\d+)\/(config|snapshot|migrate|pending)(\?current=1)?$/.exec(p);
@@ -581,5 +582,34 @@ test("with a node down on purpose, another may still restart while the majority 
     assert.deepEqual((await five.jobs.runPlan(person, "restart", "n1")).blocked, [], "3 of 5 left");
   } finally {
     five.done();
+  }
+});
+
+test("in a run, BossMox's own VM leaves its node last, as in Empty this node (ADR 0045, A7)", async () => {
+  const c = cluster({
+    guests: [
+      { id: 100, name: "bossmox", node: "n1" },
+      { id: 101, name: "web", node: "n1" },
+    ],
+  });
+  c.ctx.macs = () => new Set(["bc:24:11:00:00:100"]);
+  // Each move ends at once, failed, so the run stops by itself after the first and nothing is left polling.
+  const real = c.ctx.pve.get;
+  c.ctx.pve.get = ((p: string, t: string) => (/\/tasks\/UPID/.test(p) ? Promise.resolve(p.endsWith("/status") ? { status: "stopped", exitstatus: "migration aborted" } : []) : real(p, t))) as never;
+  try {
+    const jobs = createJobs(c.ctx);
+    await jobs.startRun(person, "restart", "n1", true, {});
+    const moves = () => c.writes.filter((w) => w.includes("/migrate"));
+    // One move at a time here, and the fake never finishes one: the first request is the one that shows the order.
+    for (let i = 0; i < 300 && moves().length < 1 && jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(
+      moves().map((w) => /\/(\d+)\/migrate/.exec(w)?.[1]),
+      ["101"],
+      `${moves().join(" | ")} :: ${jobs.currentRun?.error} :: ${c.writes.join(" | ")}`,
+    );
+    if (jobs.currentRun) jobs.currentRun.stop = "test over";
+    for (let i = 0; i < 300 && jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 10));
+  } finally {
+    c.done();
   }
 });

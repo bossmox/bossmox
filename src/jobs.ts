@@ -700,7 +700,10 @@ export function createJobs(ctx: JobsContext) {
       moveOff: async (node, ids, arrived) => {
         const plan = await planEvacuation(t(), node, ids, undefined, {}, [], keep);
         if (plan.problems.length) throw new Error(plan.problems.join(" "));
-        await runMoveOff(moveRecord, moves, node, session.username, plan.moves, await batchFor(t()), undefined, arrived);
+        // BossMox's own VM leaves last, as in Empty this node (ADR 0045, A7): while it switches over, nothing else is
+        // being followed. Settings that can't be read keep the plan's order; the run's plan already refused those (R12).
+        const self = await selfGuest(t(), node, plan.moves).catch(() => null);
+        await runMoveOff(moveRecord, moves, node, session.username, plan.moves, await batchFor(t()), self?.id, arrived);
         // Where each one is now, read from Proxmox: one may already have gone, moved home to another node earlier in the run.
         const where = await moves.where();
         const went = Object.fromEntries(ids.filter((id) => where.has(id) && where.get(id) !== node).map((id) => [id, where.get(id) as string]));
