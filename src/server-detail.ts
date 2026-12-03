@@ -336,6 +336,20 @@ export const tieBreakerVotes = (qdevice: { State?: string } | null | undefined) 
  * Before a run restarts a node: with HA guests and fewer than three votes, the node left running loses its
  * majority while the other restarts, and HA resets it with every guest on it (#43). That's a refusal, not a warning.
  */
+/**
+ * Shut down a node (ADR 0045): refused unless the votes still online without it, the tie-breaker's included, are more
+ * than half of all the cluster's votes. A node already off counts as gone. One that can't be read is a refusal (R12).
+ */
+export function shutdownVoteBlock(node: string, members: { name: string; votes: number }[], online: Set<string>, tieBreaker: { votes: number; connected: boolean }): string | null {
+  if (!members.some((m) => m.name === node)) return `${node} isn't in this cluster's list of nodes.`;
+  const total = members.reduce((a, m) => a + m.votes, 0) + tieBreaker.votes;
+  const left = members.filter((m) => m.name !== node && online.has(m.name)).reduce((a, m) => a + m.votes, 0) + (tieBreaker.connected ? tieBreaker.votes : 0);
+  if (left * 2 > total) return null;
+  return `With ${node} off, the cluster would have ${left} of its ${total} votes, which isn't a majority. It would stop making changes, and HA would reset the nodes still on with every guest on them. ${
+    members.length === 2 && !tieBreaker.votes ? "A two-node cluster needs a tie-breaker before one node can be shut down." : "Bring the other nodes back online first."
+  }`;
+}
+
 export function haQuorumBlock(votes: number, nodes: number, haGuests: number): string | null {
   if (nodes < 2 || votes >= 3 || haGuests === 0) return null;
   return `This cluster has only ${votes} votes, and HA looks after ${haGuests === 1 ? "one guest" : `${haGuests} guests`}. While one node restarts, the other loses its majority, and HA would reset it too, with every guest on it. Set up a tie-breaker first, or take the guests out of HA for the restart.`;

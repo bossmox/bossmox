@@ -8,7 +8,7 @@ import { writeJsonAtomic } from "./json-file.js";
 
 export type Choice = "move" | "shutdown";
 export type VmState = "waiting" | "moving" | "moved" | "stopping" | "off" | "starting" | "started" | "home" | "stayed" | "failed";
-export type Phase = "waiting" | "checking" | "emptying" | "installing" | "restarting" | "upgrading" | "starting" | "returning" | "done" | "failed";
+export type Phase = "waiting" | "checking" | "emptying" | "installing" | "restarting" | "shuttingdown" | "upgrading" | "starting" | "returning" | "done" | "failed";
 
 export interface RunVm {
   id: number;
@@ -35,10 +35,12 @@ export interface RunNode {
    * packages, checker, pins, restart and check, all by the one-node upgrade. Absent on update and restart runs.
    */
   upgrade?: { to: number; finishing: boolean; version?: string | null; kernel?: string | null };
+  /** Shut down in place of the restart, and left off (ADR 0045). Only on shutdown runs. */
+  shutdown?: boolean;
 }
 export interface Run {
   id: string;
-  kind: "update" | "restart" | "upgrade";
+  kind: "update" | "restart" | "upgrade" | "shutdown";
   by: string;
   startedAt: number;
   finishedAt: number | null;
@@ -90,6 +92,7 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       note: null,
       keptConfig: n.keptConfig,
       ...(n.upgrade ? { upgrade: { to: n.upgrade.to, finishing: n.upgrade.finishing, version: n.upgrade.version, kernel: n.upgrade.kernel } } : {}),
+      ...(n.shutdown ? { shutdown: true } : {}),
       // Where a guest went can be a node this person can't see; its note can name one.
       vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
     })),
@@ -168,6 +171,8 @@ export interface RunDeps {
   moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
   restart(node: string): Promise<void>;
+  /** Shuts the node down and resolves once the cluster lists it offline (ADR 0045). Only shutdown runs ask for it. */
+  powerOff?(node: string): Promise<void>;
   /** Upgrades the node to the next major version, switching its sources first. Only upgrade runs ask for it. */
   upgrade?(node: string): Promise<UpgradeResult>;
   start(node: string, vm: RunVm): Promise<void>;
@@ -202,7 +207,7 @@ const landed = (run: Run, deps: RunDeps, vms: RunVm[]) => (id: number, on: strin
  * Read again right before the restart or upgrade: a guest may have arrived during the moves or the install (#49).
  * Anything running there that wasn't shut down for it is moved off; one that won't move stops the node here.
  */
-async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted" | "upgraded") {
+async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted" | "upgraded" | "shut down") {
   const late = (await deps.runningOn(node.name)).filter((g) => !node.vms.some((v) => v.id === g.id && v.state === "off"));
   if (!late.length) return;
   for (const g of late) if (!node.vms.some((v) => v.id === g.id)) node.vms.push({ ...g, choice: "move", state: "waiting", note: "arrived during the run" });
@@ -327,6 +332,20 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             if (r.left > 0) throw new Error(`${r.left} ${r.left === 1 ? "update is" : "updates are"} still waiting on ${node.name} after the install, so it wasn't restarted.`);
           });
         }
+        if (node.shutdown) {
+          // Nothing comes home and nothing starts: the node stays off, and what was shut down stays off with it.
+          await step(run, deps, node, "shuttingdown", async () => {
+            await moveLate(run, deps, node, "shut down");
+            if (!deps.powerOff) throw new Error("This BossMox can't shut nodes down.");
+            rebootAsked = true;
+            await deps.powerOff(node.name);
+          });
+          for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `off with ${node.name}: start it once the node is back`;
+          node.phase = "done";
+          node.note = `${node.name} is off.${node.vms.some((v) => v.state === "moved") ? " The guests that moved stay where they went: once it's on again, Move everything back on its Overview brings them home." : ""}`;
+          deps.save(run);
+          continue;
+        }
         if (node.restart) {
           if (!node.upgrade)
             await step(run, deps, node, "restarting", async () => {
@@ -396,7 +415,7 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         else if (node.phase === "upgrading" && packagesTouched)
           for (const vm of node.vms.filter((v) => v.state === "off"))
             vm.note = `still off: the upgrade of ${node.name} stopped after its packages began installing; start it once the node looks right`;
-        if (node.phase === "emptying" || node.phase === "installing" || (node.phase === "restarting" && !rebootAsked) || (node.phase === "upgrading" && !rebootAsked && !packagesTouched)) {
+        if (node.phase === "emptying" || node.phase === "installing" || (node.phase === "restarting" && !rebootAsked) || (node.phase === "shuttingdown" && !rebootAsked) || (node.phase === "upgrading" && !rebootAsked && !packagesTouched)) {
           for (const vm of node.vms.filter((v) => v.state === "off")) {
             try {
               await deps.start(node.name, vm);

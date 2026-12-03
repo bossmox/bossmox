@@ -490,3 +490,29 @@ test("BossMox's own guest among the ones away is found on the node it's on now; 
     c.done();
   }
 });
+
+test("shut down a node: root@pam only, and refused when the nodes left on would lose the majority (ADR 0045)", async () => {
+  const bob = { ...person, username: "bob@pve" } as Session;
+  const c = cluster();
+  try {
+    assert.deepEqual((await c.jobs.runPlan(person, "shutdown", "n1")).blocked, [], "3 nodes, root@pam: allowed");
+    assert.equal((await c.jobs.runPlan(person, "shutdown", "n1")).nodes[0]?.shutdown, true);
+    assert.match((await c.jobs.runPlan(bob, "shutdown", "n1")).blocked.join(" "), /Only root@pam can shut a node down/);
+    await assert.rejects(c.jobs.startRun(bob, "shutdown", "n1", true, {}), /Only root@pam/);
+    assert.equal(c.writes.length, 0, "nothing was touched");
+  } finally {
+    c.done();
+  }
+  const two = cluster({ nodes: ["n1", "n2"] });
+  try {
+    assert.match((await two.jobs.runPlan(person, "shutdown", "n1")).blocked.join(" "), /two-node cluster needs a tie-breaker/);
+  } finally {
+    two.done();
+  }
+  const tie = cluster({ nodes: ["n1", "n2"], qdevice: { State: "Connected" } });
+  try {
+    assert.deepEqual((await tie.jobs.runPlan(person, "shutdown", "n1")).blocked, [], "with a connected tie-breaker");
+  } finally {
+    tie.done();
+  }
+});

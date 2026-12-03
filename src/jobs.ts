@@ -10,7 +10,7 @@ import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cl
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { readMoves, runMoveHome, runMoveOff, writeMoves, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
-import { rebootAndWait } from "./reboot.js";
+import { rebootAndWait, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
 import { asEjected, discsStillIn, gbText, guestNeed, pendingDiscs, planMoves, room as roomFor, type Move, type MovePlan, type NodeRoom, type Pending, type RawPending, type RawPrecondition } from "./placement.js";
 import type { Preferences } from "./preferences.js";
@@ -22,6 +22,7 @@ import {
   failedCheck,
   groupUpdates,
   haQuorumBlock,
+  shutdownVoteBlock,
   section,
   tieBreakerVotes,
   type RawRepositories,
@@ -88,7 +89,7 @@ function ownMacs(): Set<string> {
 
 /** How long a sign-in must still have left to start a run: long enough for a slow cluster update. */
 export const RUN_NEEDS_MS = 4 * 60 * 60 * 1000;
-export type RunKind = "update" | "restart" | "upgrade";
+export type RunKind = "update" | "restart" | "upgrade" | "shutdown";
 
 export function createJobs(ctx: JobsContext) {
   const { pve } = ctx;
@@ -419,12 +420,12 @@ export function createJobs(ctx: JobsContext) {
     if (only && kind !== "upgrade") throw new HttpError(400, "Only an upgrade can be run for one node.");
     const upgrades = only ? planned.filter((u) => u.name === only) : planned;
     if (only && !upgrades.length) throw new HttpError(400, `${only} isn't waiting for the upgrade: it's on the new version already, or it isn't in this cluster.`);
-    const nodes: { name: string; version: string | null; updates: number; restart: boolean; install: boolean; upgrade?: { to: number; finishing: boolean } }[] =
+    const nodes: { name: string; version: string | null; updates: number; restart: boolean; install: boolean; upgrade?: { to: number; finishing: boolean }; shutdown?: boolean }[] =
       kind === "update"
         ? (rolling?.servers ?? []).map((s) => ({ name: s.name, version: s.version, updates: s.updates ?? 0, restart: s.rebootNeeded, install: true }))
         : kind === "upgrade"
           ? upgrades.map((u) => ({ name: u.name, version: u.version, updates: 0, restart: true, install: false, upgrade: { to: u.to, finishing: u.finishing } }))
-          : [{ name: server, version: null, updates: 0, restart: true, install: false }];
+          : [{ name: server, version: null, updates: 0, restart: true, install: false, ...(kind === "shutdown" ? { shutdown: true } : {}) }];
     const unreadable: string[] = [];
     const out = await Promise.all(
       nodes.map(async (n) => {
@@ -488,6 +489,21 @@ export function createJobs(ctx: JobsContext) {
       blocked.push("BossMox couldn't read the cluster's votes or which guests HA looks after, so it won't restart a node. Try again, or sign in with an account that can see the whole cluster.");
     const haBlock = restarts && members && ha ? haQuorumBlock(votes, members.length, ha.filter((r) => /^(vm|ct):/.test(r.sid ?? "")).length) : null;
     if (haBlock) blocked.push(haBlock);
+    // Shut down a node (ADR 0045): a power action, root@pam only, and the nodes left on have to keep the majority.
+    if (kind === "shutdown") {
+      if (session.username !== "root@pam") blocked.push(`Only root@pam can shut a node down from BossMox. You're signed in as ${session.username || "another account"}.`);
+      const nodeList = await pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null);
+      if (!members || !nodeList) blocked.push("BossMox couldn't read the cluster's votes or which nodes are online, so it won't shut a node down. Try again.");
+      else {
+        const block = shutdownVoteBlock(
+          server,
+          members.map((m) => ({ name: String((m as Record<string, unknown>).node ?? (m as Record<string, unknown>).name ?? ""), votes: Number(m.quorum_votes ?? 1) })),
+          new Set(nodeList.filter((r) => r.status === "online").map((r) => r.node ?? "")),
+          { votes: qdevice?.State ? 1 : 0, connected: tieBreakerVotes(qdevice) },
+        );
+        if (block) blocked.push(block);
+      }
+    }
     const net = await readNetCheck(ticket);
     return {
       kind,
@@ -594,6 +610,7 @@ export function createJobs(ctx: JobsContext) {
         return { exitCode: r.exitCode, keptConfig: r.keptConfig, left };
       },
       restart: (node) => rebootAndWait(pve, session, node),
+      powerOff: (node) => shutdownAndWait(pve, session, node),
       upgrade: (node) => (ctx.upgrade ? ctx.upgrade.run(session, node) : Promise.reject(new Error("This BossMox can't upgrade nodes."))),
       start: async (node, vm) => {
         // A node that has just come back can refuse for a few seconds.
@@ -675,6 +692,7 @@ export function createJobs(ctx: JobsContext) {
         note: null,
         keptConfig: [],
         ...(n.upgrade ? { upgrade: { ...n.upgrade } } : {}),
+        ...(n.shutdown ? { shutdown: true } : {}),
         vms: n.vms.map((v) => {
           const asked = choices[String(v.id)];
           const choice: Choice = v.self ? "move" : asked === "shutdown" ? "shutdown" : asked === "move" || asked === "eject" ? "move" : v.choice;

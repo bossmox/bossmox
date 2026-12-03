@@ -264,9 +264,9 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     },
     "/api/run-plan": async (_route, session, params, _req, res) => {
       const asked = params.get("kind");
-      const kind = asked === "restart" ? "restart" : asked === "upgrade" ? "upgrade" : "update";
+      const kind = asked === "restart" ? "restart" : asked === "upgrade" ? "upgrade" : asked === "shutdown" ? "shutdown" : "update";
       const name = params.get("server") ?? "";
-      if (kind === "restart" && !NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      if ((kind === "restart" || kind === "shutdown") && !NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const only = params.get("only") ?? "";
       if (only && (kind !== "upgrade" || !NODE_NAME.test(only))) return json(res, 400, { error: "That server name isn't valid." });
       // Keep free for this run only, to see the plan with it; starting it checks the permission (ADR 0044).

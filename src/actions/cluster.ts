@@ -219,10 +219,10 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       });
     },
     "run-start": async (_name, who, body) => {
-      const kind = body.kind === "restart" ? "restart" : body.kind === "update" ? "update" : body.kind === "upgrade" ? "upgrade" : null;
+      const kind = body.kind === "restart" ? "restart" : body.kind === "update" ? "update" : body.kind === "upgrade" ? "upgrade" : body.kind === "shutdown" ? "shutdown" : null;
       if (!kind) throw new HttpError(400, "That request isn't valid.");
       const server = text(body.server, 64);
-      if (kind === "restart" && !NODE_NAME.test(server)) throw new HttpError(400, "That server name isn't valid.");
+      if ((kind === "restart" || kind === "shutdown") && !NODE_NAME.test(server)) throw new HttpError(400, "That server name isn't valid.");
       const choices = (body.choices && typeof body.choices === "object" ? body.choices : {}) as Record<string, unknown>;
       // Upgrade this node (ADR 0044): the node comes from its own field, never from `server`, and the confirm is its name.
       if (body.only !== undefined && (typeof body.only !== "string" || (body.only !== "" && !NODE_NAME.test(body.only)))) throw new HttpError(400, "That request isn't valid.");
@@ -230,7 +230,12 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (only && kind !== "upgrade") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
-      const confirmed = only ? text(body.confirm, 64).toLowerCase() === only.toLowerCase() : body.confirm === (kind === "restart" ? "reboot" : "confirm");
+      // Shut down a node is confirmed with that node's name (ADR 0045).
+      const confirmed = only
+        ? text(body.confirm, 64).toLowerCase() === only.toLowerCase()
+        : kind === "shutdown"
+          ? text(body.confirm, 64).toLowerCase() === server.toLowerCase()
+          : body.confirm === (kind === "restart" ? "reboot" : "confirm");
       // Keep free for this run only (ADR 0044): one of the setting's own choices, and the same permission as the setting.
       let keep: number | undefined;
       if (body.keepFreePct !== undefined) {
