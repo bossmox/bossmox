@@ -158,7 +158,7 @@ export interface RunDeps {
    * whoever moved it, and why the moves ended early if they did. One missing from `went` is still on the node.
    * Rejects only when it can't tell.
    */
-  moveOff(node: string, ids: number[]): Promise<MoveOffResult>;
+  moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
   restart(node: string): Promise<void>;
   /** Upgrades the node to the next major version, switching its sources first. Only upgrade runs ask for it. */
@@ -182,6 +182,15 @@ async function step(run: Run, deps: RunDeps, node: RunNode, phase: Phase, work: 
 }
 class StopError extends Error {}
 
+/** Marks a VM moved the moment it lands, so the run shows it then, not when its batch ends (ADR 0045, A5). */
+const landed = (run: Run, deps: RunDeps, vms: RunVm[]) => (id: number, on: string) => {
+  const vm = vms.find((v) => v.id === id);
+  if (!vm) return;
+  vm.state = "moved";
+  vm.on = on;
+  deps.save(run);
+};
+
 /**
  * Read again right before the restart or upgrade: a guest may have arrived during the moves or the install (#49).
  * Anything running there that wasn't shut down for it is moved off; one that won't move stops the node here.
@@ -196,6 +205,7 @@ async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted
   const result = await deps.moveOff(
     node.name,
     lateVms.map((v) => v.id),
+    landed(run, deps, lateVms),
   );
   for (const vm of lateVms) {
     const on = result.went[vm.id];
@@ -263,6 +273,7 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
               result = await deps.moveOff(
                 node.name,
                 moving.map((v) => v.id),
+                landed(run, deps, moving),
               );
             } catch (err) {
               for (const vm of moving) vm.state = "failed";

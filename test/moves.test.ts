@@ -376,7 +376,12 @@ test("a move job shows only the viewer's own guests, and nothing on a node they 
   );
   assert.equal(JSON.stringify(seen).includes("secret-vm") || JSON.stringify(seen).includes("root@pam"), false);
   assert.equal(jobFor(job, { full: false, nodes: new Set(["n9"]), guests: new Set() }), null);
-  assert.equal(jobFor(job, { full: true, nodes: new Set(), guests: new Set() }), job);
+  assert.deepEqual(jobFor(job, { full: true, nodes: new Set(), guests: new Set() }), job);
+  // Only listed fields leave the server, for everyone (review 0.3.3, R11).
+  const extra = { ...job, guests: [{ ...job.guests[0], leakedField: "x", progress: { sent: 1, speed: 2 } }] } as never;
+  const full = jobFor(extra, { full: true, nodes: new Set(), guests: new Set() })!;
+  assert.equal(JSON.stringify(full).includes("leakedField"), false);
+  assert.deepEqual(full.guests[0]?.progress, { sent: 1, speed: 2 });
 });
 
 test("a move BossMox lost sight of but Proxmox finished is recorded where it went, so it can come home (#50)", async () => {

@@ -536,10 +536,10 @@ export function createJobs(ctx: JobsContext) {
         const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/shutdown`, session, { timeout: "180", forceStop: "1" });
         await waitTask(node, upid, t(), 5 * 60 * 1000);
       },
-      moveOff: async (node, ids) => {
+      moveOff: async (node, ids, arrived) => {
         const plan = await planEvacuation(t(), node, ids, undefined, {}, [], keep);
         if (plan.problems.length) throw new Error(plan.problems.join(" "));
-        await runMoveOff(moveRecord, moves, node, session.username, plan.moves, await batchFor(t()));
+        await runMoveOff(moveRecord, moves, node, session.username, plan.moves, await batchFor(t()), undefined, arrived);
         // Where each one is now, read from Proxmox: one may already have gone, moved home to another node earlier in the run.
         const where = await moves.where();
         const went = Object.fromEntries(ids.filter((id) => where.has(id) && where.get(id) !== node).map((id) => [id, where.get(id) as string]));

@@ -2777,7 +2777,7 @@ function jobRows(job, home) {
       waiting: job.running ? "Waiting its turn" : "Not moved",
     })[g.state];
   const dot = (g) => (g.state === "done" ? "running" : g.state === "failed" || g.state === "stayed" || (!job.running && g.state === "waiting") ? "warn" : "busy");
-  return job.guests.map((g) => `<div class="snap"><div>${esc(g.name)}</div><span class="state"><span class="dot ${dot(g)}"></span>${esc(word(g))}</span></div>`).join("");
+  return job.guests.map((g) => `<div class="snap"><div>${esc(g.name)}${moveMeter(g)}</div><span class="state"><span class="dot ${dot(g)}"></span>${esc(word(g))}</span></div>`).join("");
 }
 /** Follows a move job started from a node's Overview until it ends. */
 async function followMoves(id, title) {
@@ -2884,6 +2884,31 @@ const PHASE_WORDS = {
   done: "Done",
   failed: "Stopped here",
 };
+/** Bytes the way Proxmox writes them, in binary units (ADR 0045, A4). */
+function binSize(n) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = Number(n) || 0;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+/** A moving guest's meter: a bar from its percent, then each disk, memory sent and speed (ADR 0045, A4). */
+function moveMeter(g) {
+  if (g?.state !== "moving") return "";
+  const p = g.progress ?? {};
+  const bits = [];
+  for (const d of p.disks ?? []) if (Number(d.total) > 0) bits.push(`${d.drive}: ${binSize(d.done)} of ${binSize(d.total)}`);
+  if (Number.isFinite(p.sent)) bits.push(`memory: ${binSize(p.sent)} sent`);
+  if (Number(p.speed) > 0) bits.push(`${binSize(p.speed)}/s`);
+  const pct = Number.isFinite(g.percent) ? Math.max(0, Math.min(100, g.percent)) : null;
+  const bar = pct === null ? "" : `<div class="meter" role="progressbar" aria-label="Moved" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>`;
+  return bar || bits.length ? `${bar}${bits.length ? `<small>${esc(bits.join(" · "))}</small>` : ""}` : "";
+}
+/** The move job's entry for a guest of the run while it's the one moving. */
+const runMoving = (id) => (S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null);
 /** A guest's move percent from the move job, when it's the one moving (ADR 0044). */
 function movingPercent(id) {
   const g = S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null;
@@ -3108,7 +3133,7 @@ function drawRun(run) {
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
     ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(S.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
-    ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
+    ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}

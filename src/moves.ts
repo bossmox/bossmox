@@ -28,6 +28,17 @@ export interface JobGuest {
   note?: string;
   /** While moving: how much is copied, from Proxmox's own task log (ADR 0044). A number only. */
   percent?: number;
+  /** While moving: memory sent, speed and each disk's copy, numbers read from the same log (ADR 0045, A4). */
+  progress?: MoveProgress;
+}
+/** A move's meter, in bytes: numbers only ever leave Proxmox's log lines (ADR 0044's rule). */
+export interface MoveProgress {
+  /** Memory sent so far. Proxmox sends changed memory again, so it can pass the VM's size: no fraction is shown. */
+  sent?: number;
+  /** Bytes a second, as Proxmox last reported. */
+  speed?: number;
+  /** Each disk being copied, by drive. */
+  disks?: { drive: string; done: number; total: number }[];
 }
 export interface JobView {
   kind: "off" | "home";
@@ -40,11 +51,22 @@ export interface JobView {
   /** Why it stopped early, in plain words. */
   error: string | null;
 }
+/** Only these fields of a guest leave the server, for everyone (review 0.3.3, R11). */
+const shownGuest = (g: JobGuest): JobGuest => ({
+  id: g.id,
+  name: g.name,
+  target: g.target,
+  state: g.state,
+  ...(g.note !== undefined ? { note: g.note } : {}),
+  ...(g.percent !== undefined ? { percent: g.percent } : {}),
+  ...(g.progress ? { progress: g.progress } : {}),
+});
 /** A move job as someone who can't see the whole cluster may see it: their own guests only (review S6). */
 export function jobFor(job: JobView | null, who: { full: boolean; nodes: Set<string>; guests: Set<number> }): JobView | null {
-  if (!job || who.full) return job;
+  if (!job) return job;
+  if (who.full) return { ...job, guests: job.guests.map(shownGuest) };
   if (!who.nodes.has(job.node)) return null;
-  return { ...job, by: "Someone else", error: job.error ? "It stopped before finishing." : null, guests: job.guests.filter((g) => who.guests.has(g.id)) };
+  return { ...job, by: "Someone else", error: job.error ? "It stopped before finishing." : null, guests: job.guests.filter((g) => who.guests.has(g.id)).map(shownGuest) };
 }
 
 export interface MoveRecord {
@@ -226,7 +248,34 @@ async function followHa(deps: MoveDeps, move: Move, from: string, since: number,
   }
 }
 
-async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number) => void): Promise<void> {
+const SIZE = String.raw`(\d+(?:\.\d+)?) (B|KiB|MiB|GiB|TiB)`;
+const MEMORY_LINE = new RegExp(String.raw`transferred ${SIZE} of ${SIZE} VM-state, ${SIZE}/s`);
+const DRIVE_LINE = new RegExp(String.raw`drive-([a-z]+\d+): transferred ${SIZE} of ${SIZE}`);
+const bytes = (n: string | undefined, unit: string | undefined) => Math.round(Number(n) * (UNITS[unit ?? "B"] ?? 1));
+
+/**
+ * The meter for a move from the new lines of its log, carried on from what was read before (ADR 0045, A4). Formats as
+ * Proxmox prints them: "transferred X of Y VM-state, S/s" for memory, "drive-scsi0: transferred X of Y (N%)" per disk.
+ */
+export function moveProgress(lines: string[], before: MoveProgress = {}): MoveProgress {
+  const out: MoveProgress = { ...before };
+  const disks = new Map((before.disks ?? []).map((d) => [d.drive, d]));
+  for (const line of lines) {
+    const mem = MEMORY_LINE.exec(line);
+    if (mem) {
+      out.sent = bytes(mem[1], mem[2]);
+      out.speed = bytes(mem[5], mem[6]);
+      continue;
+    }
+    const disk = DRIVE_LINE.exec(line);
+    if (disk) disks.set(disk[1] as string, { drive: disk[1] as string, done: bytes(disk[2], disk[3]), total: bytes(disk[4], disk[5]) });
+  }
+  if (disks.size) out.disks = [...disks.values()];
+  return out;
+}
+
+async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number | null, progress: MoveProgress) => void): Promise<void> {
+  let meter: MoveProgress = {};
   let upid = await deps.migrate(move, from);
   let logAt = 0;
   // Watching is a read: a blip in reaching Proxmox is waited out for a while, since the move carries on regardless.
@@ -258,8 +307,8 @@ async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent
       if (deps.progress && seen && polls % 3 === 2) {
         const lines = await deps.progress(from, upid, logAt).catch((): string[] => []);
         logAt += lines.length;
-        const p = movePercent(lines);
-        if (p !== null) seen(p);
+        meter = moveProgress(lines, meter);
+        seen(movePercent(lines), meter);
       }
       continue;
     }
@@ -295,17 +344,35 @@ const plainError = (err: unknown) => (err instanceof Error && err.message ? err.
  * Moves the given guests off `node`, a batch at a time. Each move is planned again with fresh numbers first, so a node
  * that filled up meanwhile isn't used. Every finished move is written to the record at once.
  */
-/** Writes a moving guest's percent to the job, saving only when it moved on by a step worth showing. */
+/** Writes a moving guest's percent and meter to the job, saving when either changed (ADR 0045, A4). */
 function percentOf(deps: MoveDeps, record: MoveRecord, job: JobView, id: number) {
-  return (p: number) => {
+  return (p: number | null, progress: MoveProgress) => {
     const g = job.guests.find((x) => x.id === id);
-    if (g?.state !== "moving" || (g.percent !== undefined && Math.abs(p - g.percent) < 2)) return;
-    g.percent = p;
+    if (g?.state !== "moving") return;
+    const changed = (p !== null && p !== g.percent) || JSON.stringify(progress) !== JSON.stringify(g.progress ?? {});
+    if (!changed) return;
+    if (p !== null) g.percent = p;
+    if (Object.keys(progress).length) g.progress = progress;
     deps.save(record);
   };
 }
 
-export async function runMoveOff(record: MoveRecord, deps: MoveDeps, node: string, by: string, first: Move[], batch = BATCH, last?: number): Promise<void> {
+/** A guest's move ended: the meter goes, the meter's job is done. */
+const settled = (g: JobGuest) => {
+  delete g.percent;
+  delete g.progress;
+};
+
+export async function runMoveOff(
+  record: MoveRecord,
+  deps: MoveDeps,
+  node: string,
+  by: string,
+  first: Move[],
+  batch = BATCH,
+  last?: number,
+  arrived?: (id: number, on: string) => void,
+): Promise<void> {
   const job: JobView = {
     kind: "off",
     node,
@@ -341,28 +408,34 @@ export async function runMoveOff(record: MoveRecord, deps: MoveDeps, node: strin
         g.state = "moving";
       }
       deps.save(record);
-      const results = await Promise.allSettled(take.map((m) => moveOne(deps, m, node, percentOf(deps, record, job, m.id))));
+      // Each guest is done the moment it lands, not when its batch ends (ADR 0045, A5).
+      const landed = (m: Move, to: string, note?: string) => {
+        const g = job.guests.find((x) => x.id === m.id) as JobGuest;
+        g.state = "done";
+        g.target = to;
+        if (note) g.note = note;
+        settled(g);
+        recordAway(record, node, by, { id: g.id, name: g.name, type: m.type }, to);
+        deps.save(record);
+        arrived?.(g.id, to);
+      };
+      const results = await Promise.allSettled(take.map((m) => moveOne(deps, m, node, percentOf(deps, record, job, m.id)).then(() => landed(m, m.target))));
       // A move that errored may still have happened: BossMox lost sight of it, Proxmox carried on. Where each one
       // is now decides, not the error (#50). If even that can't be read, it stays a failure.
       const now = results.some((r) => r.status === "rejected") ? await deps.where().catch(() => null) : null;
       let failure: unknown = null;
       take.forEach((m, i) => {
-        const g = job.guests.find((x) => x.id === m.id) as JobGuest;
         const r = results[i] as PromiseSettledResult<void>;
-        let to = m.target;
-        if (r.status === "rejected") {
-          const at = now?.get(g.id);
-          if (!at || at === node) {
-            g.state = "failed";
-            failure ??= r.reason;
-            return;
-          }
-          to = at;
-          g.target = at;
-          g.note = `BossMox lost sight of the move, but it finished on ${at}.`;
+        if (r.status === "fulfilled") return;
+        const g = job.guests.find((x) => x.id === m.id) as JobGuest;
+        const at = now?.get(g.id);
+        if (!at || at === node) {
+          g.state = "failed";
+          settled(g);
+          failure ??= r.reason;
+          return;
         }
-        g.state = "done";
-        recordAway(record, node, by, { id: g.id, name: g.name, type: m.type }, to);
+        landed(m, at, `BossMox lost sight of the move, but it finished on ${at}.`);
       });
       deps.save(record);
       if (failure) throw failure;
@@ -467,17 +540,25 @@ export async function runMoveHome(record: MoveRecord, deps: MoveDeps, node: stri
       }
       deps.save(record);
       if (!take.length) continue;
-      const results = await Promise.allSettled(take.map(({ g, move }) => moveOne(deps, move, g.to, percentOf(deps, record, job, g.id))));
+      // Each guest is home the moment it lands, not when its batch ends (ADR 0045, A5).
+      const results = await Promise.allSettled(
+        take.map(({ g, move }) =>
+          moveOne(deps, move, g.to, percentOf(deps, record, job, g.id)).then(() => {
+            const jg = job.guests.find((x) => x.id === g.id) as JobGuest;
+            jg.state = "done";
+            settled(jg);
+            if (away) away.guests = away.guests.filter((a) => a.id !== g.id);
+            deps.save(record);
+          }),
+        ),
+      );
       let failure: unknown = null;
       take.forEach(({ g }, i) => {
+        if ((results[i] as PromiseSettledResult<void>).status === "fulfilled") return;
         const jg = job.guests.find((x) => x.id === g.id) as JobGuest;
-        if ((results[i] as PromiseSettledResult<void>).status === "rejected") {
-          jg.state = "failed";
-          failure ??= (results[i] as PromiseRejectedResult).reason;
-          return;
-        }
-        jg.state = "done";
-        if (away) away.guests = away.guests.filter((a) => a.id !== g.id);
+        jg.state = "failed";
+        settled(jg);
+        failure ??= (results[i] as PromiseRejectedResult).reason;
       });
       deps.save(record);
       if (failure) throw failure;

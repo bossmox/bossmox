@@ -533,3 +533,22 @@ test("a limited account gets an allowed list of a run's fields, counted against 
   assert.equal(seen.somethingAddedLater, undefined, "a new field stays hidden until it's added on purpose");
   assert.equal(seen.nodes[0]?.vms.find((v) => v.id === 1)?.on, undefined, "a node it can't see isn't named as where a guest went");
 });
+
+test("each VM shows Moved the moment it lands, not when the node's moves all end (ADR 0045, A5)", async () => {
+  const r = run([node("n1", [vm(1, "web"), vm(2, "db")])]);
+  const seen: string[] = [];
+  const { deps } = fake({
+    at: r,
+    save: () => seen.push((r.nodes[0]?.vms ?? []).map((v) => `${v.name}:${v.state}`).join(" ")),
+    moveOff: async (_n, ids, arrived) => {
+      arrived?.(1, "n2");
+      // db is still on its way when web has landed.
+      seen.push("db still moving");
+      arrived?.(2, "n3");
+      return { went: Object.fromEntries(ids.map((id) => [id, id === 1 ? "n2" : "n3"])), error: null };
+    },
+  });
+  await drive(r, deps);
+  const before = seen.slice(0, seen.indexOf("db still moving"));
+  assert.ok(before.includes("web:moved db:moving"), `saved: ${seen.join(" | ")}`);
+});
