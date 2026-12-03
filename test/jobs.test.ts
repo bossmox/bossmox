@@ -424,14 +424,14 @@ test("a disc only in a waiting change is dropped from that change, then read bac
     ],
   });
   const puts: unknown[] = [];
-  const put = c.ctx.pve.put;
-  c.ctx.pve.put = (async (p: string, s: unknown, form: unknown) => {
+  // The eject is all this test needs: the request is recorded, then refused, so no run starts behind the test.
+  c.ctx.pve.put = (async (_p: string, _s: unknown, form: unknown) => {
     puts.push(form);
-    return put(p, s as never, form as never);
+    throw new Error("stop here");
   }) as never;
   try {
-    await c.jobs.startRun(person, "restart", "n1", true, { 101: "eject" }).catch(() => {});
-    assert.deepEqual(puts[0], { revert: "ide2" });
+    await assert.rejects(c.jobs.startRun(person, "restart", "n1", true, { 101: "eject" }), /stop here/);
+    assert.deepEqual(puts, [{ revert: "ide2" }]);
   } finally {
     c.done();
   }
