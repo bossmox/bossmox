@@ -81,6 +81,10 @@ export interface JobsContext {
   audit: (event: string, who: string, address: string, fields?: Record<string, string | number>) => void;
   /** A job ended: the person's cached overview is out of date. */
   jobEnded: (session: Session) => void;
+  /** Sign in as root for this run (ADR 0045, R13): the password for a root@pam ticket held by the run alone. */
+  rootForRun?: (password: string, address: string, expiresAt: number) => Promise<Session>;
+  /** Renews such a ticket when due; marks it ended if Proxmox refuses it. */
+  keepFresh?: (s: Session) => Promise<void>;
   shell: () => ShellConfig;
   movesFile: string;
   runsFile: string;
@@ -526,12 +530,13 @@ export function createJobs(ctx: JobsContext) {
     // An upgrade empties and restarts every node still to go, one at a time, oldest first (ADR 0042).
     // Upgrade this node (ADR 0044): the same plan, cut to one node, so it gets every check the cluster run has.
     const planned = kind === "upgrade" ? await upgradePlan(session) : [];
-    if (only && kind !== "upgrade") throw new HttpError(400, "Only an upgrade can be run for one node.");
+    // One node: an upgrade (ADR 0044) or an update, from that node's own Install updates (ADR 0045).
+    if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "Only an upgrade or an update can be run for one node.");
     const upgrades = only ? planned.filter((u) => u.name === only) : planned;
-    if (only && !upgrades.length) throw new HttpError(400, `${only} isn't waiting for the upgrade: it's on the new version already, or it isn't in this cluster.`);
+    if (only && kind === "upgrade" && !upgrades.length) throw new HttpError(400, `${only} isn't waiting for the upgrade: it's on the new version already, or it isn't in this cluster.`);
     const nodes: { name: string; version: string | null; updates: number; restart: boolean; install: boolean; upgrade?: { to: number; finishing: boolean }; shutdown?: boolean }[] =
       kind === "update"
-        ? (rolling?.servers ?? []).map((s) => ({ name: s.name, version: s.version, updates: s.updates ?? 0, restart: s.rebootNeeded, install: true }))
+        ? (rolling?.servers ?? []).filter((s) => !only || s.name === only).map((s) => ({ name: s.name, version: s.version, updates: s.updates ?? 0, restart: s.rebootNeeded, install: true }))
         : kind === "upgrade"
           ? upgrades.map((u) => ({ name: u.name, version: u.version, updates: 0, restart: true, install: false, upgrade: { to: u.to, finishing: u.finishing } }))
           : [{ name: server, version: null, updates: 0, restart: true, install: false, ...(kind === "shutdown" ? { shutdown: true } : {}) }];
@@ -621,6 +626,8 @@ export function createJobs(ctx: JobsContext) {
       blocked,
       votes,
       keepsMajority: votes >= 3,
+      // Installing takes a root console, and Proxmox gives every other account a login prompt there (ADR 0045).
+      needsRoot: kind === "update" && session.username !== "" && session.username !== "root@pam" && out.some((n) => n.install),
       keepFreePct,
       moveBatch: net.batch,
       moveShared: net.known && net.shared,
@@ -666,7 +673,7 @@ export function createJobs(ctx: JobsContext) {
   const RETURN_SETTLE_MS = 5 * 60 * 1000;
 
   /** How a run reaches Proxmox and the move job, always with the starting person's current login. */
-  function runDeps(session: Session, run: Run): RunDeps {
+  function runDeps(session: Session, run: Run, root: Session | null = null): RunDeps {
     const t = () => session.ticket;
     // This run's own Keep free, for its moves and its planning only (ADR 0044).
     const keep = run.keepFreePct ?? keepNow();
@@ -713,8 +720,12 @@ export function createJobs(ctx: JobsContext) {
         // The sources can change during a long run, so they're read again right before this node installs.
         const mismatch = releaseMismatch(node, await pve.get<RawRepositories>(`/nodes/${enc(node)}/apt/repositories`, t()).catch(() => null));
         if (mismatch) throw new Error(mismatch);
-        const proxy = await pve.post<TermProxy>(`/nodes/${enc(node)}/termproxy`, session);
-        const r = await runOnNode(ctx.shell(), node, t(), proxy, INSTALL_COMMAND);
+        // Root's ticket for this run when someone else started it (ADR 0045, R13); renewed here if it's due.
+        if (root) await ctx.keepFresh?.(root);
+        if (root?.ended) throw new Error("The root sign-in for this run has ended, so BossMox can't install. Start the run again.");
+        const as = root ?? session;
+        const proxy = await pve.post<TermProxy>(`/nodes/${enc(node)}/termproxy`, as);
+        const r = await runOnNode(ctx.shell(), node, as.ticket, proxy, INSTALL_COMMAND);
         if (r.exitCode === STILL_RUNNING) throw new Error(`An earlier update is still installing on ${node}, so BossMox didn't start another. Wait for it to finish, then run again.`);
         const left = await pve.get<RawUpdate[]>(`/nodes/${enc(node)}/apt/update`, t()).then(
           (u) => groupUpdates(u).total,
@@ -781,7 +792,16 @@ export function createJobs(ctx: JobsContext) {
   }
 
   /** Starts a run with the person's choices. Everything is checked again here; the page's copy is only a request. */
-  async function startRun(session: Session, kind: RunKind, server: string, confirmed: boolean, choices: Record<string, unknown>, only = "", keepFreePct?: number): Promise<string> {
+  async function startRun(
+    session: Session,
+    kind: RunKind,
+    server: string,
+    confirmed: boolean,
+    choices: Record<string, unknown>,
+    only = "",
+    keepFreePct?: number,
+    root?: { password: string; address: string },
+  ): Promise<string> {
     if (!confirmed) throw new HttpError(400, "It wasn't confirmed.");
     // A run stops when the sign-in that started it ends. One that won't last a long update is refused up front (#59).
     const left = session.expiresAt - Date.now();
@@ -801,6 +821,19 @@ export function createJobs(ctx: JobsContext) {
       if (plan.blocked.length) throw new HttpError(400, plan.blocked.join(" "));
       if (kind === "update" && !plan.nodes.length) throw new HttpError(400, "Every node is up to date.");
       if (kind === "upgrade" && !plan.nodes.length) throw new HttpError(400, "Every node is on the new version already.");
+      // Before anything moves (Rocky 2026-12-03): an update started by anyone but root@pam needs root for this run.
+      let rootSession: Session | null = null;
+      if (plan.needsRoot) {
+        if (!root?.password)
+          throw new HttpError(
+            400,
+            "Installing updates needs root@pam: Proxmox gives every other account a login prompt on the node's console. Choose Sign in as root for this run, or Proxmox's updater window.",
+          );
+        if (!ctx.rootForRun) throw new HttpError(400, "This BossMox can't sign in as root for a run.");
+        rootSession = await ctx.rootForRun(root.password, root.address, session.expiresAt);
+        // Proxmox's task log will say root@pam; this line says who typed root's password (R13).
+        ctx.audit("root-for-run", session.username, root.address, { kind, ...(only ? { only } : {}) });
+      }
       const nodes: RunNode[] = plan.nodes.map((n) => ({
         name: n.name,
         install: n.install,
@@ -865,9 +898,14 @@ export function createJobs(ctx: JobsContext) {
 
       moveJob.stop = null;
       saveRun(run);
-      void drive(run, runDeps(session, run))
+      // Renewed well inside its 2 hours, so a long run's install still has it (ADR 0045).
+      const fresh = rootSession ? setInterval(() => void ctx.keepFresh?.(rootSession).catch(() => {}), 10 * 60 * 1000) : null;
+      void drive(run, runDeps(session, run, rootSession))
         .catch((err: Error) => console.error("Run failed:", err.message))
         .finally(() => {
+          // Dropped when the run ends (R13).
+          if (fresh) clearInterval(fresh);
+          if (rootSession) Object.assign(rootSession, { ticket: "", csrf: "", ended: true });
           runState.session = null;
           ctx.jobEnded(session);
         });

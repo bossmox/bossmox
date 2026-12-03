@@ -236,6 +236,8 @@ const ha = createHa({
 /** Moves and runs (ADR 0025, 0027), in their own module; the server hands them Proxmox and its settings. */
 const jobs = createJobs({
   pve,
+  rootForRun: (password, address, expiresAt) => sessions.rootForRun(password, address, expiresAt),
+  keepFresh: (s) => sessions.keepFresh(s),
   preferences: () => preferences,
   loadOverview: (ticket) => loadOverview(ticket),
   audit: (event, who, address, detail) => audit(event, who, address, detail),
@@ -834,13 +836,19 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
     const run = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : undefined;
     if (!run) return json(res, 404, { error: "BossMox doesn't have that action." });
     if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
-    const task = await run(name, session, body);
+    const task = await run(name, session, body, addressOf(req));
     // No task means it's already done, so nothing else will clear the old view of it.
     if (!task) cache.delete(session);
     // A run is recorded by what it is, not the node the request happened to name (review 0.3.2).
     const runDetail =
       action === "run-start"
-        ? { kind: text(body.kind, 12), ...(text(body.only, 64) ? { only: text(body.only, 64) } : {}), ...(body.keepFreePct !== undefined ? { keep: Number(body.keepFreePct) } : {}) }
+        ? {
+            kind: text(body.kind, 12),
+            ...(text(body.only, 64) ? { only: text(body.only, 64) } : {}),
+            ...(body.keepFreePct !== undefined ? { keep: Number(body.keepFreePct) } : {}),
+            // Only that root's password was typed, never the password itself (R13).
+            ...(body.rootPassword !== undefined ? { root: "for this run" } : {}),
+          }
         : {};
     audit(action, session.username, addressOf(req), {
       node: action === "run-start" ? text(body.only, 64) || "cluster" : name,

@@ -22,7 +22,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[] } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number> } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -74,7 +74,9 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
       return typeof g?.migrate === "function" ? g.migrate(writes) : (g?.migrate ?? {});
     }
     if (/^\/nodes\/[^/]+\/tasks\?source=active$/.test(p)) return [];
-    if (/^\/nodes\/[^/]+\/apt\/update$/.test(p)) return [];
+    if (/^\/nodes\/[^/]+\/apt\/repositories$/.test(p)) return { files: [], infos: [] };
+    m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(p);
+    if (m) return Array.from({ length: opts.updates?.[m[1] as string] ?? 0 }, (_, i) => ({ Package: `tool${i}`, OldVersion: "1", Version: "2" }));
     throw new Error(`fake Proxmox: no answer for ${p}`);
   };
   const dir = mkdtempSync(join(process.cwd(), "jobs-test-"));
@@ -297,7 +299,7 @@ test("Upgrade this node plans the same run cut to that node, and refuses a node 
     );
     assert.deepEqual(one.blocked, [], "the same checks ran and passed");
     await assert.rejects(jobs.runPlan(person, "upgrade", "", [], "n3"), /n3 isn't waiting for the upgrade/);
-    await assert.rejects(jobs.runPlan(person, "restart", "n1", [], "n1"), /Only an upgrade can be run for one node/);
+    await assert.rejects(jobs.runPlan(person, "restart", "n1", [], "n1"), /Only an upgrade or an update can be run for one node/);
     await assert.rejects(jobs.startRun(person, "upgrade", "", true, {}, "n3"), /n3 isn't waiting for the upgrade/);
   } finally {
     c.done();
@@ -609,6 +611,50 @@ test("in a run, BossMox's own VM leaves its node last, as in Empty this node (AD
     );
     if (jobs.currentRun) jobs.currentRun.stop = "test over";
     for (let i = 0; i < 300 && jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 10));
+  } finally {
+    c.done();
+  }
+});
+
+test("an update started by anyone but root@pam needs root before anything moves, and installs with root's ticket (ADR 0045, R13)", async () => {
+  const bob = { ...person, username: "bob@pve" } as Session;
+  const c = cluster({ updates: { n1: 2 } });
+  const consoles: string[] = [];
+  const post = c.ctx.pve.post;
+  c.ctx.pve.post = (async (p: string, s: Session, form: unknown) => {
+    // The console can't open in a test: record whose sign-in asked for it, then stop the run there.
+    if (p.endsWith("/termproxy")) {
+      consoles.push(`${s.username}:${s.ticket}`);
+      throw new Error("no console in tests");
+    }
+    return post(p, s as never, form as never);
+  }) as never;
+  const audits: string[] = [];
+  c.ctx.audit = (...line: unknown[]) => void audits.push(JSON.stringify(line));
+  const typed: string[] = [];
+  c.ctx.rootForRun = async (password, address, expiresAt) => {
+    typed.push(`${password}@${address}`);
+    return { username: "root@pam", ticket: "ROOTTICKET", csrf: "c", renewedAt: Date.now(), expiresAt };
+  };
+  try {
+    assert.equal((await c.jobs.runPlan(bob, "update", "", [], "n1")).needsRoot, true);
+    assert.equal((await c.jobs.runPlan(person, "update", "", [], "n1")).needsRoot, false, "root@pam installs as itself");
+    assert.deepEqual(
+      (await c.jobs.runPlan(bob, "update", "", [], "n1")).nodes.map((n) => n.name),
+      ["n1"],
+      "that node alone",
+    );
+    await assert.rejects(c.jobs.startRun(bob, "update", "n1", true, {}, "n1"), /Installing updates needs root@pam/);
+    assert.deepEqual([c.writes, typed], [[], []], "refused before anything was touched");
+
+    await c.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "rootpw", address: "1.2.3.4" });
+    for (let i = 0; i < 300 && c.jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(typed, ["rootpw@1.2.3.4"]);
+    assert.deepEqual(consoles, ["root@pam:ROOTTICKET"], "the install used root's ticket, not bob's");
+    assert.match(c.jobs.currentRun?.error ?? "", /no console in tests/);
+    assert.ok(audits.some((a) => a.includes("root-for-run") && a.includes("bob@pve")), "who typed root's password is recorded");
+    const kept = JSON.stringify([audits, c.jobs.currentRun]);
+    assert.ok(!kept.includes("rootpw") && !kept.includes("ROOTTICKET"), "neither the password nor the ticket is in a record");
   } finally {
     c.done();
   }

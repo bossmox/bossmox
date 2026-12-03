@@ -472,3 +472,39 @@ test("an IPv6 proxied name matches the Origin, which URL keeps in brackets (#71)
   assert.equal(sameOrigin("https://[2001:db8::1]", "proxy.lan", true, new Set(["2001:db8::1"])), true);
   assert.equal(sameOrigin("https://[2001:db8::2]", "proxy.lan", true, new Set(["2001:db8::1"])), false);
 });
+
+test("Sign in as root for this run: root's password for a ticket only the run holds (ADR 0045, R13)", async () => {
+  let clock = 1_000_000;
+  const asked: string[] = [];
+  const s = new Sessions(
+    client(async (user, secret) => {
+      asked.push(`${user}:${secret === "rootpw" ? "password" : secret}`);
+      if (secret === "rootpw" || secret === "RT1") return { username: user, ticket: secret === "rootpw" ? "RT1" : "RT2", csrf: "C", needsCode: false };
+      throw new PveError(401, "no");
+    }),
+    () => clock,
+  );
+  const root = await s.rootForRun("rootpw", "1.1.1.1", clock + 5 * HOUR);
+  assert.deepEqual([root.username, root.ticket], ["root@pam", "RT1"]);
+  assert.equal(JSON.stringify(root).includes("rootpw"), false, "the password isn't kept");
+  assert.equal(await s.get("RT1"), undefined, "not a browser session");
+  // Renewed with the ticket, not the password, once it's due.
+  await s.keepFresh(root);
+  assert.equal(root.ticket, "RT1", "not due yet");
+  clock += HOUR;
+  await s.keepFresh(root);
+  assert.equal(root.ticket, "RT2");
+  assert.deepEqual(asked, ["root@pam:password", "root@pam:RT1"]);
+  // A refused renewal ends it.
+  clock += HOUR;
+  await s.keepFresh(root);
+  assert.equal(root.ended, true);
+});
+
+test("a wrong root password for a run is a 400, never the 401 that means signed out, and counts like the sign-in page", async () => {
+  const s = new Sessions(client(wrong));
+  for (let i = 0; i < 10; i++) await assert.rejects(s.rootForRun("bad", "1.1.1.1", 0), (e: AuthError) => e.status === 400 && /isn't root@pam's password/.test(e.message));
+  await assert.rejects(s.rootForRun("bad", "1.1.1.1", 0), (e: AuthError) => e.status === 429);
+  const tfa = new Sessions(client(async () => ({ username: "root@pam", ticket: "PVE:!tfa!x", csrf: "", needsCode: true })));
+  await assert.rejects(tfa.rootForRun("pw", "1.1.1.1", 0), /second factor/);
+});

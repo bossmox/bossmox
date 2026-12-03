@@ -2960,8 +2960,8 @@ async function openRunStart(kind, server = "", only = "", keep = undefined) {
   S.taskRunning = true;
   try {
     if (kind === "update") {
-      const names = onlineNodes();
-      dialog(`<h3>Checking every node for updates</h3><p>This looks for new updates. It doesn't install anything.</p>`);
+      const names = only ? [only] : onlineNodes();
+      dialog(`<h3>Checking ${only ? esc(only) : "every node"} for updates</h3><p>This looks for new updates. It doesn't install anything.</p>`);
       await Promise.all(
         names.map(async (n) => {
           const res = await post("api/action/check-updates", { server: n });
@@ -2994,7 +2994,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   const blocked = [...plan.blocked, ...busy];
   if (blocked.length)
     return dialog(
-      `<h3>Not ready</h3>${blocked.map((b) => `<p class="loginerr">${esc(b)}</p>`).join("")}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn" data-runagain="${esc(again)}">Check again</button></div>`,
+      `<h3>Not ready</h3>${blocked.map((b) => `<p class="loginerr">${esc(b)}</p>`).join("")}${kind === "update" && only ? `<p class="meta">Proxmox's updater window still works for ${esc(only)}: it installs only, without moving guests or restarting.</p>` : ""}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${kind === "update" && only ? `<button class="btn" data-updaterwin="${esc(only)}">Proxmox's updater window</button>` : ""}<button class="btn" data-runagain="${esc(again)}">Check again</button></div>`,
     );
   const skipped = (plan.notChecked ?? [])
     .map(
@@ -3003,6 +3003,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     )
     .join("");
   if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${closeRow}`);
+  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${closeRow}`);
   if (!plan.nodes.length)
     return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${closeRow}`);
   const to = plan.nodes[0]?.upgrade?.to;
@@ -3036,6 +3037,11 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     ${restarts.some((n) => n.vms.length) ? keepFreeField(again, keep ?? keepFree()) : ""}
     ${kind !== "restart" && kind !== "shutdown" && !plan.keepsMajority && restarts.length ? `<div class="advice" style="margin-top:12px"><div><b>This cluster has only ${plan.votes} votes</b>Everything keeps running, but nothing can be started, stopped or changed while a node restarts.</div></div>` : ""}
     ${(kind === "restart" || kind === "shutdown") && reboot?.backupStorages?.length && restarts[0]?.vms.length ? `<div class="restartbackup"><select id="rstore" aria-label="Backup storage" data-bkwarn="${esc(server)}">${reboot.backupStorages.map((s) => poolOption(server, s)).join("")}</select><button class="btn" data-backup="${esc(server)}">Back up first</button></div>${backupWarnLine(server, reboot.backupStorages[0].name)}` : ""}
+    ${
+      plan.needsRoot
+        ? `<div class="advice"><div><b>Installing needs root@pam</b>Proxmox gives every other account a login prompt on the node's console, so BossMox can't install with your sign-in. Type root@pam's password to use it for this run only: BossMox trades it for a root sign-in at once and keeps that in memory until the run ends. The password itself isn't kept or saved.${only ? ` Or use Proxmox's updater window instead: it installs only, without moving guests or restarting.` : ""}<label class="field"><span>root@pam's password</span><input id="rootpw" type="password" autocomplete="off"></label><p class="loginerr" id="rootpwerr" hidden>Type root@pam's password first${only ? ", or use Proxmox's updater window" : ""}.</p></div>${only ? `<button class="btn" data-updaterwin="${esc(only)}">Proxmox's updater window</button>` : ""}</div>`
+        : ""
+    }
     <label class="field restartname"><span>Type ${esc(only || word)} to start</span><input id="rname" data-word="${esc(word)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-runstart="1" disabled>${kind === "upgrade" ? "Start upgrading" : kind === "update" ? "Start updating" : kind === "shutdown" ? `Shut down ${esc(server)}` : `Restart ${esc(server)}`}</button></div>`);
   S.restart = { server, guests: restarts.flatMap((n) => n.vms) };
@@ -3046,6 +3052,14 @@ async function startRun() {
   if (!kind) return;
   const choices = Object.fromEntries([...document.querySelectorAll("[data-vmchoice]")].map((s) => [s.dataset.vmchoice, s.value]));
   const confirm = $("#rname").value;
+  // Root's password for this run (ADR 0045, R13): read once, sent once, never kept in the page's state.
+  const rootField = $("#rootpw");
+  const rootPassword = rootField ? rootField.value : "";
+  if (rootField && !rootPassword) {
+    $("#rootpwerr").hidden = false;
+    return rootField.focus();
+  }
+  if (rootField) rootField.value = "";
   dialog(`<h3>Starting</h3><p>${Object.values(choices).includes("eject") ? "Taking the chosen discs out, then checking" : "Checking"} the plan once more.</p>`);
   try {
     const res = await post("api/action/run-start", {
@@ -3055,6 +3069,7 @@ async function startRun() {
       confirm,
       ...(only ? { only } : {}),
       ...(keep !== undefined && keep !== keepFree() ? { keepFreePct: keep } : {}),
+      ...(rootPassword ? { rootPassword } : {}),
     });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
@@ -5191,15 +5206,15 @@ document.addEventListener("click", (e) => {
       runAction("check-updates", server, `Checking ${server} for updates`),
     );
   }
-  if (d.install) {
-    const server = d.install;
-    const n = S.detail?.updates?.total ?? 0;
+  // Install updates on one node is a run of that node alone (ADR 0045): moves, install, restart if needed, guests home.
+  if (d.install) return openRunStart("update", "", d.install);
+  // Proxmox's updater window, only where the run can't be used (Rocky 2026-12-03: "keep it for those two cases").
+  if (d.updaterwin) {
+    const server = d.updaterwin;
     return confirmAction(
-      `Install ${n} updates on ${server}?`,
-      S.detail?.updates?.rebootNeeded
-        ? "This opens a terminal on the node and installs in the foreground. A restart will be needed afterward. You'll get one more chance to review the list."
-        : "This opens a terminal on the node and installs in the foreground. You'll get one more chance to review the list.",
-      `Open installer for ${server}`,
+      `Open Proxmox's updater on ${server}?`,
+      "It opens the node's own console, where you log in at its prompt and install by hand. It installs only: it doesn't move any guests off the node, and it doesn't restart it. Anything that needs a restart waits until you restart the node yourself.",
+      `Open the updater for ${server}`,
       () => openTerminal(server),
     );
   }

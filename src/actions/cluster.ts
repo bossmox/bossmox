@@ -229,7 +229,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
         return (deps) => runMoveHome(jobs.moveRecord, deps, name, who.username, batch, 0, self ?? undefined);
       });
     },
-    "run-start": async (_name, who, body) => {
+    "run-start": async (_name, who, body, address) => {
       const kind = body.kind === "restart" ? "restart" : body.kind === "update" ? "update" : body.kind === "upgrade" ? "upgrade" : body.kind === "shutdown" ? "shutdown" : null;
       if (!kind) throw new HttpError(400, "That request isn't valid.");
       const server = text(body.server, 64);
@@ -238,7 +238,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       // Upgrade this node (ADR 0044): the node comes from its own field, never from `server`, and the confirm is its name.
       if (body.only !== undefined && (typeof body.only !== "string" || (body.only !== "" && !NODE_NAME.test(body.only)))) throw new HttpError(400, "That request isn't valid.");
       const only = text(body.only, 64);
-      if (only && kind !== "upgrade") throw new HttpError(400, "That request isn't valid.");
+      if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
       // Shut down a node is confirmed with that node's name (ADR 0045).
@@ -255,7 +255,10 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
         const perms = await pve.get<Record<string, Record<string, number>>>("/access/permissions?path=%2F", who.ticket).catch((): Record<string, Record<string, number>> => ({}));
         if (!canChangeCluster(perms)) throw new AuthError(403, "Changing Keep free needs the Sys.Modify permission on the whole cluster (/).");
       }
-      return jobs.startRun(who, kind, server, confirmed, choices, only, keep);
+      // Sign in as root for this run (ADR 0045, R13): used once to get root's ticket, never kept, logged or echoed.
+      const rootPassword = typeof body.rootPassword === "string" && body.rootPassword.length <= 512 ? body.rootPassword : "";
+      if (body.rootPassword !== undefined && !rootPassword) throw new HttpError(400, "That request isn't valid.");
+      return jobs.startRun(who, kind, server, confirmed, choices, only, keep, rootPassword ? { password: rootPassword, address: address ?? "" } : undefined);
     },
     "run-stop": async (_name, who) => {
       if (!jobs.currentRun?.running) return null;
