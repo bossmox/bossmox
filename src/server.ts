@@ -780,10 +780,15 @@ const actionContext = {
   nodeDisks,
   overview,
   ownAddresses,
-  keepOwnAddress: async (session: Session) => {
+  keepOwnAddress: async (session: Session, confirmed: number) => {
+    // Only offered while the VM takes its address from DHCP; a direct request can't skip that (review 0.3.3 L3).
+    if (ownAddressFromDhcp() !== true) throw new HttpError(400, "BossMox's address doesn't come from DHCP here, so there's nothing to keep.");
     const net = ownNet();
     if (typeof net === "string") throw new HttpError(400, net);
-    const view = await keepAddress(pve, session, net);
+    const view = await keepAddress(pve, session, net, confirmed, (v) =>
+      // Recorded as soon as Proxmox holds the change, naming the VM and what was written (L2).
+      audit("keep-address-written", session.username, "server", { node: v.vm.node, guest: v.vm.id, ipconfig: v.ipconfig }),
+    );
     healthCache.delete(session);
     return addressState(view);
   },

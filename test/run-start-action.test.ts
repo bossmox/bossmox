@@ -180,12 +180,13 @@ test("root's password for a run reaches the run once, with the address it came f
   await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2", rootPassword: "x".repeat(513) }).done, /isn't valid/);
 });
 
-test("Keep this address is confirmed and carries no address from the page (#35, F M13)", async () => {
-  const kept: unknown[] = [];
-  const action = clusterActions({ jobs: {}, keepOwnAddress: async (s: unknown) => void kept.push(s) } as never)["keep-address"];
+test("Keep this address is confirmed with the VM it names and carries no address from the page (#35, F M13, review 0.3.3 S L3)", async () => {
+  const kept: unknown[][] = [];
+  const action = clusterActions({ jobs: {}, keepOwnAddress: async (...a: unknown[]) => void kept.push(a) } as never)["keep-address"];
   assert.ok(action);
   const who = { username: "root@pam" } as unknown as Session;
   await assert.rejects(Promise.resolve().then(() => action("n1", who, {})), /wasn't confirmed/);
-  await action("n1", who, { confirm: "keep", address: "6.6.6.6/8" });
-  assert.deepEqual(kept, [who], "only the sign-in is passed on");
+  await assert.rejects(Promise.resolve().then(() => action("n1", who, { confirm: "keep" })), /wasn't confirmed/, "a fixed word no longer confirms it");
+  await action("n1", who, { confirm: "100", address: "6.6.6.6/8" });
+  assert.deepEqual(kept, [[who, 100]], "only the sign-in and the confirmed VM are passed on");
 });

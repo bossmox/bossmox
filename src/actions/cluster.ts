@@ -206,8 +206,10 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     // Mark a node down for maintenance, and end it (ADR 0045): confirmed with the node's name, root@pam only (in jobs).
     // #35: the request carries nothing to write; the server reads its own address (design review F M13).
     "keep-address": async (_name, who, body) => {
-      if (body.confirm !== "keep") throw new HttpError(400, "It wasn't confirmed.");
-      await c.keepOwnAddress(who);
+      // Confirmed with the VM id the confirm named, so the write can't land on another (review 0.3.3 L3).
+      const vm = Number(body.confirm);
+      if (!Number.isInteger(vm) || vm < 100) throw new HttpError(400, "It wasn't confirmed.");
+      await c.keepOwnAddress(who, vm);
       return null;
     },
     "maintenance-on": async (name, who, body) => {

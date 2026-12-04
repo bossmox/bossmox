@@ -93,13 +93,16 @@ export function ownNet(
   if (v4.length !== 1 || !v4[0]) return `BossMox has ${v4.length ? "more than one address" : "no address"} on ${route.iface}, so it can't tell which one to keep.`;
   const prefix = Number(v4[0].cidr?.split("/")[1]);
   if (!Number.isInteger(prefix) || prefix < 1 || prefix > 32) return "BossMox can't read its own network prefix.";
+  const mac = v4[0].mac.toLowerCase();
+  // An interface without a real MAC would match every guest's network card (review 0.3.3, G L3).
+  if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) || mac === "00:00:00:00:00:00") return `BossMox can't read the network card address of ${route.iface}, so it can't find its own VM.`;
   let dns = { dns: [] as string[], search: "" };
   try {
     dns = resolvers(read("/etc/resolv.conf"));
   } catch {
     /* none kept: the VM then takes the node's */
   }
-  return { iface: route.iface, mac: v4[0].mac.toLowerCase(), address: v4[0].address, prefix, gateway: route.gateway, ...dns };
+  return { iface: route.iface, mac, address: v4[0].address, prefix, gateway: route.gateway, ...dns };
 }
 
 /** The network slot (net0, net1...) in a guest's settings that carries this MAC, or null. */
@@ -117,34 +120,32 @@ export function fixedIpconfig(current: string | undefined, n: Pick<OwnNet, "addr
 /** True when a cloud-init address setting names a fixed IPv4 address rather than DHCP. */
 export const isFixed = (ipconfig: string | undefined) => /(^|,)ip=\d+\.\d+\.\d+\.\d+\/\d+/.test(ipconfig ?? "");
 
-let known: { id: number } | null = null;
+/** True when a cloud-init address setting holds this very address, not just any fixed one (review 0.3.3 L4). */
+export const holds = (ipconfig: string | undefined, n: Pick<OwnNet, "address" | "prefix">) => (ipconfig ?? "").split(",").includes(`ip=${n.address}/${n.prefix}`);
 
 /**
  * BossMox's own guest, among the running ones this sign-in can see: exactly one with BossMox's MAC, or a refusal
- * (design review F M13). Null when this account can't see it. The last one found is tried first.
+ * (design review F M13). Null when this account can't see it. Every running guest is read every time: nothing is
+ * remembered between sign-ins, so one account can't steer what another's finds (review 0.3.3 M1). A guest whose
+ * settings can't be read could be a second match, so `strict` (before a write) refuses then, and so does finding
+ * none at all.
  */
-export async function findSelf(pve: Pve, ticket: string, mac: string): Promise<{ vm: SelfVm; config: RawConfig } | null> {
+export async function findSelf(pve: Pve, ticket: string, mac: string, strict = false): Promise<{ vm: SelfVm; config: RawConfig } | null> {
   const all = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket);
   const running = all.filter((r) => r.status === "running" && r.template !== 1 && r.node && Number.isInteger(Number(r.vmid)));
-  const ordered = known ? [...running.filter((r) => Number(r.vmid) === known?.id), ...running.filter((r) => Number(r.vmid) !== known?.id)] : running;
   const found: { vm: SelfVm; config: RawConfig }[] = [];
-  for (const r of ordered) {
+  const unread: number[] = [];
+  for (const r of running) {
     const type = r.type === "lxc" ? "lxc" : "qemu";
     const config = await pve.get<RawConfig>(`/nodes/${encodeURIComponent(r.node as string)}/${type}/${Number(r.vmid)}/config?current=1`, ticket).catch(() => null);
-    if (!config || !slotWithMac(config, mac)) continue;
-    found.push({ vm: { id: Number(r.vmid), node: r.node as string, name: r.name ?? `VM ${r.vmid}`, type }, config });
-    // The remembered one is BossMox: no need to read every other guest to check for a second.
-    if (known && Number(r.vmid) === known.id) break;
+    if (!config) unread.push(Number(r.vmid));
+    else if (slotWithMac(config, mac)) found.push({ vm: { id: Number(r.vmid), node: r.node as string, name: r.name ?? `VM ${r.vmid}`, type }, config });
   }
   if (found.length > 1) throw new HttpError(400, `More than one running guest has BossMox's network card (${found.map((f) => f.vm.id).join(", ")}), so BossMox can't tell which one it is.`);
-  known = found[0] ? { id: found[0].vm.id } : known;
+  if (unread.length && (strict || !found.length))
+    throw new HttpError(502, `BossMox couldn't read the settings of ${unread.length === 1 ? "guest" : "guests"} ${unread.join(", ")}, so it can't be sure which guest is its own. Try again in a moment.`);
   return found[0] ?? null;
 }
-
-/** Forgets the remembered guest (tests). */
-export const forgetSelf = () => {
-  known = null;
-};
 
 export type SavedState = "dhcp" | "pending" | "saved";
 
@@ -153,11 +154,12 @@ export type SavedState = "dhcp" | "pending" | "saved";
  * address is read from the VM's settings: Proxmox's cloud-init list names an ipconfig only while it's newly added and
  * not yet on the drive, never once it is (read in Proxmox 9.2's own code, lab 2026-12-04).
  */
-export function savedState(entries: RawCloudInit[], slot: string, configured: string | undefined): SavedState {
+export function savedState(entries: RawCloudInit[], slot: string, configured: string | undefined, net: Pick<OwnNet, "address" | "prefix">): SavedState {
   const key = `ipconfig${slot.slice(3)}`;
   const e = entries.find((x) => x.key === key);
-  if (e && (e.pending !== undefined || e.delete)) return isFixed(e.pending) ? "pending" : "dhcp";
-  return isFixed(configured) ? "saved" : "dhcp";
+  // Another fixed address isn't "kept": at the next start BossMox would move to it, and be locked out there (L4).
+  if (e && (e.pending !== undefined || e.delete)) return holds(e.pending, net) ? "pending" : "dhcp";
+  return holds(configured, net) ? "saved" : "dhcp";
 }
 
 export interface AddressView {
@@ -170,25 +172,28 @@ export interface AddressView {
 }
 
 /** Everything the Health item and the confirm show, read with the viewer's own sign-in. Null: this account can't see BossMox's VM. */
-export async function addressView(pve: Pve, ticket: string, net: OwnNet): Promise<AddressView | null> {
-  const self = await findSelf(pve, ticket, net.mac);
+export async function addressView(pve: Pve, ticket: string, net: OwnNet, strict = false): Promise<AddressView | null> {
+  const self = await findSelf(pve, ticket, net.mac, strict);
   if (!self) return null;
   const slot = slotWithMac(self.config, net.mac) as string;
   const key = `ipconfig${slot.slice(3)}`;
   if (self.vm.type === "lxc") return { vm: self.vm, slot, net, saved: "dhcp", ipconfig: "" };
   const entries = await pve.get<RawCloudInit[]>(`/nodes/${encodeURIComponent(self.vm.node)}/qemu/${self.vm.id}/cloudinit`, ticket).catch(() => [] as RawCloudInit[]);
   const configured = self.config[key] === undefined ? undefined : String(self.config[key]);
-  return { vm: self.vm, slot, net, saved: savedState(entries, slot, configured), ipconfig: fixedIpconfig(configured, net) };
+  return { vm: self.vm, slot, net, saved: savedState(entries, slot, configured, net), ipconfig: fixedIpconfig(configured, net) };
 }
 
 /**
  * Writes the address into the VM's cloud-init settings, regenerates its cloud-init drive, and reads it back: done
  * only when the drive holds the fixed address and nothing is left pending (R4). Takes VM.Config.Network and
- * VM.Config.Cloudinit on BossMox's VM; Proxmox refuses otherwise.
+ * VM.Config.Cloudinit on BossMox's VM; Proxmox refuses otherwise. `confirmed` is the VM id the person saw in the
+ * confirm: anything else found now is refused (review 0.3.3 L3). `written` runs once the settings have changed, so
+ * the change is recorded even if what follows fails (L2).
  */
-export async function keepAddress(pve: Pve, who: Identity, net: OwnNet): Promise<AddressView> {
-  const view = await addressView(pve, who.ticket, net);
+export async function keepAddress(pve: Pve, who: Identity, net: OwnNet, confirmed: number, written?: (view: AddressView) => void): Promise<AddressView> {
+  const view = await addressView(pve, who.ticket, net, true);
   if (!view) throw new HttpError(403, "Your account can't see BossMox's own VM, so it can't change its settings.");
+  if (view.vm.id !== confirmed) throw new HttpError(409, `BossMox's own VM is now ${view.vm.id}, not the VM ${confirmed} you confirmed. Nothing was changed. Open Health again to see it.`);
   if (view.vm.type === "lxc") throw new HttpError(400, "BossMox runs in a container here. Keeping its address from BossMox is only offered for the VM install: reserve the address in your router instead.");
   if (view.saved === "saved") return view;
   const path = `/nodes/${encodeURIComponent(view.vm.node)}/qemu/${view.vm.id}`;
@@ -198,6 +203,7 @@ export async function keepAddress(pve: Pve, who: Identity, net: OwnNet): Promise
   if (!config.nameserver && net.dns.length) form.nameserver = net.dns.join(" ");
   if (!config.searchdomain && net.search) form.searchdomain = net.search;
   await pve.put(`${path}/config`, who, form);
+  written?.(view);
   await pve.put(`${path}/cloudinit`, who);
   const [entries, now] = await Promise.all([pve.get<RawCloudInit[]>(`${path}/cloudinit`, who.ticket), pve.get<RawConfig>(`${path}/config`, who.ticket)]);
   const key = `ipconfig${view.slot.slice(3)}`;
@@ -206,6 +212,6 @@ export async function keepAddress(pve: Pve, who: Identity, net: OwnNet): Promise
     throw new HttpError(502, `Proxmox accepted the change, but reading VM ${view.vm.id}'s settings back, ${key} isn't the fixed address. Check its Cloud-Init tab in Proxmox.`);
   if (left.length)
     throw new HttpError(502, `Proxmox took the setting, but reading it back, VM ${view.vm.id}'s cloud-init drive still has ${left.join(", ")} waiting. Open the VM's Cloud-Init tab in Proxmox and choose Regenerate Image.`);
-  const after = savedState(entries, view.slot, now[key] === undefined ? undefined : String(now[key]));
+  const after = savedState(entries, view.slot, now[key] === undefined ? undefined : String(now[key]), net);
   return { ...view, saved: after };
 }
