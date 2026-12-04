@@ -37,6 +37,8 @@ export interface RunNode {
   upgrade?: { to: number; finishing: boolean; version?: string | null; kernel?: string | null };
   /** Shut down in place of the restart, and left off (ADR 0045). Only on shutdown runs. */
   shutdown?: boolean;
+  /** Installed only: the restart it needs is left to a separate confirm, because BossMox runs on it (ADR 0045). */
+  restartLater?: boolean;
 }
 export interface Run {
   id: string;
@@ -93,6 +95,7 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       keptConfig: n.keptConfig,
       ...(n.upgrade ? { upgrade: { to: n.upgrade.to, finishing: n.upgrade.finishing, version: n.upgrade.version, kernel: n.upgrade.kernel } } : {}),
       ...(n.shutdown ? { shutdown: true } : {}),
+      ...(n.restartLater ? { restartLater: true } : {}),
       // Where a guest went can be a node this person can't see; its note can name one.
       vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
     })),
@@ -397,6 +400,11 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           }
         }
         node.phase = "done";
+        if (node.restartLater) {
+          node.note = `Installed. ${node.name} needs a restart to finish, and BossMox runs on it with no other node to move to, so the restart is yours to start: BossMox goes away for about two minutes and comes back by itself.`;
+          deps.save(run);
+          continue;
+        }
         node.note = node.vms.some((v) => v.state === "failed")
           ? `Done, but not everything started: ${node.vms
               .filter((v) => v.state === "failed")

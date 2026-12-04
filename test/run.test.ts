@@ -569,3 +569,12 @@ test("after a restart mid-run, a VM caught moving shows as interrupted, not Movi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a node left to restart later is installed, not restarted, and says how to finish (ADR 0045)", async () => {
+  const r = run([node("n1", [], { restart: false, restartLater: true })]);
+  const { deps, log } = fake({ at: r });
+  await drive(r, deps);
+  assert.deepEqual(log, ["check n1", "install n1"]);
+  assert.equal(r.nodes[0]?.phase, "done");
+  assert.match(r.nodes[0]?.note ?? "", /Installed\. n1 needs a restart to finish/);
+});

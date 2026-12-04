@@ -22,7 +22,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number> } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[] } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -76,7 +76,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (/^\/nodes\/[^/]+\/tasks\?source=active$/.test(p)) return [];
     if (/^\/nodes\/[^/]+\/apt\/repositories$/.test(p)) return { files: [], infos: [] };
     m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(p);
-    if (m) return Array.from({ length: opts.updates?.[m[1] as string] ?? 0 }, (_, i) => ({ Package: `tool${i}`, OldVersion: "1", Version: "2" }));
+    if (m) return Array.from({ length: opts.updates?.[m[1] as string] ?? 0 }, (_, i) => ({ Package: i === 0 && opts.kernel?.includes(m?.[1] as string) ? "proxmox-kernel-6.8" : `tool${i}`, OldVersion: "1", Version: "2" }));
     throw new Error(`fake Proxmox: no answer for ${p}`);
   };
   const dir = mkdtempSync(join(process.cwd(), "jobs-test-"));
@@ -662,5 +662,45 @@ test("an update started by anyone but root@pam needs root before anything moves,
     assert.ok(!kept.includes("rootpw") && !kept.includes("ROOTTICKET"), "neither the password nor the ticket is in a record");
   } finally {
     c.done();
+  }
+});
+
+test("one node with BossMox on it: an update installs and leaves the restart to its own confirm, only if BossMox starts at boot (ADR 0045, R15)", async () => {
+  const mine = "bc:24:11:aa:bb:cc";
+  const guests = (onboot: number) => [
+    { id: 100, name: "bossmox", node: "n1", config: { net0: `virtio=${mine.toUpperCase()},bridge=vmbr0`, onboot } },
+    { id: 101, name: "web", node: "n1" },
+  ];
+  const lone = cluster({ nodes: ["n1"], guests: guests(1), updates: { n1: 3 }, kernel: ["n1"] });
+  lone.ctx.macs = () => new Set([mine]);
+  try {
+    const plan = await lone.jobs.runPlan(person, "update", "", [], "n1");
+    assert.deepEqual(plan.blocked, []);
+    assert.deepEqual(
+      plan.nodes.map((n) => [n.name, n.install, n.restart, "restartLater" in n && n.restartLater, n.vms.length]),
+      [["n1", true, false, true, 0]],
+      "installs, restarts later, nothing moves or shuts down",
+    );
+  } finally {
+    lone.done();
+  }
+  const noBoot = cluster({ nodes: ["n1"], guests: guests(0), updates: { n1: 3 }, kernel: ["n1"] });
+  noBoot.ctx.macs = () => new Set([mine]);
+  try {
+    assert.match((await noBoot.jobs.runPlan(person, "update", "", [], "n1")).blocked.join(" "), /bossmox doesn't start at boot/);
+  } finally {
+    noBoot.done();
+  }
+  const three = cluster({ guests: guests(1), updates: { n1: 3 }, kernel: ["n1"] });
+  three.ctx.macs = () => new Set([mine]);
+  try {
+    const plan = await three.jobs.runPlan(person, "update", "", [], "n1");
+    assert.deepEqual(
+      plan.nodes.map((n) => [n.restart, "restartLater" in n && n.restartLater]),
+      [[true, false]],
+      "with somewhere to go, BossMox moves and the run restarts as before",
+    );
+  } finally {
+    three.done();
   }
 });

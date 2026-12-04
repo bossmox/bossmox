@@ -504,6 +504,8 @@ export function createJobs(ctx: JobsContext) {
     why: string;
     to: string | null;
     self: boolean;
+    /** Starts at boot: BossMox's own VM needs it to come back after a restart it can't move away from (R15). */
+    boot: boolean;
     discSlots: string[];
     choice: "move" | "shutdown";
   }
@@ -565,6 +567,7 @@ export function createJobs(ctx: JobsContext) {
               why: unplaced?.why ?? "",
               to,
               self,
+              boot: config?.onboot === 1 || String(config?.onboot ?? "") === "1",
               discSlots: evac.ejectable?.find((e) => e.id === id)?.slots ?? [],
               choice: unplaced && !self ? "shutdown" : "move",
             };
@@ -579,6 +582,20 @@ export function createJobs(ctx: JobsContext) {
       ...(unreadable.length ? [`BossMox couldn't read the settings of ${unreadable.join(", ")}, so it can't tell whether that's BossMox itself. Try again.`] : []),
       ...(rolling?.blocked.filter((b) => !rolling.servers.some((s) => b.startsWith(`${s.name}: `))) ?? []),
     ];
+    // One node and BossMox runs on it (ADR 0045): nowhere to move, so an update installs and leaves the restart to a
+    // separate confirm, which needs BossMox's VM to start at boot so it comes back by itself (R15).
+    const nodeCount = kind === "update" ? (await pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => [])).length : 0;
+    for (const n of out) {
+      const self = n.vms.find((v) => v.self);
+      if (kind !== "update" || nodeCount !== 1 || !self || !n.restart) continue;
+      if (!self.boot) {
+        blocked.push(
+          `BossMox runs in ${self.name} on ${n.name}, the only node, and ${self.name} doesn't start at boot. After the restart this update needs, BossMox wouldn't come back by itself. Turn on Start at boot in ${self.name}'s Settings first.`,
+        );
+        continue;
+      }
+      Object.assign(n, { restart: false, restartLater: true, vms: [] });
+    }
     for (const n of out)
       for (const v of n.vms) {
         if (!v.self) continue;
@@ -850,6 +867,7 @@ export function createJobs(ctx: JobsContext) {
         keptConfig: [],
         ...(n.upgrade ? { upgrade: { ...n.upgrade } } : {}),
         ...(n.shutdown ? { shutdown: true } : {}),
+        ...("restartLater" in n && n.restartLater ? { restartLater: true } : {}),
         vms: n.vms.map((v) => {
           const asked = choices[String(v.id)];
           const choice: Choice = v.self ? "move" : asked === "shutdown" ? "shutdown" : asked === "move" || asked === "eject" ? "move" : v.choice;

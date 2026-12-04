@@ -3019,7 +3019,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   };
   const row = (v) => `<div class="snap"><div>${esc(v.name)}${!v.canMove && !v.self ? `<small>${esc(v.why)}</small>` : ""}</div>${pick(v)}</div>`;
   const nodeBlock = (n) =>
-    `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${kind === "update" ? `<small>${n.updates} ${n.updates === 1 ? "update" : "updates"}${n.version ? `, version ${esc(n.version)}` : ""}</small>` : kind === "upgrade" ? `<small>${n.upgrade?.finishing ? `Packages on Proxmox VE ${esc(n.version ?? "")} already, not restarted yet: BossMox finishes it` : `Proxmox VE ${esc(n.version ?? "")} to ${esc(String(n.upgrade?.to ?? ""))}`}</small>` : ""}</div><span class="state">${kind === "shutdown" ? (n.vms.length ? "Shuts down" : "Shuts down, nothing running") : kind === "upgrade" ? (n.vms.length ? "Upgrades and restarts" : "Upgrades and restarts, nothing running") : n.restart ? (n.vms.length ? "Restarts" : "Restarts, nothing running") : "No restart needed"}</span></div>${n.vms.map(row).join("")}</div>`;
+    `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${kind === "update" ? `<small>${n.updates} ${n.updates === 1 ? "update" : "updates"}${n.version ? `, version ${esc(n.version)}` : ""}</small>` : kind === "upgrade" ? `<small>${n.upgrade?.finishing ? `Packages on Proxmox VE ${esc(n.version ?? "")} already, not restarted yet: BossMox finishes it` : `Proxmox VE ${esc(n.version ?? "")} to ${esc(String(n.upgrade?.to ?? ""))}`}</small>` : ""}</div><span class="state">${kind === "shutdown" ? (n.vms.length ? "Shuts down" : "Shuts down, nothing running") : kind === "upgrade" ? (n.vms.length ? "Upgrades and restarts" : "Upgrades and restarts, nothing running") : n.restartLater ? "Installs, then you restart it" : n.restart ? (n.vms.length ? "Restarts" : "Restarts, nothing running") : "No restart needed"}</span></div>${n.restartLater ? `<p class="meta">BossMox runs on ${esc(n.name)}, the only node, so nothing can move off it. BossMox installs the updates and leaves its guests running. It then offers Restart now as a separate step, when it suits you: everything on the node stops while it restarts, BossMox included, for about two minutes.</p>` : ""}${n.vms.map(row).join("")}</div>`;
   const how =
     kind === "upgrade"
       ? `${plan.nodes.length === 1 ? `BossMox upgrades ${esc(plan.nodes[0].name)} on its own.` : "BossMox upgrades one node at a time, in this order."} For each node it moves or shuts down each running VM and container as chosen below, switches the node's update sources, runs Proxmox's checker, installs Proxmox VE ${esc(String(to ?? ""))}, checks again, pins the port names and restarts it. Once it's back on the new version, it starts what it shut down and brings the rest home. Guests never move from a node on the new version to one on the old. Each node takes 10 to 30 minutes. Stop lets the node under way finish its upgrade and start what it shut down, then ends the run. Guests it moved stay where they are: Move everything back on a node's Overview brings them home. It runs on the BossMox server: you can close this window, and follow it from any browser.`
@@ -3184,6 +3184,7 @@ function drawRun(run) {
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
     ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(S.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
+    ${!run.running && n.restartLater && n.phase === "done" ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
@@ -5209,6 +5210,15 @@ document.addEventListener("click", (e) => {
   // Install updates on one node is a run of that node alone (ADR 0045): moves, install, restart if needed, guests home.
   if (d.install) return openRunStart("update", "", d.install);
   // Proxmox's updater window, only where the run can't be used (Rocky 2026-12-03: "keep it for those two cases").
+  // The restart a one-node update left (ADR 0045): its own confirm, saying BossMox goes away with the node (R15).
+  if (d.rebootnow) {
+    const server = d.rebootnow;
+    dialog(`<h3>Restart ${esc(server)} now?</h3><p>Every guest on ${esc(server)} stops while it restarts, BossMox included. BossMox comes back by itself in about two minutes; reload this page then. Guests set to start at boot start again with it.</p>
+      <label class="field restartname"><span>Type reboot to restart</span><input id="rname" data-word="reboot" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-rebootgo="${esc(server)}" disabled>Restart ${esc(server)}</button></div>`);
+    return $("#rname").focus();
+  }
+  if (d.rebootgo) return runAction("restart-server", d.rebootgo, `Restarting ${d.rebootgo}`, { confirm: "reboot" });
   if (d.updaterwin) {
     const server = d.updaterwin;
     return confirmAction(
