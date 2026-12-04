@@ -247,7 +247,26 @@ export function moveFailure(name: string, from: string, lines: string[], exit: s
   return `Proxmox couldn't move ${name}: ${exit}`;
 }
 
-const HA_MOVING = new Set(["migrate", "relocate", "request_start_balance"]);
+export const HA_MOVING = new Set(["migrate", "relocate", "request_start_balance"]);
+/** How many times, 2 s apart, to wait for HA to settle after the guest landed: about a minute. */
+const SETTLE_READS = 30;
+
+/**
+ * After an HA guest landed: waits until HA itself counts the move finished (lab 2026-12-04, 0.3.3 re-proof). HA keeps the
+ * guest "migrate" for ~20 s after it lands, and a move request for it in that time is dropped without a word, so the
+ * next move of the same guest (Move everything back, then a single Move) silently didn't happen. Unreadable, or still
+ * not settled after about a minute, carries on: the guest is on its target either way.
+ */
+async function haSettled(deps: MoveDeps, move: Move, read: <T>(get: () => Promise<T>) => Promise<T | undefined>): Promise<void> {
+  const haState = deps.haState;
+  if (!haState) return;
+  const sid = `${move.type === "lxc" ? "ct" : "vm"}:${move.id}`;
+  for (let i = 0; i < SETTLE_READS; i++) {
+    const ha = await read(() => haState(sid));
+    if (!ha || !HA_MOVING.has(ha.state)) return;
+    await deps.wait(2000);
+  }
+}
 
 /**
  * After an HA request: finds the real move Proxmox's HA agent starts (R14) and returns its task id. "arrived" when the
@@ -339,8 +358,11 @@ export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (
   if (asked?.type === "hamigrate") {
     // Proxmox answers a move of an HA guest with a task that only queues it and ends at once (ADR 0045).
     const real = await followHa(deps, move, from, asked.start, read, upid);
-    if (real === "arrived") return;
-    if (real === null) return arrive(deps, move, read);
+    if (real === "arrived") return haSettled(deps, move, read);
+    if (real === null) {
+      await arrive(deps, move, read);
+      return haSettled(deps, move, read);
+    }
     upid = real;
   }
   for (let polls = 0; ; polls++) {
@@ -371,7 +393,8 @@ export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (
     }
     break;
   }
-  return arrive(deps, move, read);
+  await arrive(deps, move, read);
+  if (asked?.type === "hamigrate") await haSettled(deps, move, read);
 }
 
 /** After Proxmox says a move finished: the guest seen on its target. */

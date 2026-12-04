@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type HaTask, type MoveDeps, type MoveRecord, moveFailure, realHaMove, runMoveOff, upidParts } from "../src/moves.js";
 import type { Move } from "../src/placement.js";
+import { clusterActions } from "../src/actions/cluster.js";
+import type { Session } from "../src/auth.js";
 
 // Task ids and log lines as Proxmox VE 9.2 wrote them on the lab, 2026-12-03 (PLAN_0.3.3 "Lab-first results").
 const HA_REQUEST = "UPID:bmx8-node1:00001ABF:0000F536:6B11CD4A:hamigrate:102:root@pam:";
@@ -150,4 +152,52 @@ test("HA's own task refusing the move fails it at once, with HA's reason (review
   await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
   assert.match(record.job?.error ?? "", /Proxmox's HA refused to move db: service 'vm:102' in error state/);
   assert.ok(waits < 5, `failed at once, not after ${waits} waits`);
+});
+
+test("an HA move is done only once HA itself has settled, not as soon as the guest lands (lab 2026-12-04)", async () => {
+  const record: MoveRecord = { away: {}, job: null };
+  const c = haCluster({ realLog, realOk: true });
+  // On the lab, HA kept db "migrate" for ~20 s after it landed; a move request in that time was dropped.
+  let landed = false;
+  let settleReads = 0;
+  const where = c.deps.where;
+  c.deps.where = async () => {
+    const at = await where();
+    if (at.get(102) === "bmx8-node2") landed = true;
+    return at;
+  };
+  c.deps.haState = async () => {
+    if (!landed) return { state: "migrate", node: "bmx8-node1" };
+    return ++settleReads < 3 ? { state: "migrate", node: "bmx8-node2" } : { state: "started", node: "bmx8-node2" };
+  };
+  await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
+  assert.equal(record.job?.guests[0]?.state, "done");
+  assert.equal(settleReads, 3, "waited until HA said started");
+});
+
+test("a single Move is refused while HA is still moving that guest, before anything is asked of Proxmox (lab 2026-12-04)", async () => {
+  const posts: string[] = [];
+  let state = "migrate";
+  const c = {
+    pve: {
+      get: async (p: string) => {
+        assert.equal(p, "/cluster/ha/status/current");
+        return [{ type: "service", sid: "vm:102", state }];
+      },
+      post: async (p: string) => {
+        posts.push(p);
+        return HA_REQUEST;
+      },
+    },
+    jobs: { followSingleMove: () => "bossmox-move-1" },
+  };
+  const move = clusterActions(c as never)["move-guest"];
+  assert.ok(move);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const body = { guest: "102", name: "db", type: "qemu", target: "bmx8-node2", confirm: "102" };
+  await assert.rejects(move("bmx8-node1", who, body, "1.2.3.4"), /HA is still finishing a move/);
+  assert.deepEqual(posts, [], "nothing sent to Proxmox");
+  state = "started";
+  assert.equal(await move("bmx8-node1", who, body, "1.2.3.4"), "bossmox-move-1");
+  assert.equal(posts.length, 1);
 });

@@ -3,7 +3,8 @@ import { KINDS, type AlertKind } from "../alerts.js";
 import { RELEASES } from "../lifecycle.js";
 import { applyChannel, ChannelError } from "../update-channel.js";
 import { canChangeCluster, KEEP_FREE_CHOICES, writePreferences } from "../preferences.js";
-import { runMoveHome, runMoveOff } from "../moves.js";
+import { HA_MOVING, runMoveHome, runMoveOff } from "../moves.js";
+import { PveError } from "../pve.js";
 import { optionsForm, RecommendedError } from "../recommended.js";
 import { NODE_NAME, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -192,6 +193,17 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       const type = body.type;
       if (!/^\d+$/.test(id) || !NODE_NAME.test(target) || (type !== "qemu" && type !== "lxc")) throw new HttpError(400, "That move request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "The move wasn't confirmed.");
+      // HA drops a move request for a guest it's still moving, without a word (lab 2026-12-04, 0.3.3 re-proof): refused
+      // here instead. An account that can't read HA's status goes ahead; the follow below still reports what happened.
+      const sid = `${type === "qemu" ? "vm" : "ct"}:${id}`;
+      const ha = await pve
+        .get<{ type?: string; sid?: string; state?: string }[]>("/cluster/ha/status/current", who.ticket)
+        .then((all) => all.find((e) => e.type === "service" && e.sid === sid))
+        .catch((err) => {
+          if (err instanceof PveError && err.status === 403) return undefined;
+          throw err;
+        });
+      if (ha?.state && HA_MOVING.has(ha.state)) throw new HttpError(409, "Proxmox's HA is still finishing a move of this guest. Try again in a minute.");
       const form: Record<string, string> = type === "qemu" ? { target, online: "1", "with-local-disks": "1" } : { target, restart: "1" };
       const upid = await pve.post<string>(`/nodes/${encodeURIComponent(name)}/${type}/${id}/migrate`, who, form);
       // An HA guest's move is followed on the server through the real move (review 0.3.3 G M3).
