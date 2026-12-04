@@ -259,6 +259,8 @@ test("BossMox's address: Keep this address offered only where it can work, and g
   assert.deepEqual([fix.status, fix.fix], ["warn", { kind: "keep-address", label: "Keep this address" }]);
   assert.match(fix.detail, /saves 10\.0\.0\.249\/24/);
   assert.match(fix.detail, /reserving it in your router as well/i);
+  assert.match(fix.detail, /stops opening/, "says plainly that a changed address locks BossMox out");
+  assert.match(fix.detail, /BOSSMOX_ALLOWED_HOSTS in \/etc\/bossmox\/env/, "names how to get back in");
   const saved = at({ state: "saved", vm });
   assert.equal(saved.status, "ok");
   assert.match(saved.detail, /next time the VM starts/);

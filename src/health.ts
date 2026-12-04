@@ -532,7 +532,7 @@ export function buildHealth(h: HealthInput): Check[] {
       group: "BossMox",
       status: "warn",
       title: "BossMox's address could change",
-      detail: `Its VM gets its address from your router, which can hand it a different one after a restart. Your bookmark would stop working until you found the new one on the VM's console. ${
+      detail: `Its VM gets its address from your router, which can hand it a different one after a restart. If it changes, BossMox stops opening: it only answers on the address it was set up with, so finding the new one isn't enough. Getting back in then takes the VM's console in Proxmox, to add the new address to BOSSMOX_ALLOWED_HOSTS in /etc/bossmox/env and restart BossMox. ${
         own?.state === "fix"
           ? `Keep this address saves ${own.address} in the VM's settings in Proxmox, from its next start. Reserving it in your router as well is the safe choice: if it's inside the router's DHCP range, the router could hand it to another device.`
           : own?.state === "container"
