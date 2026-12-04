@@ -62,6 +62,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/config/nodes") return nodes.map((n, i) => ({ node: n, ring0_addr: `10.0.0.${i + 1}`, quorum_votes: 1 }));
     if (p === "/cluster/options") return {};
     if (p === "/cluster/ha/resources") return (opts.ha ?? []).map((sid) => ({ sid }));
+    if (p === "/cluster/ha/status/current") return [];
     if (p === "/access/permissions") return opts.limitedGuests ? { "/vms": { "VM.Audit": 1 }, "/vms/101": {} } : { "/vms": { "VM.Audit": 1 } };
     if (p === "/cluster/ha/status/manager_status" && opts.noHaStatus) throw new Error("403 Permission check failed");
     if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };

@@ -263,7 +263,8 @@ async function haSettled(deps: MoveDeps, move: Move, read: <T>(get: () => Promis
   const sid = `${move.type === "lxc" ? "ct" : "vm"}:${move.id}`;
   for (let i = 0; i < SETTLE_READS; i++) {
     const ha = await read(() => haState(sid));
-    if (!ha || !HA_MOVING.has(ha.state)) return;
+    // undefined is a blip, waited out like any read; null is an account that can't read HA's status at all.
+    if (ha === null || (ha && !HA_MOVING.has(ha.state))) return;
     await deps.wait(2000);
   }
 }
@@ -337,7 +338,11 @@ export function moveProgress(lines: string[], before: MoveProgress = {}): MovePr
   return out;
 }
 
-export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number | null, progress: MoveProgress) => void): Promise<void> {
+/**
+ * `landed` is called once, the moment the guest is on its target, before an HA move waits for HA to settle: the record
+ * and the page show it moved then (A5), and a BossMox restart during the settle can't lose it (fix review 0.3.3, F M).
+ */
+export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number | null, progress: MoveProgress) => void, landed?: () => void): Promise<void> {
   let meter: MoveProgress = {};
   let upid = await deps.migrate(move, from);
   let logAt = 0;
@@ -358,9 +363,13 @@ export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (
   if (asked?.type === "hamigrate") {
     // Proxmox answers a move of an HA guest with a task that only queues it and ends at once (ADR 0045).
     const real = await followHa(deps, move, from, asked.start, read, upid);
-    if (real === "arrived") return haSettled(deps, move, read);
+    if (real === "arrived") {
+      landed?.();
+      return haSettled(deps, move, read);
+    }
     if (real === null) {
       await arrive(deps, move, read);
+      landed?.();
       return haSettled(deps, move, read);
     }
     upid = real;
@@ -394,6 +403,7 @@ export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (
     break;
   }
   await arrive(deps, move, read);
+  landed?.();
   if (asked?.type === "hamigrate") await haSettled(deps, move, read);
 }
 
@@ -403,6 +413,16 @@ async function arrive(deps: MoveDeps, move: Move, read: <T>(get: () => Promise<T
     if ((await read(() => deps.where()))?.get(move.id) === move.target) return;
     if (Date.now() > until) throw new Error(`Proxmox finished moving ${move.name}, but it hasn't shown up on ${move.target}.`);
   }
+}
+
+/** A callback that runs only the first time it's called. */
+function once(fn: () => void): () => void {
+  let ran = false;
+  return () => {
+    if (ran) return;
+    ran = true;
+    fn();
+  };
 }
 
 const plainError = (err: unknown) => (err instanceof Error && err.message ? err.message : "BossMox lost contact with Proxmox.");
@@ -430,16 +450,7 @@ const settled = (g: JobGuest) => {
   delete g.progress;
 };
 
-export async function runMoveOff(
-  record: MoveRecord,
-  deps: MoveDeps,
-  node: string,
-  by: string,
-  first: Move[],
-  batch = BATCH,
-  last?: number,
-  arrived?: (id: number, on: string) => void,
-): Promise<void> {
+export async function runMoveOff(record: MoveRecord, deps: MoveDeps, node: string, by: string, first: Move[], batch = BATCH, last?: number, arrived?: (id: number, on: string) => void): Promise<void> {
   const job: JobView = {
     kind: "off",
     node,
@@ -486,7 +497,12 @@ export async function runMoveOff(
         deps.save(record);
         arrived?.(g.id, to);
       };
-      const results = await Promise.allSettled(take.map((m) => moveOne(deps, m, node, percentOf(deps, record, job, m.id)).then(() => landed(m, m.target))));
+      const results = await Promise.allSettled(
+        take.map((m) => {
+          const done = once(() => landed(m, m.target));
+          return moveOne(deps, m, node, percentOf(deps, record, job, m.id), done).then(done);
+        }),
+      );
       // A move that errored may still have happened: BossMox lost sight of it, Proxmox carried on. Where each one
       // is now decides, not the error (#50). If even that can't be read, it stays a failure.
       const now = results.some((r) => r.status === "rejected") ? await deps.where().catch(() => null) : null;
@@ -616,15 +632,16 @@ export async function runMoveHome(record: MoveRecord, deps: MoveDeps, node: stri
       if (!take.length) continue;
       // Each guest is home the moment it lands, not when its batch ends (ADR 0045, A5).
       const results = await Promise.allSettled(
-        take.map(({ g, move }) =>
-          moveOne(deps, move, g.to, percentOf(deps, record, job, g.id)).then(() => {
+        take.map(({ g, move }) => {
+          const done = once(() => {
             const jg = job.guests.find((x) => x.id === g.id) as JobGuest;
             jg.state = "done";
             settled(jg);
             if (away) away.guests = away.guests.filter((a) => a.id !== g.id);
             deps.save(record);
-          }),
-        ),
+          });
+          return moveOne(deps, move, g.to, percentOf(deps, record, job, g.id), done).then(done);
+        }),
       );
       let failure: unknown = null;
       take.forEach(({ g }, i) => {

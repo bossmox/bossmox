@@ -4,6 +4,7 @@ import { type HaTask, type MoveDeps, type MoveRecord, moveFailure, realHaMove, r
 import type { Move } from "../src/placement.js";
 import { clusterActions } from "../src/actions/cluster.js";
 import type { Session } from "../src/auth.js";
+import { PveError } from "../src/pve.js";
 
 // Task ids and log lines as Proxmox VE 9.2 wrote them on the lab, 2026-12-03 (PLAN_0.3.3 "Lab-first results").
 const HA_REQUEST = "UPID:bmx8-node1:00001ABF:0000F536:6B11CD4A:hamigrate:102:root@pam:";
@@ -199,5 +200,73 @@ test("a single Move is refused while HA is still moving that guest, before anyth
   assert.deepEqual(posts, [], "nothing sent to Proxmox");
   state = "started";
   assert.equal(await move("bmx8-node1", who, body, "1.2.3.4"), "bossmox-move-1");
+  assert.equal(posts.length, 1);
+});
+
+test("an HA guest is marked moved and recorded away the moment it lands, before HA settles (fix review 0.3.3, F M)", async () => {
+  const record: MoveRecord = { away: {}, job: null };
+  const c = haCluster({ realLog, realOk: true });
+  let landed = false;
+  const seenWhileSettling: { state?: string; away: number }[] = [];
+  const where = c.deps.where;
+  c.deps.where = async () => {
+    const at = await where();
+    if (at.get(102) === "bmx8-node2") landed = true;
+    return at;
+  };
+  c.deps.haState = async () => {
+    if (!landed) return { state: "migrate", node: "bmx8-node1" };
+    seenWhileSettling.push({ state: record.job?.guests[0]?.state, away: record.away["bmx8-node1"]?.guests.length ?? 0 });
+    return seenWhileSettling.length < 3 ? { state: "migrate", node: "bmx8-node2" } : { state: "started", node: "bmx8-node2" };
+  };
+  await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
+  assert.deepEqual(seenWhileSettling[0], { state: "done", away: 1 }, "done and on the away record while HA still said migrate");
+  assert.equal(record.away["bmx8-node1"]?.guests.length, 1, "recorded once, not twice");
+});
+
+test("a blip while waiting for HA to settle is waited out, not taken as settled (fix review 0.3.3, F L)", async () => {
+  const record: MoveRecord = { away: {}, job: null };
+  const c = haCluster({ realLog, realOk: true });
+  let landed = false;
+  let after = 0;
+  const where = c.deps.where;
+  c.deps.where = async () => {
+    const at = await where();
+    if (at.get(102) === "bmx8-node2") landed = true;
+    return at;
+  };
+  c.deps.haState = async () => {
+    if (!landed) return { state: "migrate", node: "bmx8-node1" };
+    after++;
+    if (after === 1) throw new Error("socket hang up");
+    return after < 3 ? { state: "migrate", node: "bmx8-node2" } : { state: "started", node: "bmx8-node2" };
+  };
+  await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
+  assert.equal(after, 3, "read on past the blip until HA said started");
+});
+
+test("a single Move goes ahead when HA's status can't be read, but not with a lost sign-in (fix review 0.3.3, F L)", async () => {
+  const posts: string[] = [];
+  let fail: Error = new Error("timeout");
+  const c = {
+    pve: {
+      get: async () => {
+        throw fail;
+      },
+      post: async (p: string) => {
+        posts.push(p);
+        return "UPID:bmx8-node1:1:1:6B11CD4A:qmigrate:103:root@pam:";
+      },
+    },
+    jobs: { followSingleMove: (_s: unknown, _f: string, _m: unknown, upid: string) => upid },
+  };
+  const move = clusterActions(c as never)["move-guest"];
+  assert.ok(move);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const body = { guest: "103", name: "cache", type: "qemu", target: "bmx8-node2", confirm: "103" };
+  await move("bmx8-node1", who, body, "1.2.3.4");
+  assert.equal(posts.length, 1, "moved, as before this check existed");
+  fail = new PveError(401, "no ticket");
+  await assert.rejects(move("bmx8-node1", who, body, "1.2.3.4"));
   assert.equal(posts.length, 1);
 });
