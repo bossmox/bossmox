@@ -195,8 +195,7 @@ export class Sessions {
       if (err instanceof AuthError && err.status === 401) throw new HttpError(400, err.message);
       throw err;
     }
-    if (result.needsCode)
-      throw new HttpError(400, "root@pam signs in with a second factor, which this step can't ask for. Sign in to BossMox as root@pam instead, or use Proxmox's updater window.");
+    if (result.needsCode) throw new HttpError(400, "root@pam signs in with a second factor, which this step can't ask for. Sign in to BossMox as root@pam instead, or use Proxmox's updater window.");
     return { username: "root@pam", ticket: result.ticket, csrf: result.csrf, renewedAt: this.now(), expiresAt };
   }
 

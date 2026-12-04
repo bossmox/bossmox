@@ -308,5 +308,13 @@ test("after an eject: what's still in, in plain words, by where Proxmox found it
   assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, is_attached: 1 }] }) ?? "", /still in its drive while it runs/);
   assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, referenced_in_pending: 1 }] }) ?? "", /waiting for the next start/);
   assert.match(discsStillIn("db", { local_disks: [{ volid: "local:iso/a.iso", cdrom: 1, referenced_in_snapshot: 1 }] }) ?? "", /snapshots.*Restarting won't help/);
-  assert.deepEqual(pendingDiscs([{ key: "ide2", pending: "local:iso/a.iso,media=cdrom" }, { key: "ide0", pending: "none,media=cdrom" }, { key: "boot", pending: "order=ide2" }, { key: "ide3", pending: "local:vm-1-cloudinit,media=cdrom" }]), ["ide2"]);
+  assert.deepEqual(
+    pendingDiscs([
+      { key: "ide2", pending: "local:iso/a.iso,media=cdrom" },
+      { key: "ide0", pending: "none,media=cdrom" },
+      { key: "boot", pending: "order=ide2" },
+      { key: "ide3", pending: "local:vm-1-cloudinit,media=cdrom" },
+    ]),
+    ["ide2"],
+  );
 });

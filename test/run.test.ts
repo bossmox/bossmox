@@ -562,7 +562,13 @@ test("after a restart mid-run, a VM caught moving shows as interrupted, not Movi
   const dir = mkdtempSync(join(process.cwd(), "run-test-"));
   try {
     const file = join(dir, "runs.json");
-    const r = run([node("n1", [{ ...vm(1, "web"), state: "moving" }, { ...vm(2, "db"), state: "moved", on: "n2" }, { ...vm(3, "app", "shutdown"), state: "stopping" }])]);
+    const r = run([
+      node("n1", [
+        { ...vm(1, "web"), state: "moving" },
+        { ...vm(2, "db"), state: "moved", on: "n2" },
+        { ...vm(3, "app", "shutdown"), state: "stopping" },
+      ]),
+    ]);
     r.running = true;
     r.current = 0;
     writeRun(file, r);

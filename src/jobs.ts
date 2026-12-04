@@ -192,7 +192,8 @@ export function createJobs(ctx: JobsContext) {
     for (const until = Date.now() + limitMs; ; await new Promise((r) => setTimeout(r, pause))) {
       const now = await pve.get<{ status?: string }>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/current`, ticket).catch(() => null);
       if (now?.status === want) return;
-      if (Date.now() > until) throw new Error(`${vm.name} ${want === "stopped" ? "was asked to shut down but still runs" : "was started but isn't running"} after ${Math.round(limitMs / 60000)} minutes.`);
+      if (Date.now() > until)
+        throw new Error(`${vm.name} ${want === "stopped" ? "was asked to shut down but still runs" : "was started but isn't running"} after ${Math.round(limitMs / 60000)} minutes.`);
     }
   }
 
@@ -347,7 +348,8 @@ export function createJobs(ctx: JobsContext) {
     startingLeftOff = node;
     try {
       // A guest this account can't see would read as gone and drop off the record (fix review F M2, G M1).
-      if (!(await seesAllGuests(session.ticket))) throw new HttpError(403, "Your account can't see every guest, so BossMox can't tell which of these are still off. Start them as root@pam or an administrator.");
+      if (!(await seesAllGuests(session.ticket)))
+        throw new HttpError(403, "Your account can't see every guest, so BossMox can't tell which of these are still off. Start them as root@pam or an administrator.");
       const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket);
       const failed: string[] = [];
       const started: number[] = [];
@@ -387,7 +389,8 @@ export function createJobs(ctx: JobsContext) {
       // Skipped ones leave the record too, even when nothing was started (round 2, F L1).
       save();
       if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
-      if (notYet.length) throw new HttpError(409, `${notYet.join(", ")} still ${notYet.length === 1 ? "runs" : "run"}: ${node} hasn't restarted yet. Start ${notYet.length === 1 ? "it" : "them"} once it has.`);
+      if (notYet.length)
+        throw new HttpError(409, `${notYet.join(", ")} still ${notYet.length === 1 ? "runs" : "run"}: ${node} hasn't restarted yet. Start ${notYet.length === 1 ? "it" : "them"} once it has.`);
     } finally {
       startingLeftOff = null;
     }
@@ -403,7 +406,14 @@ export function createJobs(ctx: JobsContext) {
     if (upidParts(upid)?.type !== "hamigrate") return upid;
     for (const [k, v] of singleMoves) if (Date.now() - v.at > 60 * 60 * 1000) singleMoves.delete(k);
     const id = `bossmox-move-${Date.now().toString(36)}-${move.id}`;
-    const view = { by: session.username, finished: false, result: "running" as "running" | "ok" | "failed", message: "", lines: [`Proxmox's HA is moving ${move.name} to ${move.target}.`], at: Date.now() };
+    const view = {
+      by: session.username,
+      finished: false,
+      result: "running" as "running" | "ok" | "failed",
+      message: "",
+      lines: [`Proxmox's HA is moving ${move.name} to ${move.target}.`],
+      at: Date.now(),
+    };
     singleMoves.set(id, view);
     const deps: MoveDeps = { ...moveDeps(session), migrate: async () => upid };
     void moveOne(deps, { ...move }, from, (percent) => {
@@ -534,7 +544,8 @@ export function createJobs(ctx: JobsContext) {
   async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
     const [resources, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources", ticket), haMaintenance(ticket)]);
     // Nothing is planned onto a node in maintenance (ADR 0045), and nothing at all when that can't be read (R12, G H2).
-    if (!maint) throw new HttpError(502, "BossMox couldn't read which nodes are in maintenance, so it can't plan where guests go. Try again, or sign in with an account that can see the whole cluster.");
+    if (!maint)
+      throw new HttpError(502, "BossMox couldn't read which nodes are in maintenance, so it can't plan where guests go. Try again, or sign in with an account that can see the whole cluster.");
     const online = resources.filter((r) => r.type === "node" && r.status === "online" && (r.node === from || !maint.has(r.node ?? "")) && (!only || r.node === from || r.node === only));
     const statuses = await Promise.all(online.map((n) => pve.get<RawStatus>(`/nodes/${enc(n.node ?? "")}/status`, ticket).catch(() => null)));
     const storagesOf = (node: string) =>
@@ -853,7 +864,10 @@ export function createJobs(ctx: JobsContext) {
   function logRefusals(node: string, keepFreePct: number, by: string, plan: Awaited<ReturnType<typeof planEvacuation>>, names: Map<number, string>) {
     const refused = (plan.unplaced ?? []).map((u) => ({ name: names.get(u.id) ?? `VM ${u.id}`, why: u.why }));
     if (!refused.length) return;
-    const key = `${node}|${keepFreePct}|${(plan.unplaced ?? []).map((u) => u.id).sort((a, b) => a - b).join(",")}`;
+    const key = `${node}|${keepFreePct}|${(plan.unplaced ?? [])
+      .map((u) => u.id)
+      .sort((a, b) => a - b)
+      .join(",")}`;
     const now = Date.now();
     if (now - (refusalsLogged.get(key) ?? 0) < 10 * 60 * 1000) return;
     refusalsLogged.set(key, now);
@@ -926,10 +940,9 @@ export function createJobs(ctx: JobsContext) {
     // several mustn't get the one-node plan. A standalone node has no members listed. Unreadable: not one node (N L6).
     const oneNode =
       kind === "update" &&
-      (await Promise.all([
-        pve.get<unknown[]>("/cluster/config/nodes", ticket).catch(() => null),
-        pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => []),
-      ]).then(([members, seen]) => members !== null && members.length <= 1 && seen.length === 1));
+      (await Promise.all([pve.get<unknown[]>("/cluster/config/nodes", ticket).catch(() => null), pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => [])]).then(
+        ([members, seen]) => members !== null && members.length <= 1 && seen.length === 1,
+      ));
     for (const n of out) {
       const self = n.vms.find((v) => v.self);
       if (!oneNode || !self || !n.restart) continue;
@@ -972,7 +985,8 @@ export function createJobs(ctx: JobsContext) {
       const memberVotes = (members ?? []).map((m) => ({ name: String((m as Record<string, unknown>).node ?? (m as Record<string, unknown>).name ?? ""), votes: Number(m.quorum_votes ?? 1) }));
       const online = new Set((nodeList ?? []).filter((r) => r.status === "online").map((r) => r.node ?? ""));
       // The tie-breaker's answer is {} when there is none (lab 2026-12-04), so null is a failed read: its vote unknown (G H3).
-      if (kind === "shutdown" && (!members || !nodeList || !qdevice)) blocked.push("BossMox couldn't read the cluster's votes, its tie-breaker or which nodes are online, so it won't shut a node down. Try again.");
+      if (kind === "shutdown" && (!members || !nodeList || !qdevice))
+        blocked.push("BossMox couldn't read the cluster's votes, its tie-breaker or which nodes are online, so it won't shut a node down. Try again.");
       else if (!qdevice && memberVotes.some((m) => !online.has(m.name)))
         blocked.push("A node is down, and BossMox couldn't read the cluster's tie-breaker, so it can't tell whether the others keep their majority while another restarts. Try again.");
       // The same count for every node that goes down in this run: a shutdown always, a restart while another node is
@@ -1324,10 +1338,13 @@ export function createJobs(ctx: JobsContext) {
       // own sign-in (N L4).
       const held = rootSession;
       const fresh = held
-        ? setInterval(() => {
-            if (Date.now() > held.expiresAt) wipeRoot(held);
-            else void ctx.keepFresh?.(held).catch(() => {});
-          }, 10 * 60 * 1000)
+        ? setInterval(
+            () => {
+              if (Date.now() > held.expiresAt) wipeRoot(held);
+              else void ctx.keepFresh?.(held).catch(() => {});
+            },
+            10 * 60 * 1000,
+          )
         : null;
       void drive(run, runDeps(session, run, held))
         .catch((err: Error) => console.error("Run failed:", err.message))

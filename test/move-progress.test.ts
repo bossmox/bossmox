@@ -134,5 +134,9 @@ test("a guest in a batch is done as soon as it lands, while the others still mov
   );
   assert.ok(states.includes("fast:done slow:moving"), `saved: ${states.join(" | ")}`);
   assert.deepEqual(arrivals, [1, 2]);
-  assert.equal(record.job?.guests.every((g) => g.percent === undefined && g.progress === undefined), true, "the meter goes when the move ends");
+  assert.equal(
+    record.job?.guests.every((g) => g.percent === undefined && g.progress === undefined),
+    true,
+    "the meter goes when the move ends",
+  );
 });

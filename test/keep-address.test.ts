@@ -9,11 +9,13 @@ eth0\t00001E0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 `;
 const MAC = "bc:24:11:aa:bb:cc";
 const eth0 = [{ address: "10.30.0.247", netmask: "255.255.255.0", family: "IPv4", mac: MAC.toUpperCase(), internal: false, cidr: "10.30.0.247/24" }] as NetworkInterfaceInfo[];
-const files = (resolv = "nameserver 10.30.0.1\nnameserver 127.0.0.53\nsearch lab.example\n") => (p: string) => {
-  if (p === "/proc/net/route") return ROUTES;
-  if (p === "/etc/resolv.conf") return resolv;
-  throw new Error("no such file");
-};
+const files =
+  (resolv = "nameserver 10.30.0.1\nnameserver 127.0.0.53\nsearch lab.example\n") =>
+  (p: string) => {
+    if (p === "/proc/net/route") return ROUTES;
+    if (p === "/etc/resolv.conf") return resolv;
+    throw new Error("no such file");
+  };
 
 test("BossMox reads its own address, prefix, gateway and DNS without a shell (#35, F M13)", () => {
   assert.deepEqual(defaultRoute(ROUTES), { iface: "eth0", gateway: "10.30.0.1" });
@@ -30,7 +32,10 @@ test("the fixed setting keeps an existing IPv6 part, and the drive is read as DH
   assert.equal(fixedIpconfig("ip=dhcp,ip6=auto", n), "ip=10.30.0.247/24,gw=10.30.0.1,ip6=auto");
   const fixed = "ip=10.30.0.247/24,gw=10.30.0.1";
   // Proxmox's real answer once the drive holds it: the ipconfig isn't listed at all (lab, Proxmox 9.2).
-  const onDrive: RawCloudInit[] = [{ key: "nameserver", value: "10.30.0.1" }, { key: "ciuser", value: "alpine" }];
+  const onDrive: RawCloudInit[] = [
+    { key: "nameserver", value: "10.30.0.1" },
+    { key: "ciuser", value: "alpine" },
+  ];
   assert.equal(savedState(onDrive, "net0", fixed, n), "saved");
   assert.equal(savedState(onDrive, "net0", "ip=dhcp", n), "dhcp");
   assert.equal(savedState(onDrive, "net0", undefined, n), "dhcp");
@@ -53,8 +58,7 @@ function fakePve(opts: { twins?: boolean; lxc?: boolean; regenerates?: boolean; 
           ...(opts.twins ? [{ vmid: 102, node: "n2", name: "clone", type: "qemu", status: "running" }] : []),
         ].filter((r) => !opts.only || opts.only.includes(r.vmid)) as T;
       if (opts.unreadable && p.includes(`/${opts.unreadable}/config`)) throw new Error("timed out");
-      if (/\/(qemu|lxc)\/100\/config/.test(p) || (opts.twins && /\/102\/config/.test(p)))
-        return { net0, ipconfig0: ipconfig, ...(opts.nameserver ? { nameserver: opts.nameserver } : {}) } as T;
+      if (/\/(qemu|lxc)\/100\/config/.test(p) || (opts.twins && /\/102\/config/.test(p))) return { net0, ipconfig0: ipconfig, ...(opts.nameserver ? { nameserver: opts.nameserver } : {}) } as T;
       if (/\/101\/config/.test(p)) return { net0: "virtio=BC:24:11:00:00:01,bridge=vmbr0" } as T;
       // As Proxmox answers: an ipconfig is listed only while added and not yet on the drive.
       if (p.endsWith("/qemu/100/cloudinit")) return [{ key: "ciuser", value: "alpine" }, ...(pending ? [{ key: "ipconfig0", pending }] : [])] as T;
@@ -126,7 +130,10 @@ test("Keep this address: another fixed address isn't 'kept', and the write is re
   assert.equal(other.writes[0]?.[1]?.ipconfig0, "ip=10.30.0.247/24,gw=10.30.0.1", "the address in use is written over the other one");
   assert.equal(view.saved, "saved");
   const seen: number[] = [];
-  await assert.rejects(keepAddress(fakePve({ regenerates: false }).pve, who, net, 100, (v) => void seen.push(v.vm.id)), /Regenerate Image/);
+  await assert.rejects(
+    keepAddress(fakePve({ regenerates: false }).pve, who, net, 100, (v) => void seen.push(v.vm.id)),
+    /Regenerate Image/,
+  );
   assert.deepEqual(seen, [100], "recorded although the regenerate didn't take");
   assert.match(ownNet({ eth0: [{ ...eth0[0]!, mac: "00:00:00:00:00:00" }] }, files()) as string, /network card address/);
 });

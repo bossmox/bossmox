@@ -185,8 +185,15 @@ test("Keep this address is confirmed with the VM it names and carries no address
   const action = clusterActions({ jobs: {}, keepOwnAddress: async (...a: unknown[]) => void kept.push(a) } as never)["keep-address"];
   assert.ok(action);
   const who = { username: "root@pam" } as unknown as Session;
-  await assert.rejects(Promise.resolve().then(() => action("n1", who, {})), /wasn't confirmed/);
-  await assert.rejects(Promise.resolve().then(() => action("n1", who, { confirm: "keep" })), /wasn't confirmed/, "a fixed word no longer confirms it");
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", who, {})),
+    /wasn't confirmed/,
+  );
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", who, { confirm: "keep" })),
+    /wasn't confirmed/,
+    "a fixed word no longer confirms it",
+  );
   await action("n1", who, { confirm: "100", address: "6.6.6.6/8" });
   assert.deepEqual(kept, [[who, 100]], "only the sign-in and the confirmed VM are passed on");
 });
@@ -195,6 +202,9 @@ test("a plain restart isn't sent while a run or move is going (review 0.3.3 G M4
   const sent: string[] = [];
   const action = clusterActions({ jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
   assert.ok(action);
-  await assert.rejects(Promise.resolve().then(() => action("n1", { username: "root@pam" } as unknown as Session, { confirm: "reboot" })), /moving guests/);
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", { username: "root@pam" } as unknown as Session, { confirm: "reboot" })),
+    /moving guests/,
+  );
   assert.deepEqual(sent, []);
 });

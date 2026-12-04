@@ -69,18 +69,14 @@ export function resolvers(text: string): { dns: string[]; search: string } {
   let search = "";
   for (const line of text.split("\n")) {
     const [k, ...rest] = line.trim().split(/\s+/);
-    if (k === "nameserver" && rest[0] && (IPV4.test(rest[0]) || (IPV6.test(rest[0]) && rest[0].includes(":"))) && !rest[0].startsWith("127.") && rest[0] !== "::1")
-      dns.push(rest[0]);
+    if (k === "nameserver" && rest[0] && (IPV4.test(rest[0]) || (IPV6.test(rest[0]) && rest[0].includes(":"))) && !rest[0].startsWith("127.") && rest[0] !== "::1") dns.push(rest[0]);
     if ((k === "search" || k === "domain") && rest[0] && /^[A-Za-z0-9.-]+$/.test(rest[0])) search = rest[0];
   }
   return { dns: dns.slice(0, 3), search };
 }
 
 /** The address, prefix and gateway BossMox reaches the network with now, or why it can't tell. */
-export function ownNet(
-  ifaces = networkInterfaces(),
-  read: (path: string) => string = (p) => readFileSync(p, "utf8"),
-): OwnNet | string {
+export function ownNet(ifaces = networkInterfaces(), read: (path: string) => string = (p) => readFileSync(p, "utf8")): OwnNet | string {
   let table = "";
   try {
     table = read("/proc/net/route");
@@ -143,7 +139,10 @@ export async function findSelf(pve: Pve, ticket: string, mac: string, strict = f
   }
   if (found.length > 1) throw new HttpError(400, `More than one running guest has BossMox's network card (${found.map((f) => f.vm.id).join(", ")}), so BossMox can't tell which one it is.`);
   if (unread.length && (strict || !found.length))
-    throw new HttpError(502, `BossMox couldn't read the settings of ${unread.length === 1 ? "guest" : "guests"} ${unread.join(", ")}, so it can't be sure which guest is its own. Try again in a moment.`);
+    throw new HttpError(
+      502,
+      `BossMox couldn't read the settings of ${unread.length === 1 ? "guest" : "guests"} ${unread.join(", ")}, so it can't be sure which guest is its own. Try again in a moment.`,
+    );
   return found[0] ?? null;
 }
 
@@ -194,7 +193,8 @@ export async function keepAddress(pve: Pve, who: Identity, net: OwnNet, confirme
   const view = await addressView(pve, who.ticket, net, true);
   if (!view) throw new HttpError(403, "Your account can't see BossMox's own VM, so it can't change its settings.");
   if (view.vm.id !== confirmed) throw new HttpError(409, `BossMox's own VM is now ${view.vm.id}, not the VM ${confirmed} you confirmed. Nothing was changed. Open Health again to see it.`);
-  if (view.vm.type === "lxc") throw new HttpError(400, "BossMox runs in a container here. Keeping its address from BossMox is only offered for the VM install: reserve the address in your router instead.");
+  if (view.vm.type === "lxc")
+    throw new HttpError(400, "BossMox runs in a container here. Keeping its address from BossMox is only offered for the VM install: reserve the address in your router instead.");
   if (view.saved === "saved") return view;
   const path = `/nodes/${encodeURIComponent(view.vm.node)}/qemu/${view.vm.id}`;
   const config = await pve.get<RawConfig>(`${path}/config`, who.ticket);
@@ -211,7 +211,10 @@ export async function keepAddress(pve: Pve, who: Identity, net: OwnNet, confirme
   if (String(now[key] ?? "") !== view.ipconfig)
     throw new HttpError(502, `Proxmox accepted the change, but reading VM ${view.vm.id}'s settings back, ${key} isn't the fixed address. Check its Cloud-Init tab in Proxmox.`);
   if (left.length)
-    throw new HttpError(502, `Proxmox took the setting, but reading it back, VM ${view.vm.id}'s cloud-init drive still has ${left.join(", ")} waiting. Open the VM's Cloud-Init tab in Proxmox and choose Regenerate Image.`);
+    throw new HttpError(
+      502,
+      `Proxmox took the setting, but reading it back, VM ${view.vm.id}'s cloud-init drive still has ${left.join(", ")} waiting. Open the VM's Cloud-Init tab in Proxmox and choose Regenerate Image.`,
+    );
   const after = savedState(entries, view.slot, now[key] === undefined ? undefined : String(now[key]), net);
   return { ...view, saved: after };
 }

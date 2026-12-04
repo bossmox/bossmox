@@ -513,9 +513,7 @@ test("a run's root ticket wiped while its renewal was waiting stays wiped (revie
   let clock = 1_000_000;
   let answer: (v: { username: string; ticket: string; csrf: string; needsCode: boolean }) => void = () => {};
   const s = new Sessions(
-    client(async (user, secret) =>
-      secret === "rootpw" ? { username: user, ticket: "RT1", csrf: "C", needsCode: false } : new Promise((r) => (answer = r)),
-    ),
+    client(async (user, secret) => (secret === "rootpw" ? { username: user, ticket: "RT1", csrf: "C", needsCode: false } : new Promise((r) => (answer = r)))),
     () => clock,
   );
   const root = await s.rootForRun("rootpw", "1.1.1.1", clock + 5 * HOUR);

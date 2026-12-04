@@ -441,7 +441,13 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         else if (node.phase === "upgrading" && packagesTouched)
           for (const vm of node.vms.filter((v) => v.state === "off"))
             vm.note = `still off: the upgrade of ${node.name} stopped after its packages began installing; start it once the node looks right`;
-        if (node.phase === "emptying" || node.phase === "installing" || (node.phase === "restarting" && !rebootAsked) || (node.phase === "shuttingdown" && !rebootAsked) || (node.phase === "upgrading" && !rebootAsked && !packagesTouched)) {
+        if (
+          node.phase === "emptying" ||
+          node.phase === "installing" ||
+          (node.phase === "restarting" && !rebootAsked) ||
+          (node.phase === "shuttingdown" && !rebootAsked) ||
+          (node.phase === "upgrading" && !rebootAsked && !packagesTouched)
+        ) {
           for (const vm of node.vms.filter((v) => v.state === "off")) {
             try {
               await deps.start(node.name, vm);

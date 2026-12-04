@@ -220,7 +220,10 @@ test("the record survives on disk, and a job cut off by a BossMox restart reads 
       job: { kind: "off", node: "n1", by: "root@pam", startedAt: 1, finishedAt: null, running: true, error: null, guests: [{ id: 7, name: "g", target: "n2", state: "moving" }] },
     });
     const once = readMoves(file);
-    assert.deepEqual(once.away.n0?.guests.map((g) => g.to), ["n2"]);
+    assert.deepEqual(
+      once.away.n0?.guests.map((g) => g.to),
+      ["n2"],
+    );
     assert.equal(once.away.n1, undefined, "not a second home");
     writeFileSync(file, "not json");
     assert.deepEqual(readMoves(file), { away: {}, job: null });
@@ -394,7 +397,11 @@ test("a move job shows only the viewer's own guests, and nothing on a node they 
   const noted = { ...job, guests: [{ ...job.guests[0], target: "n-hidden", note: "n-hidden has 2 GB free on hidden-pool" }] } as never;
   const limited = jobFor(noted, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })!;
   assert.equal(JSON.stringify(limited).includes("hidden"), false);
-  assert.equal(jobFor({ ...job, guests: [{ ...job.guests[0]!, target: "n1" }] }, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })?.guests[0]?.target, "n1", "a target they can see stays");
+  assert.equal(
+    jobFor({ ...job, guests: [{ ...job.guests[0]!, target: "n1" }] }, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })?.guests[0]?.target,
+    "n1",
+    "a target they can see stays",
+  );
 });
 
 test("a move BossMox lost sight of but Proxmox finished is recorded where it went, so it can come home (#50)", async () => {
@@ -463,7 +470,10 @@ test("Move everything back brings BossMox's own guest home last, after the other
       job: null,
     };
     // Home plans send each guest back to n1.
-    c.deps.plan = async (_from, ids, only) => ({ moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })), problems: [] });
+    c.deps.plan = async (_from, ids, only) => ({
+      moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })),
+      problems: [],
+    });
     const rounds: string[][] = [];
     const migrate = c.deps.migrate;
     let round: string[] = [];
