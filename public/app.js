@@ -3023,11 +3023,13 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   const how =
     kind === "upgrade"
       ? `${plan.nodes.length === 1 ? `BossMox upgrades ${esc(plan.nodes[0].name)} on its own.` : "BossMox upgrades one node at a time, in this order."} For each node it moves or shuts down each running VM and container as chosen below, switches the node's update sources, runs Proxmox's checker, installs Proxmox VE ${esc(String(to ?? ""))}, checks again, pins the port names and restarts it. Once it's back on the new version, it starts what it shut down and brings the rest home. Guests never move from a node on the new version to one on the old. Each node takes 10 to 30 minutes. Stop lets the node under way finish its upgrade and start what it shut down, then ends the run. Guests it moved stay where they are: Move everything back on a node's Overview brings them home. It runs on the BossMox server: you can close this window, and follow it from any browser.`
-      : kind === "update"
-        ? "BossMox updates one node at a time, in this order. For a node that restarts, it moves or shuts down each running VM and container as chosen below, installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser."
-        : kind === "shutdown"
-          ? `BossMox moves or shuts down each running VM and container as chosen below, then shuts ${esc(server)} down and waits until the cluster lists it as off. It stays off: nothing comes back by itself. What was shut down stays off with it, and what moved stays where it went until you choose Move everything back on its Overview, once it's on again. It runs on the BossMox server: you can close this window, and follow it from any browser.`
-          : "BossMox moves or shuts down each running VM and container as chosen below, restarts the node, then starts what it shut down and brings the rest home. It runs on the BossMox server: you can close this window, and follow it from any browser.";
+      : kind === "update" && only
+        ? `BossMox updates ${esc(only)} on its own. If it needs a restart, BossMox first moves or shuts down each running VM and container as chosen below, then installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser.`
+        : kind === "update"
+          ? "BossMox updates one node at a time, in this order. For a node that restarts, it moves or shuts down each running VM and container as chosen below, installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser."
+          : kind === "shutdown"
+            ? `BossMox moves or shuts down each running VM and container as chosen below, then shuts ${esc(server)} down and waits until the cluster lists it as off. It stays off: nothing comes back by itself. What was shut down stays off with it, and what moved stays where it went until you choose Move everything back on its Overview, once it's on again. It runs on the BossMox server: you can close this window, and follow it from any browser.`
+            : "BossMox moves or shuts down each running VM and container as chosen below, restarts the node, then starts what it shut down and brings the rest home. It runs on the BossMox server: you can close this window, and follow it from any browser.";
   // One node is confirmed with its name, like every other action on one object (ADR 0044).
   const word = only ? only.toLowerCase() : kind === "shutdown" ? server.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
   dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : kind === "shutdown" ? `Shut down ${esc(server)}?` : `Restart ${esc(server)}?`}</h3>
@@ -4699,7 +4701,9 @@ document.addEventListener("click", (e) => {
     const on = d.maintgo.startsWith("on:");
     const server = d.maintgo.slice(d.maintgo.indexOf(":") + 1);
     const confirm = $("#rname")?.value ?? "";
-    return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () => loadMoves().then(() => loadServer()));
+    return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () =>
+      loadMoves().then(() => loadServer()),
+    );
   }
   if (d.emptygo) {
     t.disabled = true;
