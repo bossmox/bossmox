@@ -884,7 +884,8 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
           }
         : {};
     audit(action, session.username, addressOf(req), {
-      node: action === "run-start" ? text(body.only, 64) || "cluster" : name,
+      // A shutdown names its node in the request: the audit says which one went off (review 0.3.3 S L6).
+      node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
     });

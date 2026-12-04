@@ -102,13 +102,26 @@ test("shut down: a move that fails before the shutdown starts again what was shu
 test("shut down: once the node was asked to switch off, what was shut down isn't started on it", async () => {
   const r = off([vm(2, "app", "shutdown")]);
   const { d, log } = deps(r, {
-    powerOff: async () => {
+    powerOff: async (_n, asked) => {
+      asked();
       throw new Error("n1 was asked to shut down, but it's still listed online");
     },
   });
   await drive(r, d);
   assert.ok(!log.includes("start app"));
   assert.match(r.error ?? "", /still listed online/);
+  assert.match(r.nodes[0]?.vms[0]?.note ?? "", /still off: n1 was asked to shut down/, "says why it's off");
+});
+
+test("shut down: a request Proxmox never took leaves the node on, and what was shut down for it starts again (review 0.3.3 N L5)", async () => {
+  const r = off([vm(2, "app", "shutdown")]);
+  const { d, log } = deps(r, {
+    powerOff: async () => {
+      throw new Error("With n1 off, the cluster would have 1 of its 3 votes. Nothing was switched off.");
+    },
+  });
+  await drive(r, d);
+  assert.ok(log.includes("start app"), "started again: the node was never asked");
 });
 
 test("shut down waits until the cluster lists the node off (R4)", async () => {

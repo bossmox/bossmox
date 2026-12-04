@@ -11,7 +11,7 @@ import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cl
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
-import { rebootAndWait, shutdownAndWait } from "./reboot.js";
+import { rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
 import {
   asEjected,
@@ -126,9 +126,13 @@ export function createJobs(ctx: JobsContext) {
    */
   const keepNow = () => ctx.preferences().keepFreePct;
 
-  /** Nodes in Proxmox's HA maintenance mode, read live (ADR 0045). Unreadable (no HA, or no right to read it): none. */
-  async function haMaintenance(ticket: string): Promise<Set<string>> {
+  /**
+   * Nodes in Proxmox's HA maintenance mode, read live (ADR 0045). Null when it can't be read (no right to, or a failed
+   * read): not knowing isn't "none" (R12, review 0.3.3 G H2).
+   */
+  async function haMaintenance(ticket: string): Promise<Set<string> | null> {
     const r = await pve.get<{ manager_status?: { node_status?: Record<string, string> } }>("/cluster/ha/status/manager_status", ticket).catch(() => null);
+    if (!r) return null;
     return new Set(
       Object.entries(r?.manager_status?.node_status ?? {})
         .filter(([, s]) => s === "maintenance")
@@ -146,37 +150,71 @@ export function createJobs(ctx: JobsContext) {
 
   /**
    * Nodes down on purpose (ADR 0045): shut down by a BossMox run or put in maintenance. An entry is dropped once its
-   * node is online and Proxmox doesn't show it in maintenance, so the record can't outlive what it describes.
+   * node has been seen off or in maintenance and is then online and out of maintenance again, so the record can't
+   * outlive what it describes. One never seen that way is kept while the node is still on its way down, for as long as
+   * a shutdown is waited for. Nothing is dropped on a read that failed (review 0.3.3 N M2, G H2).
    */
   async function downOnPurpose(ticket: string): Promise<Map<string, DownNode>> {
     moveRecord.down ??= {};
     const down = moveRecord.down;
     if (!Object.keys(down).length) return new Map();
     const [nodes, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null), haMaintenance(ticket)]);
-    if (nodes) {
+    if (nodes && maint) {
       let changed = false;
-      for (const name of Object.keys(down))
-        if (nodes.some((r) => r.node === name && r.status === "online") && !maint.has(name)) {
+      for (const [name, d] of Object.entries(down)) {
+        const online = nodes.some((r) => r.node === name && r.status === "online");
+        if (!d.seen && (d.why === "maintenance" ? maint.has(name) : !online)) {
+          d.seen = true;
+          changed = true;
+        }
+        if (online && !maint.has(name) && (d.seen || Date.now() - d.at > SHUTDOWN_WAIT_MS)) {
           delete down[name];
           changed = true;
         }
+      }
       if (changed) saveMoveRecord();
     }
     return new Map(Object.entries(down));
   }
 
+  /** Whether switching this node off now leaves the others a majority, read fresh; a reason when it doesn't or can't be read (R12). */
+  async function shutdownStillSafe(ticket: string, node: string): Promise<string | null> {
+    const [members, qdevice, nodeList] = await Promise.all([
+      pve.get<Record<string, unknown>[]>("/cluster/config/nodes", ticket).catch(() => null),
+      pve.get<{ State?: string }>("/cluster/config/qdevice", ticket).catch(() => null),
+      pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null),
+    ]);
+    if (!members || !qdevice || !nodeList) return `BossMox couldn't read the cluster's votes right before switching ${node} off, so it didn't. Nothing was switched off.`;
+    const memberVotes = members.map((m) => ({ name: String(m.node ?? m.name ?? ""), votes: Number(m.quorum_votes ?? 1) }));
+    const online = new Set(nodeList.filter((r) => r.status === "online").map((r) => r.node ?? ""));
+    const block = shutdownVoteBlock(node, memberVotes, online, { votes: qdevice.State ? 1 : 0, connected: tieBreakerVotes(qdevice) });
+    return block ? `${block} Nothing was switched off.` : null;
+  }
+
+  /** A node name that's in this cluster, or a refusal: nothing is recorded or typed for any other (review 0.3.3 N L3). */
+  async function clusterNode(ticket: string, node: string): Promise<RawResource[]> {
+    if (!NODE_NAME.test(node)) throw new HttpError(400, "That server name isn't valid.");
+    const nodes = await pve.get<RawResource[]>("/cluster/resources?type=node", ticket);
+    if (!nodes.some((r) => r.node === node)) throw new HttpError(400, `${node} isn't a node in this cluster.`);
+    return nodes;
+  }
+
+  /** Maintenance being switched on or off right now: part of the lock ring, like a run or a move (review 0.3.3 N L1, G M4). */
+  let maintaining: string | null = null;
+
   /** Turns Proxmox's HA maintenance mode on or off through a root console (no API for it, lab 2026-12-03), then reads it back (R4). */
   async function setMaintenance(session: Session, node: string, on: boolean) {
-    if (!NODE_NAME.test(node)) throw new HttpError(400, "That server name isn't valid.");
-    const nodes = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket);
+    const nodes = await clusterNode(session.ticket, node);
     // The command works from any node; the node itself may be off when maintenance ends.
     const at = nodes.find((r) => r.node === node && r.status === "online")?.node ?? nodes.find((r) => r.status === "online")?.node;
     if (!at) throw new HttpError(400, "No node is online to run the command on.");
     const proxy = await pve.post<TermProxy>(`/nodes/${enc(at)}/termproxy`, session);
     const r = await runOnNode(ctx.shell(), at, session.ticket, proxy, maintenanceCommand(node, on), 2 * 60 * 1000, "The maintenance command");
+    // Recorded once the command has run, whatever the read-back finds (R1, review 0.3.3 N L9).
+    ctx.audit(on ? "maintenance-command-on" : "maintenance-command-off", session.username, "server", { node, exit: r.exitCode });
     if (r.exitCode !== 0) throw new HttpError(502, `Proxmox's ha-manager refused: ${r.tail.trim().split("\n").pop() ?? `exit code ${r.exitCode}`}`);
     for (const until = Date.now() + 90_000; ; await new Promise((w) => setTimeout(w, 3000))) {
-      if ((await haMaintenance(session.ticket)).has(node) === on) return;
+      if ((await haMaintenance(session.ticket))?.has(node) === on) return;
       if (Date.now() > until)
         throw new HttpError(502, `Proxmox took the command, but ${node} ${on ? "isn't listed in maintenance" : "is still listed in maintenance"} after 90 seconds. Check HA's status.`);
     }
@@ -186,8 +224,28 @@ export function createJobs(ctx: JobsContext) {
   async function startMaintenance(session: Session, node: string) {
     if (session.username !== "root@pam")
       throw new AuthError(403, "Only root@pam can put a node in maintenance: Proxmox only takes it from a root console, and gives other accounts a login prompt there.");
-    if (currentRun?.running || runState.starting || moveRecord.job?.running || moveJob.starting) throw new HttpError(409, "BossMox is moving guests or running a run. Wait for that to finish.");
-    if ((await haMaintenance(session.ticket)).has(node)) throw new HttpError(400, `${node} is already in maintenance.`);
+    claimMaintenance(node);
+    try {
+      await maintenanceOn(session, node);
+    } finally {
+      maintaining = null;
+    }
+  }
+
+  /** Claimed before the first wait, so a run, a move or another maintenance can't start alongside (review 0.3.3 N L1). */
+  function claimMaintenance(node: string) {
+    notWhileUpgrading();
+    const other = busy();
+    if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
+    if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
+    maintaining = node;
+  }
+
+  async function maintenanceOn(session: Session, node: string) {
+    await clusterNode(session.ticket, node);
+    const maint = await haMaintenance(session.ticket);
+    if (!maint) throw new HttpError(502, "BossMox couldn't read which nodes are in maintenance. Try again.");
+    if (maint.has(node)) throw new HttpError(400, `${node} is already in maintenance.`);
     const [vms, ha] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket), pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket).catch(() => null)]);
     if (!ha) throw new HttpError(400, "BossMox couldn't read which guests HA looks after. Try again.");
     const inHa = new Set(ha.map((r) => /^(?:vm|ct):(\d+)$/.exec(r.sid ?? "")?.[1]).filter(Boolean));
@@ -200,24 +258,43 @@ export function createJobs(ctx: JobsContext) {
     // Written before the command (R15), so a BossMox restart part way still knows why the node is down.
     moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "maintenance" } };
     saveMoveRecord();
-    await setMaintenance(session, node, true);
+    try {
+      await setMaintenance(session, node, true);
+    } catch (err) {
+      // A command that didn't take leaves no record of maintenance that isn't there (review 0.3.3 G M4).
+      if ((await haMaintenance(session.ticket))?.has(node) === false && moveRecord.down?.[node]?.why === "maintenance") {
+        delete moveRecord.down[node];
+        saveMoveRecord();
+      }
+      throw err;
+    }
   }
 
   async function endMaintenance(session: Session, node: string) {
     if (session.username !== "root@pam") throw new AuthError(403, "Only root@pam can end maintenance: Proxmox only takes it from a root console.");
-    if (!(await haMaintenance(session.ticket)).has(node)) {
+    // Ending it sends HA's guests back to the node: not while a run or move is planning around it (review 0.3.3 N L1).
+    claimMaintenance(node);
+    try {
+      await clusterNode(session.ticket, node);
+      const maint = await haMaintenance(session.ticket);
+      if (!maint) throw new HttpError(502, "BossMox couldn't read which nodes are in maintenance. Try again.");
+      if (!maint.has(node)) {
+        delete moveRecord.down?.[node];
+        saveMoveRecord();
+        throw new HttpError(400, `Proxmox doesn't list ${node} in maintenance. BossMox's record of it is cleared.`);
+      }
+      await setMaintenance(session, node, false);
       delete moveRecord.down?.[node];
       saveMoveRecord();
-      throw new HttpError(400, `Proxmox doesn't list ${node} in maintenance. BossMox's record of it is cleared.`);
+    } finally {
+      maintaining = null;
     }
-    await setMaintenance(session, node, false);
-    delete moveRecord.down?.[node];
-    saveMoveRecord();
   }
 
   async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
     const [resources, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources", ticket), haMaintenance(ticket)]);
-    // Nothing is planned onto a node in maintenance (ADR 0045).
+    // Nothing is planned onto a node in maintenance (ADR 0045), and nothing at all when that can't be read (R12, G H2).
+    if (!maint) throw new HttpError(502, "BossMox couldn't read which nodes are in maintenance, so it can't plan where guests go. Try again, or sign in with an account that can see the whole cluster.");
     const online = resources.filter((r) => r.type === "node" && r.status === "online" && (r.node === from || !maint.has(r.node ?? "")) && (!only || r.node === from || r.node === only));
     const statuses = await Promise.all(online.map((n) => pve.get<RawStatus>(`/nodes/${enc(n.node ?? "")}/status`, ticket).catch(() => null)));
     const storagesOf = (node: string) =>
@@ -387,6 +464,7 @@ export function createJobs(ctx: JobsContext) {
   function busy(): string | null {
     if (currentRun?.running || runState.starting) return "A run is going.";
     if (moveRecord.job?.running || moveJob.starting) return "BossMox is moving guests.";
+    if (maintaining) return `BossMox is switching maintenance for ${maintaining}.`;
     return null;
   }
 
@@ -395,6 +473,7 @@ export function createJobs(ctx: JobsContext) {
     notWhileUpgrading();
     // A run claims the cluster before its first wait, while it plans; that counts as going too (#45).
     if (currentRun?.running || runState.starting) throw new HttpError(409, "An update or restart run is going. Its moves are part of it.");
+    if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
     if (moveJob.starting || moveRecord.job?.running)
       throw new HttpError(
         409,
@@ -626,7 +705,10 @@ export function createJobs(ctx: JobsContext) {
       const nodeList = await pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => null);
       const memberVotes = (members ?? []).map((m) => ({ name: String((m as Record<string, unknown>).node ?? (m as Record<string, unknown>).name ?? ""), votes: Number(m.quorum_votes ?? 1) }));
       const online = new Set((nodeList ?? []).filter((r) => r.status === "online").map((r) => r.node ?? ""));
-      if (kind === "shutdown" && (!members || !nodeList)) blocked.push("BossMox couldn't read the cluster's votes or which nodes are online, so it won't shut a node down. Try again.");
+      // The tie-breaker's answer is {} when there is none (lab 2026-12-04), so null is a failed read: its vote unknown (G H3).
+      if (kind === "shutdown" && (!members || !nodeList || !qdevice)) blocked.push("BossMox couldn't read the cluster's votes, its tie-breaker or which nodes are online, so it won't shut a node down. Try again.");
+      else if (!qdevice && memberVotes.some((m) => !online.has(m.name)))
+        blocked.push("A node is down, and BossMox couldn't read the cluster's tie-breaker, so it can't tell whether the others keep their majority while another restarts. Try again.");
       // The same count for every node that goes down in this run: a shutdown always, a restart while another node is
       // down on purpose (Rocky 2026-12-03: other nodes may still restart "as long as the majority holds").
       else if (members && nodeList && (kind === "shutdown" || memberVotes.some((m) => !online.has(m.name))))
@@ -751,11 +833,27 @@ export function createJobs(ctx: JobsContext) {
         return { exitCode: r.exitCode, keptConfig: r.keptConfig, left };
       },
       restart: (node) => rebootAndWait(pve, session, node),
-      powerOff: (node) => {
+      powerOff: async (node, asked) => {
+        // The votes again, right before the one step that can't be undone: the plan's count may be long out of date (N M3).
+        const block = await shutdownStillSafe(t(), node);
+        if (block) throw new Error(block);
         // Recorded before the node is asked (R15), so runs on the others can go on while it's off.
         moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "shut down" } };
         saveMoveRecord();
-        return shutdownAndWait(pve, session, node);
+        let taken = false;
+        try {
+          await shutdownAndWait(pve, session, node, undefined, undefined, undefined, () => {
+            taken = true;
+            asked();
+          });
+        } catch (err) {
+          // Never asked: the node stays on, and so does no record of it being off (G M4).
+          if (!taken && moveRecord.down?.[node]?.why === "shut down") {
+            delete moveRecord.down[node];
+            saveMoveRecord();
+          }
+          throw err;
+        }
       },
       upgrade: (node) => (ctx.upgrade ? ctx.upgrade.run(session, node) : Promise.reject(new Error("This BossMox can't upgrade nodes."))),
       start: async (node, vm) => {
@@ -826,6 +924,7 @@ export function createJobs(ctx: JobsContext) {
       throw new HttpError(400, `Your sign-in ends in ${Math.max(1, Math.round(left / 60000))} minutes, and a run stops when it does. Sign out and in again first, then start it.`);
     if (currentRun?.running || runState.starting) throw new HttpError(409, "A run is already going. Open it to follow or stop it.");
     if (moveRecord.job?.running || moveJob.starting) throw new HttpError(409, "BossMox is moving guests right now. Wait for that to finish.");
+    if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
     notWhileUpgrading();
     runState.starting = true;
     try {

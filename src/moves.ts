@@ -68,7 +68,13 @@ export function jobFor(job: JobView | null, who: { full: boolean; nodes: Set<str
   if (!job) return job;
   if (who.full) return { ...job, guests: job.guests.map(shownGuest) };
   if (!who.nodes.has(job.node)) return null;
-  return { ...job, by: "Someone else", error: job.error ? "It stopped before finishing." : null, guests: job.guests.filter((g) => who.guests.has(g.id)).map(shownGuest) };
+  // A target or a note can name a node or storage this person can't see (review 0.3.3 G M2): the note never goes, the
+  // target only when it's one of their nodes.
+  const limited = (g: JobGuest): JobGuest => {
+    const { note: _note, target, ...rest } = shownGuest(g);
+    return { ...rest, target: who.nodes.has(target) ? target : "" };
+  };
+  return { ...job, by: "Someone else", error: job.error ? "It stopped before finishing." : null, guests: job.guests.filter((g) => who.guests.has(g.id)).map(limited) };
 }
 
 /** A node down on purpose (ADR 0045): runs on the other nodes go on without it while the majority holds. */
@@ -76,6 +82,8 @@ export interface DownNode {
   by: string;
   at: number;
   why: "shut down" | "maintenance";
+  /** Set once the node has been seen in the state this describes (off, or in maintenance): only then can it be dropped (review 0.3.3 N M2). */
+  seen?: boolean;
 }
 export interface MoveRecord {
   /** By home node. */

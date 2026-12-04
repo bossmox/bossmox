@@ -382,6 +382,11 @@ test("a move job shows only the viewer's own guests, and nothing on a node they 
   const full = jobFor(extra, { full: true, nodes: new Set(), guests: new Set() })!;
   assert.equal(JSON.stringify(full).includes("leakedField"), false);
   assert.deepEqual(full.guests[0]?.progress, { sent: 1, speed: 2 });
+  // A target node or a note naming hidden nodes and storage doesn't reach someone who can't see them (review 0.3.3 G M2).
+  const noted = { ...job, guests: [{ ...job.guests[0], target: "n-hidden", note: "n-hidden has 2 GB free on hidden-pool" }] } as never;
+  const limited = jobFor(noted, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })!;
+  assert.equal(JSON.stringify(limited).includes("hidden"), false);
+  assert.equal(jobFor({ ...job, guests: [{ ...job.guests[0]!, target: "n1" }] }, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })?.guests[0]?.target, "n1", "a target they can see stays");
 });
 
 test("a move BossMox lost sight of but Proxmox finished is recorded where it went, so it can come home (#50)", async () => {

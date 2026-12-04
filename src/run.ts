@@ -174,8 +174,11 @@ export interface RunDeps {
   moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
   restart(node: string): Promise<void>;
-  /** Shuts the node down and resolves once the cluster lists it offline (ADR 0045). Only shutdown runs ask for it. */
-  powerOff?(node: string): Promise<void>;
+  /**
+   * Shuts the node down and resolves once the cluster lists it offline (ADR 0045). Only shutdown runs ask for it.
+   * `asked` runs once Proxmox has taken the request, so a refused one leaves the node on and its guests are started again.
+   */
+  powerOff?(node: string, asked: () => void): Promise<void>;
   /** Upgrades the node to the next major version, switching its sources first. Only upgrade runs ask for it. */
   upgrade?(node: string): Promise<UpgradeResult>;
   start(node: string, vm: RunVm): Promise<void>;
@@ -340,8 +343,9 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           await step(run, deps, node, "shuttingdown", async () => {
             await moveLate(run, deps, node, "shut down");
             if (!deps.powerOff) throw new Error("This BossMox can't shut nodes down.");
-            rebootAsked = true;
-            await deps.powerOff(node.name);
+            await deps.powerOff(node.name, () => {
+              rebootAsked = true;
+            });
           });
           for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `off with ${node.name}: start it once the node is back`;
           node.phase = "done";
@@ -419,6 +423,9 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         // looked at the node, and each says so.
         if (node.phase === "upgrading" && rebootAsked)
           for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `still off: ${node.name} restarted but didn't pass its checks; start it once the node looks right`;
+        // Asked to switch off, but not seen off: what was shut down for it stays off, and says why (review 0.3.3 N L5).
+        else if (node.phase === "shuttingdown" && rebootAsked)
+          for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `still off: ${node.name} was asked to shut down; start it once the node is back`;
         // Packages part way to the new version, no restart: the node isn't as it was, so nothing starts on it by itself.
         else if (node.phase === "upgrading" && packagesTouched)
           for (const vm of node.vms.filter((v) => v.state === "off"))

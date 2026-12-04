@@ -23,8 +23,11 @@ export async function shutdownAndWait(
   limitMs = SHUTDOWN_WAIT_MS,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => number = Date.now,
+  asked: () => void = () => {},
 ): Promise<void> {
   await pve.post<null>(`/nodes/${encodeURIComponent(node)}/status`, session, { command: "shutdown" });
+  // Proxmox took the request: from here the node may go off, whatever happens to the wait (review 0.3.3 N L5).
+  asked();
   for (const until = now() + limitMs; ; await pause(5000)) {
     const resources = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket).catch(() => null);
     const it = resources?.find((r) => r.node === node);

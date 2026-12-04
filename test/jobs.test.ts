@@ -22,7 +22,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[] } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[]; noHaStatus?: boolean; noQdevice?: boolean } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -51,10 +51,14 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/resources?type=vm") return guests.map(vm);
     if (p === "/cluster/resources?type=node") return nodes.map(node);
     if (p === "/cluster/status") return [{ type: "cluster", quorate: opts.quorate === false ? 0 : 1 }, ...nodes.map((n) => ({ type: "node", name: n, online: 1 }))];
-    if (p === "/cluster/config/qdevice") return opts.qdevice ?? {};
+    if (p === "/cluster/config/qdevice") {
+      if (opts.noQdevice) throw new Error("timed out");
+      return opts.qdevice ?? {};
+    }
     if (p === "/cluster/config/nodes") return nodes.map((n, i) => ({ node: n, ring0_addr: `10.0.0.${i + 1}`, quorum_votes: 1 }));
     if (p === "/cluster/options") return {};
     if (p === "/cluster/ha/resources") return (opts.ha ?? []).map((sid) => ({ sid }));
+    if (p === "/cluster/ha/status/manager_status" && opts.noHaStatus) throw new Error("403 Permission check failed");
     if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
@@ -702,5 +706,80 @@ test("one node with BossMox on it: an update installs and leaves the restart to 
     );
   } finally {
     three.done();
+  }
+});
+
+test("HA status that can't be read isn't 'no maintenance': the record stays and nothing is planned (review 0.3.3 G H2, S L5)", async () => {
+  const c = cluster({ noHaStatus: true });
+  try {
+    c.jobs.moveRecord.down = { n2: { by: "root@pam", at: 1, why: "maintenance", seen: true } };
+    assert.deepEqual([...(await c.jobs.downOnPurpose("t")).keys()], ["n2"], "a limited viewer's poll erases nothing");
+    await assert.rejects(c.jobs.planEvacuation("t", "n1"), /couldn't read which nodes are in maintenance/);
+    await assert.rejects(c.jobs.startMaintenance(person, "n3"), /couldn't read which nodes are in maintenance/);
+  } finally {
+    c.done();
+  }
+});
+
+test("a node on its way down keeps its record until it's been seen off, then loses it once back (review 0.3.3 N M2)", async () => {
+  const offline: string[] = [];
+  const c = cluster({ offline });
+  try {
+    c.jobs.moveRecord.down = { n2: { by: "root@pam", at: Date.now(), why: "shut down" } };
+    assert.deepEqual([...(await c.jobs.downOnPurpose("t")).keys()], ["n2"], "still online, just asked: kept");
+    offline.push("n2");
+    assert.deepEqual([...(await c.jobs.downOnPurpose("t")).keys()], ["n2"], "off: kept, and seen");
+    offline.length = 0;
+    assert.deepEqual([...(await c.jobs.downOnPurpose("t")).keys()], [], "back on: dropped");
+  } finally {
+    c.done();
+  }
+});
+
+test("a tie-breaker that can't be read refuses a shutdown rather than counting no vote (review 0.3.3 G H3)", async () => {
+  const c = cluster({ noQdevice: true });
+  try {
+    assert.match((await c.jobs.runPlan(person, "shutdown", "n1")).blocked.join(" "), /couldn't read the cluster's votes, its tie-breaker/);
+  } finally {
+    c.done();
+  }
+});
+
+test("maintenance: only for a node in the cluster, not alongside a run or move, and no record left when the command fails (review 0.3.3 N L3, N L1, G M4)", async () => {
+  const c = cluster({ ha: ["vm:100", "vm:101"], guests: [] });
+  // A console that can't be reached: the command fails without touching any real host.
+  c.ctx.shell = () => ({ pveUrl: new URL("https://127.0.0.1:1") });
+  try {
+    await assert.rejects(c.jobs.startMaintenance(person, "-x"), /isn't a node in this cluster|isn't valid/);
+    await assert.rejects(c.jobs.startMaintenance(person, "n9"), /n9 isn't a node in this cluster/);
+    assert.equal(c.jobs.moveRecord.down?.n9, undefined, "nothing recorded for it");
+    const release = c.hold();
+    const going = c.jobs.startMaintenance(person, "n1");
+    await assert.rejects(c.jobs.startMoveJob(person, async () => null), /switching maintenance for n1/);
+    await assert.rejects(c.jobs.startRun(person, "restart", "n2", true, {}), /switching maintenance for n1/);
+    await assert.rejects(c.jobs.endMaintenance(person, "n1"), /switching maintenance for n1/);
+    release();
+    await assert.rejects(going, /console|closed|ECONNREFUSED/);
+    assert.equal(c.jobs.moveRecord.down?.n1, undefined, "the command didn't take: no record of maintenance");
+    assert.equal(c.jobs.busy(), null, "the claim is let go");
+  } finally {
+    c.done();
+  }
+});
+
+test("shut down: the votes are read again right before the node is switched off (review 0.3.3 N M3)", async () => {
+  const offline: string[] = [];
+  const c = cluster({ guests: [], offline });
+  try {
+    await c.jobs.startRun(person, "shutdown", "n1", true, {});
+    // n2 fails after the plan passed: n1 off would leave 1 of 3 votes.
+    offline.push("n2");
+    for (let i = 0; i < 100 && c.jobs.currentRun?.running; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(c.jobs.currentRun?.running, false);
+    assert.match(c.jobs.currentRun?.error ?? "", /1 of its 3 votes.*Nothing was switched off/);
+    assert.ok(!c.writes.some((w) => w === "POST /nodes/n1/status"), "never asked to switch off");
+    assert.equal(c.jobs.moveRecord.down?.n1, undefined, "and not recorded as off");
+  } finally {
+    c.done();
   }
 });
