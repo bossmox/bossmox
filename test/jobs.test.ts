@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AuthError, type Session } from "../src/auth.js";
 import { createJobs, roomRefusalLine, type JobsContext } from "../src/jobs.js";
+import { PveError } from "../src/pve.js";
 import { writeRun, type Run } from "../src/run.js";
 
 /**
@@ -23,7 +24,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[]; noHaStatus?: boolean; noQdevice?: boolean; seesNodes?: string[]; aptFails?: string[] } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[]; noHaStatus?: boolean; noQdevice?: boolean; seesNodes?: string[]; aptFails?: string[]; limitedGuests?: boolean; brokenRepos?: string[] } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -61,6 +62,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/config/nodes") return nodes.map((n, i) => ({ node: n, ring0_addr: `10.0.0.${i + 1}`, quorum_votes: 1 }));
     if (p === "/cluster/options") return {};
     if (p === "/cluster/ha/resources") return (opts.ha ?? []).map((sid) => ({ sid }));
+    if (p === "/access/permissions") return opts.limitedGuests ? { "/vms": { "VM.Audit": 1 }, "/vms/101": {} } : { "/vms": { "VM.Audit": 1 } };
     if (p === "/cluster/ha/status/manager_status" && opts.noHaStatus) throw new Error("403 Permission check failed");
     if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
@@ -90,7 +92,8 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
       return typeof g?.migrate === "function" ? g.migrate(writes) : (g?.migrate ?? {});
     }
     if (/^\/nodes\/[^/]+\/tasks\?source=active$/.test(p)) return [];
-    if (/^\/nodes\/[^/]+\/apt\/repositories$/.test(p)) return { files: [], infos: [] };
+    const repos = /^\/nodes\/([^/]+)\/apt\/repositories$/.exec(p);
+    if (repos) return opts.brokenRepos?.includes(repos[1] as string) ? { files: [], infos: [], errors: [{ path: "/etc/apt/sources.list.d/x.sources", error: "parse error" }] } : { files: [], infos: [] };
     m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(p);
     if (m && opts.aptFails?.includes(m[1] as string)) throw new Error("timed out");
     if (m) return Array.from({ length: opts.updates?.[m[1] as string] ?? 0 }, (_, i) => ({ Package: i === 0 && opts.kernel?.includes(m?.[1] as string) ? "proxmox-kernel-6.8" : `tool${i}`, OldVersion: "1", Version: "2" }));
@@ -848,6 +851,7 @@ test("root's ticket for a run goes with a start refused after root signed in, an
     await assert.rejects(c.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "rootpw", address: "1.2.3.4" }), /couldn't read which nodes are in maintenance/);
     assert.deepEqual([held.s?.ticket, held.s?.ended], ["", true], "wiped with the refusal");
     assert.ok(!audits.some((a) => a.includes('"root-for-run"')), "no run was started with it");
+    assert.ok(audits.some((a) => a.includes('"root-for-run-unused"') && a.includes("bob@pve")), "root signed in for nothing is recorded (fix review F L5)");
   } finally {
     c.done();
   }
@@ -976,6 +980,133 @@ test("a single Move of an HA guest is followed on the server until it's there, n
     }
     assert.deepEqual([view?.finished, view?.result, view?.message], [true, "ok", ""]);
     assert.match(view?.lines.join(" ") ?? "", /web is on n2/);
+  } finally {
+    c.done();
+  }
+});
+
+const leftOffRecord = (node: string, ids: [number, string][], off = true) => ({
+  [node]: { by: "root@pam", at: Date.now(), why: "shut down" as const, guests: ids.map(([id, name]) => ({ id, name, type: "qemu" as const, ...(off ? { off: true } : {}) })) },
+});
+
+test("Start on guests left off: refused for an account that can't see every guest, holds the lock, lets a lost sign-in through (fix review F M2, F L2, G M1, G M3)", async () => {
+  const limited = cluster({ limitedGuests: true, guests: [{ id: 100, name: "web", node: "n1", running: false }, { id: 101, name: "db", node: "n1", running: false }] });
+  try {
+    limited.jobs.moveRecord.leftOff = leftOffRecord("n1", [[100, "web"], [101, "db"]]);
+    await assert.rejects(limited.jobs.startLeftOff(person, "n1"), /can't see every guest/);
+    assert.deepEqual(limited.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.id), [100, 101], "nothing dropped from the record");
+    assert.ok(!limited.writes.some((w) => w.includes("/status/start")));
+  } finally {
+    limited.done();
+  }
+  const c = cluster({ guests: [{ id: 100, name: "web", node: "n1", running: false }] });
+  try {
+    c.jobs.moveRecord.leftOff = leftOffRecord("n1", [[100, "web"]]);
+    const release = c.hold();
+    const starting = c.jobs.startLeftOff(person, "n1");
+    assert.match(c.jobs.busy() ?? "", /starting guests on n1/, "claimed before the first wait");
+    await assert.rejects(c.jobs.startMoveJob(person, async () => null), /starting guests on n1/);
+    release();
+    await starting;
+    assert.equal(c.jobs.busy(), null, "released");
+    c.jobs.moveRecord.leftOff = leftOffRecord("n1", [[100, "web"]]);
+    c.ctx.pve.post = (async () => {
+      throw new PveError(401, "authentication failure");
+    }) as never;
+    await assert.rejects(c.jobs.startLeftOff(person, "n1"), (e: unknown) => e instanceof PveError && e.status === 401);
+  } finally {
+    c.done();
+  }
+});
+
+test("Restart now: guests written down while they still run aren't dropped until seen off; refused when BossMox or a guest can't be seen (fix review F M1, F L1, G M2)", async () => {
+  const mine = "bc:24:11:aa:bb:cc";
+  const finished: Run = {
+    id: "run:1",
+    kind: "update",
+    by: "root@pam",
+    startedAt: 1,
+    finishedAt: 2,
+    running: false,
+    stop: null,
+    error: null,
+    current: 0,
+    nodes: [{ name: "n1", install: true, restart: false, updates: 3, phase: "done", note: null, keptConfig: [], vms: [], restartLater: true }],
+  };
+  const make = (opts: { limitedGuests?: boolean; noSelf?: boolean } = {}) => {
+    const c = cluster({
+      nodes: ["n1"],
+      limitedGuests: opts.limitedGuests,
+      guests: [
+        { id: 100, name: "bossmox", node: "n1", config: { net0: `virtio=${mine.toUpperCase()},bridge=vmbr0`, onboot: 1 } },
+        { id: 102, name: "lab", node: "n1" },
+      ],
+    });
+    c.ctx.macs = () => new Set(opts.noSelf ? ["bc:24:11:00:00:01"] : [mine]);
+    writeRun(c.ctx.runsFile, finished);
+    return { c, jobs: createJobs(c.ctx) };
+  };
+  const limited = make({ limitedGuests: true });
+  try {
+    await assert.rejects(limited.jobs.restartNow(person, "n1"), /can't see every guest/);
+    assert.equal((await limited.jobs.restartNowView(person, "n1")).problem?.includes("can't see every guest"), true);
+  } finally {
+    limited.c.done();
+  }
+  const noSelf = make({ noSelf: true });
+  try {
+    await assert.rejects(noSelf.jobs.restartNow(person, "n1"), /couldn't find its own VM/);
+    assert.equal(noSelf.c.writes.length, 0);
+  } finally {
+    noSelf.c.done();
+  }
+  const ok = make();
+  try {
+    await ok.jobs.restartNow(person, "n1");
+    const lab = ok.c.guests.find((g) => g.id === 102) as { running?: boolean };
+    assert.deepEqual(Object.keys(await ok.jobs.leftOffNow("t")), ["n1"], "still running before the node stops it: kept");
+    lab.running = false;
+    await ok.jobs.leftOffNow("t");
+    lab.running = true;
+    assert.deepEqual(Object.keys(await ok.jobs.leftOffNow("t")), [], "seen off, then running: started, dropped");
+  } finally {
+    ok.c.done();
+  }
+});
+
+test("maintenance on: a command that ran but isn't listed yet keeps the record (fix review F L3)", async () => {
+  const c = cluster({ guests: [{ id: 101, name: "db", node: "n1" }], ha: ["vm:101"] });
+  c.ctx.maintenanceCommand = async () => ({ exitCode: 0, tail: "" });
+  c.ctx.maintenanceReadBackMs = 30;
+  const jobs = createJobs(c.ctx);
+  try {
+    await assert.rejects(jobs.startMaintenance(person, "n1"), /isn't listed in maintenance/);
+    assert.equal(jobs.moveRecord.down?.n1?.why, "maintenance", "the command went through: still switching");
+    c.ctx.maintenanceCommand = async () => ({ exitCode: 1, tail: "ha-manager: refused" });
+    jobs.moveRecord.down = {};
+    await assert.rejects(jobs.startMaintenance(person, "n1"), /ha-manager refused/);
+    assert.equal(jobs.moveRecord.down?.n1, undefined, "refused: no record");
+  } finally {
+    c.done();
+  }
+});
+
+test("a one-node update still checks the other nodes' update sources, since guests move onto them (fix review F L4)", async () => {
+  const c = cluster({ updates: { n1: 2 }, brokenRepos: ["n2"] });
+  try {
+    const plan = await c.jobs.runPlan(person, "update", "", [], "n1");
+    assert.match(JSON.stringify(plan), /update sources on n2/);
+  } finally {
+    c.done();
+  }
+});
+
+test("a node the viewer can't see isn't marked as seen off (fix review F L6, G L4)", async () => {
+  const c = cluster({ seesNodes: ["n1", "n3"] });
+  try {
+    c.jobs.moveRecord.down = { n2: { by: "root@pam", at: Date.now(), why: "shut down" } };
+    await c.jobs.downOnPurpose("t");
+    assert.equal(c.jobs.moveRecord.down?.n2?.seen, undefined);
   } finally {
     c.done();
   }

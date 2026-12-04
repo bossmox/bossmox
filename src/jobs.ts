@@ -28,7 +28,7 @@ import {
   type RawPending,
   type RawPrecondition,
 } from "./placement.js";
-import type { Preferences } from "./preferences.js";
+import { seesAllGuestsFrom, type Preferences } from "./preferences.js";
 import { PveError, type PveClient } from "./pve.js";
 import { drive, readRun, writeRun, type Choice, type Run, type RunDeps, type RunNode } from "./run.js";
 import {
@@ -90,6 +90,9 @@ export interface JobsContext {
   runsFile: string;
   /** This BossMox's own network cards; the real ones unless a test says otherwise. */
   macs?: () => Set<string>;
+  /** For tests: the maintenance command and how long its read-back waits. */
+  maintenanceCommand?: (node: string, on: boolean) => Promise<{ exitCode: number; tail: string }>;
+  maintenanceReadBackMs?: number;
   /** The cluster upgrade's planning and one-node upgrade (ADR 0042, piece 6). Without it, upgrade runs are refused. */
   upgrade?: Pick<RunUpgrade, "plan" | "run">;
   /** A node being upgraded on its own, outside a run: runs and moves wait for it (it may restart that node). */
@@ -162,7 +165,10 @@ export function createJobs(ctx: JobsContext) {
     if (nodes && maint) {
       let changed = false;
       for (const [name, d] of Object.entries(down)) {
-        const online = nodes.some((r) => r.node === name && r.status === "online");
+        const it = nodes.find((r) => r.node === name);
+        // A node this account can't see isn't judged (fix review F L6, G L4).
+        if (!it) continue;
+        const online = it.status === "online";
         if (!d.seen && (d.why === "maintenance" ? maint.has(name) : !online)) {
           d.seen = true;
           changed = true;
@@ -241,10 +247,15 @@ export function createJobs(ctx: JobsContext) {
   async function restartNowView(session: Session, node: string) {
     waitingRestart(node);
     const { guests, selfBoots } = await leftOffBy(session.ticket, node);
-    return {
-      guests: guests.map((g) => g.name),
-      problem: selfBoots === false ? `BossMox's own VM doesn't start at boot, so it wouldn't come back after ${node} restarts. Turn on Start at boot for it in Proxmox first.` : null,
-    };
+    return { guests: guests.map((g) => g.name), problem: (await restartRefusal(session.ticket, node, selfBoots)) ?? null };
+  }
+  /** Whether everything Restart now depends on was read (R12, review 0.3.3 fix review F L1, G M2). */
+  const seesAllGuests = async (ticket: string) => seesAllGuestsFrom(await pve.get<Record<string, Record<string, number>>>("/access/permissions", ticket).catch(() => null));
+  async function restartRefusal(ticket: string, node: string, selfBoots: boolean | null): Promise<string | undefined> {
+    if (!(await seesAllGuests(ticket))) return `Your account can't see every guest, so BossMox can't list what would stay off after ${node} restarts. Restart it as root@pam or an administrator.`;
+    if (selfBoots === null) return `BossMox couldn't find its own VM on ${node}, so it can't check that it comes back after the restart.`;
+    if (!selfBoots) return `BossMox's own VM doesn't start at boot, so it wouldn't come back after ${node} restarts. Turn on Start at boot for it in Proxmox first.`;
+    return undefined;
   }
 
   /**
@@ -260,7 +271,8 @@ export function createJobs(ctx: JobsContext) {
     runState.starting = true;
     try {
       const { guests, selfBoots } = await leftOffBy(session.ticket, node);
-      if (selfBoots === false) throw new HttpError(400, `BossMox's own VM doesn't start at boot, so it wouldn't come back after ${node} restarts. Turn on Start at boot for it in Proxmox first.`);
+      const refusal = await restartRefusal(session.ticket, node, selfBoots);
+      if (refusal) throw new HttpError(400, refusal);
       const before = moveRecord.leftOff?.[node];
       if (guests.length) {
         moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "restart", guests } };
@@ -297,8 +309,15 @@ export function createJobs(ctx: JobsContext) {
     const seen = new Set(vms.map((r) => Number(r.vmid)));
     let changed = false;
     for (const [node, entry] of Object.entries(left)) {
-      // Only what this account can see is judged; others are kept as they are.
-      const kept = entry.guests.filter((g) => !(seen.has(g.id) && running.has(g.id)));
+      // Only what this account can see is judged; others are kept as they are. A guest written down before the
+      // restart still runs until the node stops it: it counts as started only once it was seen off (fix review F M1).
+      for (const g of entry.guests)
+        if (seen.has(g.id) && !running.has(g.id) && !g.off) {
+          g.off = true;
+          changed = true;
+        }
+      const old = Date.now() - entry.at > SHUTDOWN_WAIT_MS;
+      const kept = entry.guests.filter((g) => !(seen.has(g.id) && running.has(g.id) && (g.off || old)));
       if (kept.length !== entry.guests.length) changed = true;
       if (kept.length) entry.guests = kept;
       else delete left[node];
@@ -308,35 +327,47 @@ export function createJobs(ctx: JobsContext) {
   }
 
   /** Start the guests a restart or shutdown left off on a node, each read back as running (R4). */
+  let startingLeftOff: string | null = null;
   async function startLeftOff(session: Session, node: string) {
     notWhileUpgrading();
     const other = busy();
     if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
     const entry = moveRecord.leftOff?.[node];
     if (!entry?.guests.length) throw new HttpError(400, `BossMox has no guests recorded as left off on ${node}.`);
-    const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket);
-    const failed: string[] = [];
-    const started: number[] = [];
-    for (const g of entry.guests) {
-      const now = vms.find((r) => Number(r.vmid) === g.id);
-      // Moved, deleted or already running: nothing to start here.
-      if (!now || now.node !== node || now.status === "running") {
-        started.push(g.id);
-        continue;
+    // Claimed before the first wait, so nothing else starts on the node meanwhile (fix review F L2, G M3).
+    startingLeftOff = node;
+    try {
+      // A guest this account can't see would read as gone and drop off the record (fix review F M2, G M1).
+      if (!(await seesAllGuests(session.ticket))) throw new HttpError(403, "Your account can't see every guest, so BossMox can't tell which of these are still off. Start them as root@pam or an administrator.");
+      const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket);
+      const failed: string[] = [];
+      const started: number[] = [];
+      for (const g of [...entry.guests]) {
+        const now = vms.find((r) => Number(r.vmid) === g.id);
+        // Moved, deleted or already running: nothing to start here.
+        if (!now || now.node !== node || now.status === "running") {
+          started.push(g.id);
+          continue;
+        }
+        try {
+          const upid = await pve.post<string>(`/nodes/${enc(node)}/${g.type}/${g.id}/status/start`, session);
+          await waitTask(node, upid, session.ticket, 5 * 60 * 1000);
+          await untilState(session.ticket, node, g, "running", 5 * 60 * 1000);
+          started.push(g.id);
+        } catch (err) {
+          // A sign-in that ran out or was refused is the answer for all of them, not one guest's failure.
+          if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw err;
+          failed.push(`${g.name} (${(err as Error).message})`);
+        } finally {
+          entry.guests = entry.guests.filter((x) => !started.includes(x.id));
+          if (!entry.guests.length) delete moveRecord.leftOff?.[node];
+          saveMoveRecord();
+        }
       }
-      try {
-        const upid = await pve.post<string>(`/nodes/${enc(node)}/${g.type}/${g.id}/status/start`, session);
-        await waitTask(node, upid, session.ticket, 5 * 60 * 1000);
-        await untilState(session.ticket, node, g, "running", 5 * 60 * 1000);
-        started.push(g.id);
-      } catch (err) {
-        failed.push(`${g.name} (${(err as Error).message})`);
-      }
+      if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
+    } finally {
+      startingLeftOff = null;
     }
-    entry.guests = entry.guests.filter((g) => !started.includes(g.id));
-    if (!entry.guests.length) delete moveRecord.leftOff?.[node];
-    saveMoveRecord();
-    if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
   }
 
   /**
@@ -381,17 +412,20 @@ export function createJobs(ctx: JobsContext) {
   let maintaining: string | null = null;
 
   /** Turns Proxmox's HA maintenance mode on or off through a root console (no API for it, lab 2026-12-03), then reads it back (R4). */
-  async function setMaintenance(session: Session, node: string, on: boolean) {
+  async function setMaintenance(session: Session, node: string, on: boolean, ran?: () => void) {
     const nodes = await clusterNode(session.ticket, node);
     // The command works from any node; the node itself may be off when maintenance ends.
     const at = nodes.find((r) => r.node === node && r.status === "online")?.node ?? nodes.find((r) => r.status === "online")?.node;
     if (!at) throw new HttpError(400, "No node is online to run the command on.");
-    const proxy = await pve.post<TermProxy>(`/nodes/${enc(at)}/termproxy`, session);
-    const r = await runOnNode(ctx.shell(), at, session.ticket, proxy, maintenanceCommand(node, on), 2 * 60 * 1000, "The maintenance command");
+    const r = ctx.maintenanceCommand
+      ? await ctx.maintenanceCommand(node, on)
+      : await runOnNode(ctx.shell(), at, session.ticket, await pve.post<TermProxy>(`/nodes/${enc(at)}/termproxy`, session), maintenanceCommand(node, on), 2 * 60 * 1000, "The maintenance command");
     // Recorded once the command has run, whatever the read-back finds (R1, review 0.3.3 N L9).
     ctx.audit(on ? "maintenance-command-on" : "maintenance-command-off", session.username, "server", { node, exit: r.exitCode });
     if (r.exitCode !== 0) throw new HttpError(502, `Proxmox's ha-manager refused: ${r.tail.trim().split("\n").pop() ?? `exit code ${r.exitCode}`}`);
-    for (const until = Date.now() + 90_000; ; await new Promise((w) => setTimeout(w, 3000))) {
+    ran?.();
+    const limit = ctx.maintenanceReadBackMs ?? 90_000;
+    for (const until = Date.now() + limit; ; await new Promise((w) => setTimeout(w, Math.min(3000, limit)))) {
       if ((await haMaintenance(session.ticket))?.has(node) === on) return;
       if (Date.now() > until)
         throw new HttpError(502, `Proxmox took the command, but ${node} ${on ? "isn't listed in maintenance" : "is still listed in maintenance"} after 90 seconds. Check HA's status.`);
@@ -416,6 +450,7 @@ export function createJobs(ctx: JobsContext) {
     const other = busy();
     if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
     if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
+    if (startingLeftOff) throw new HttpError(409, `BossMox is starting guests on ${startingLeftOff}. Wait for that to finish.`);
     maintaining = node;
   }
 
@@ -436,11 +471,15 @@ export function createJobs(ctx: JobsContext) {
     // Written before the command (R15), so a BossMox restart part way still knows why the node is down.
     moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "maintenance" } };
     saveMoveRecord();
+    let ran = false;
     try {
-      await setMaintenance(session, node, true);
+      await setMaintenance(session, node, true, () => {
+        ran = true;
+      });
     } catch (err) {
-      // A command that didn't take leaves no record of maintenance that isn't there (review 0.3.3 G M4).
-      if ((await haMaintenance(session.ticket))?.has(node) === false && moveRecord.down?.[node]?.why === "maintenance") {
+      // A command that didn't take leaves no record of maintenance that isn't there (review 0.3.3 G M4). One that ran
+      // but isn't listed yet is still switching (up to about 3 minutes): the record stays (fix review F L3).
+      if (!ran && (await haMaintenance(session.ticket))?.has(node) === false && moveRecord.down?.[node]?.why === "maintenance") {
         delete moveRecord.down[node];
         saveMoveRecord();
       }
@@ -643,6 +682,7 @@ export function createJobs(ctx: JobsContext) {
     if (currentRun?.running || runState.starting) return "A run is going.";
     if (moveRecord.job?.running || moveJob.starting) return "BossMox is moving guests.";
     if (maintaining) return `BossMox is switching maintenance for ${maintaining}.`;
+    if (startingLeftOff) return `BossMox is starting guests on ${startingLeftOff}.`;
     return null;
   }
 
@@ -652,6 +692,7 @@ export function createJobs(ctx: JobsContext) {
     // A run claims the cluster before its first wait, while it plans; that counts as going too (#45).
     if (currentRun?.running || runState.starting) throw new HttpError(409, "An update or restart run is going. Its moves are part of it.");
     if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
+    if (startingLeftOff) throw new HttpError(409, `BossMox is starting guests on ${startingLeftOff}. Wait for that to finish.`);
     if (moveJob.starting || moveRecord.job?.running)
       throw new HttpError(
         409,
@@ -690,7 +731,21 @@ export function createJobs(ctx: JobsContext) {
             if (!n.online) return { name: n.name, online: false, version: null, updates: null, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
             // An update of one node reads only that node: another's busy tasks or unreadable updates don't hold it up.
             // Online nodes and the votes still count (review 0.3.3 G L4).
-            if (only && n.name !== only) return { name: n.name, online: true, version: null, updates: 0, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
+            // Their release check still counts: guests move onto them (fix review F L4).
+            if (only && n.name !== only) {
+              const repos = await section(pve.get<RawRepositories>(`/nodes/${encodeURIComponent(n.name)}/apt/repositories`, ticket));
+              return {
+                name: n.name,
+                online: true,
+                version: null,
+                updates: 0,
+                rebootNeeded: false,
+                busy: [],
+                cantMove: [],
+                ejectable: [],
+                releaseMismatch: releaseMismatch(n.name, repos.available ? repos.value : null),
+              };
+            }
             const base = `/nodes/${encodeURIComponent(n.name)}`;
             const [status, updates, active, checks, repos] = await Promise.all([
               section(pve.get<RawStatus>(`${base}/status`, ticket)),
@@ -1039,7 +1094,7 @@ export function createJobs(ctx: JobsContext) {
         saveMoveRecord();
         // What it switches off with it is written down first, so Start is offered once the node is back (G M5, N L5).
         const before = moveRecord.leftOff?.[node];
-        const off = (run.nodes.find((x) => x.name === node)?.vms ?? []).filter((v) => v.state === "off").map((v) => ({ id: v.id, name: v.name, type: v.type }));
+        const off = (run.nodes.find((x) => x.name === node)?.vms ?? []).filter((v) => v.state === "off").map((v) => ({ id: v.id, name: v.name, type: v.type, off: true }));
         if (off.length) {
           moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "shut down", guests: off } };
           saveMoveRecord();
@@ -1137,6 +1192,7 @@ export function createJobs(ctx: JobsContext) {
     if (currentRun?.running || runState.starting) throw new HttpError(409, "A run is already going. Open it to follow or stop it.");
     if (moveRecord.job?.running || moveJob.starting) throw new HttpError(409, "BossMox is moving guests right now. Wait for that to finish.");
     if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
+    if (startingLeftOff) throw new HttpError(409, `BossMox is starting guests on ${startingLeftOff}. Wait for that to finish.`);
     notWhileUpgrading();
     runState.starting = true;
     // Root's ticket for this run, if one was asked for: wiped by every way out that isn't a started run (review 0.3.3 S L1).
@@ -1262,7 +1318,11 @@ export function createJobs(ctx: JobsContext) {
       return run.id;
     } catch (err) {
       // Refused after root signed in (the room check, a disc that stayed in): the ticket goes with the refusal (S L1).
-      if (rootSession && !started) wipeRoot(rootSession);
+      if (rootSession && !started) {
+        wipeRoot(rootSession);
+        // root@pam signed in, and the run didn't start: that's recorded too (fix review F L5).
+        if (root) ctx.audit("root-for-run-unused", session.username, root.address, { kind, status: err instanceof HttpError ? err.status : 500 });
+      }
       throw err;
     } finally {
       runState.starting = false;

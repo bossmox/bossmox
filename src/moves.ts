@@ -93,7 +93,8 @@ export interface LeftOff {
   by: string;
   at: number;
   why: "restart" | "shut down";
-  guests: { id: number; name: string; type: "qemu" | "lxc" }[];
+  /** `off`: read as not running since it was written, so running again means started (review 0.3.3 fix review F M1). */
+  guests: { id: number; name: string; type: "qemu" | "lxc"; off?: boolean }[];
 }
 export interface MoveRecord {
   /** By home node. */
