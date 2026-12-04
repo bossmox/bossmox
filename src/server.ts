@@ -16,7 +16,7 @@ import { pickAddresses, snapshotFix, HardwareError } from "./hardware.js";
 import { networkInterfaces } from "node:os";
 import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
-import { buildHealth, type Leftover } from "./health.js";
+import { buildHealth, type HealthInput, type Leftover } from "./health.js";
 import { canChangeCluster, preferencesPath, seesAllGuestsFrom, readPreferences, scheduleWarnings, type Preferences } from "./preferences.js";
 import { settingsPath } from "./settings.js";
 import { movesPath } from "./moves.js";
@@ -70,6 +70,7 @@ import { createHeartbeat, nodeConsole } from "./heartbeat.js";
 import { getRoutes, type GetRoute } from "./routes/get.js";
 import { loadHelp } from "./help.js";
 import { HttpError } from "./http-error.js";
+import { addressView, keepAddress, ownNet, type AddressView } from "./keep-address.js";
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../public");
 /** Help articles, read once at startup (ADR 0044). The release carries docs/help beside public/. */
@@ -544,6 +545,23 @@ function ownAddressFromDhcp(): boolean | null {
   }
 }
 
+/** What Keep this address would do, as this account sees it (#35). A failed read leaves the advice without a button. */
+async function ownAddressFor(session: Session): Promise<HealthInput["ownAddress"]> {
+  const net = ownNet();
+  if (typeof net === "string") return { state: "unknown" };
+  try {
+    const view = await addressView(pve, session.ticket, net);
+    return view ? addressState(view) : { state: "hidden" };
+  } catch {
+    return { state: "unknown" };
+  }
+}
+function addressState(view: AddressView): NonNullable<HealthInput["ownAddress"]> {
+  const vm = { id: view.vm.id, node: view.vm.node, name: view.vm.name };
+  if (view.vm.type === "lxc") return { state: "container", vm };
+  return { state: view.saved === "saved" ? "saved" : "fix", vm, address: `${view.net.address}/${view.net.prefix}`, gateway: view.net.gateway, dns: view.net.dns };
+}
+
 /** Everything the health check looks at (ADR 0017), asked in parallel. A part that can't be read is left out, not failed. */
 async function loadHealth(session: Session) {
   const t = session.ticket;
@@ -573,6 +591,8 @@ async function loadHealth(session: Session) {
   ]);
   const cluster = status.find((x) => x.type === "cluster");
   const names = new Map(data.vms.map((v) => [String(v.id), v.name]));
+  const ownDhcp = ownAddressFromDhcp();
+  const ownAddress = ownDhcp === true ? await ownAddressFor(session) : undefined;
   return buildHealth({
     nodes: data.nodes.map((n) => ({ name: n.name, online: n.online })),
     ...(cluster ? { cluster: { quorate: cluster.quorate === 1 } } : {}),
@@ -603,7 +623,8 @@ async function loadHealth(session: Session) {
       .sort((a, b) => (b.endtime ?? 0) - (a.endtime ?? 0))
       .map((x) => ({ node: x.node ?? "", guest: names.get(x.id ?? "") ?? "", at: x.endtime ?? 0 })),
     maps: maps.filter((m): m is NonNullable<typeof m> => m !== null),
-    ownDhcp: ownAddressFromDhcp(),
+    ownDhcp,
+    ...(ownAddress ? { ownAddress } : {}),
     ...(HAS_VERSION ? { update: { ...updates.state, running: `version ${SHORT_VERSION}` } } : {}),
   });
 }
@@ -759,6 +780,13 @@ const actionContext = {
   nodeDisks,
   overview,
   ownAddresses,
+  keepOwnAddress: async (session: Session) => {
+    const net = ownNet();
+    if (typeof net === "string") throw new HttpError(400, net);
+    const view = await keepAddress(pve, session, net);
+    healthCache.delete(session);
+    return addressState(view);
+  },
   part,
   readOptions,
   rule,
@@ -1017,6 +1045,8 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  ownAddressFor,
+  ownAddressFromDhcp,
   FULL_LOG,
   HEALTH_CACHE_MS,
   VERSION,

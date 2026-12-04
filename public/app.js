@@ -478,6 +478,8 @@ function healthFix(f) {
       return b(`data-movefix="1"`);
     case "ha-policy":
       return b(`data-hapolicy="1"`);
+    case "keep-address":
+      return b(`data-keepaddr="1"`);
     case "leftover":
       return b(`data-leftover="1"`);
     case "ha-recover":
@@ -2658,6 +2660,25 @@ const closeDialog = () => {
   if (S.taskRunning) return;
   $("#scrim").classList.remove("on");
 };
+// #35: the confirm shows exactly what the server read and will write, the VM it changes, and how to undo it.
+async function confirmKeepAddress() {
+  const a = await signal("api/own-address")
+    .then((r) => r.address)
+    .catch(() => null);
+  if (a?.state !== "fix")
+    return dialog(`<h3>Keep this address</h3><p>BossMox couldn't read its own address or its VM just now. Try again in a moment.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`);
+  return confirmAction(
+    "Keep this address?",
+    `BossMox will keep ${a.address}, gateway ${a.gateway}${a.dns?.length ? `, DNS ${a.dns.join(" and ")}` : ""}. This is saved in the cloud-init settings of VM ${a.vm.id} (${a.vm.name}) on ${a.vm.node}. Nothing changes now: it applies the next time that VM starts. Reserving the address in your router as well is the safe choice: if it's inside the router's DHCP range, the router could hand it to another device. On that start the VM also gets a new SSH host key, because cloud-init treats new settings as a new machine; if you SSH to it, your computer will warn that the key changed. To undo it, in Proxmox open VM ${a.vm.id}'s Cloud-Init tab, set IP Config back to DHCP and choose Regenerate Image.`,
+    "Keep this address",
+    () =>
+      runAction("keep-address", onlineNodes()[0], "Saving", { confirm: "keep" }, async () => {
+        S.healthChecks = null;
+        S.healthAgain = true;
+        await loadHealthCheck();
+      }),
+  );
+}
 function confirmAction(title, line, label, run, danger = false) {
   S.pending = run;
   dialog(
@@ -4900,6 +4921,7 @@ document.addEventListener("click", (e) => {
         );
   }
   if (d.movefix) return moveFix();
+  if (d.keepaddr) return confirmKeepAddress();
   if (d.hapolicy) {
     return confirmAction(
       "Have HA move its guests before a node restarts?",

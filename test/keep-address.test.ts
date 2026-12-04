@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { NetworkInterfaceInfo } from "node:os";
+import { defaultRoute, fixedIpconfig, forgetSelf, keepAddress, ownNet, resolvers, savedState, type RawCloudInit } from "../src/keep-address.js";
+
+const ROUTES = `Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+eth0\t00000000\t01001E0A\t0003\t0\t0\t0\t00000000\t0\t0\t0
+eth0\t00001E0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+`;
+const MAC = "bc:24:11:aa:bb:cc";
+const eth0 = [{ address: "10.30.0.247", netmask: "255.255.255.0", family: "IPv4", mac: MAC.toUpperCase(), internal: false, cidr: "10.30.0.247/24" }] as NetworkInterfaceInfo[];
+const files = (resolv = "nameserver 10.30.0.1\nnameserver 127.0.0.53\nsearch lab.example\n") => (p: string) => {
+  if (p === "/proc/net/route") return ROUTES;
+  if (p === "/etc/resolv.conf") return resolv;
+  throw new Error("no such file");
+};
+
+test("BossMox reads its own address, prefix, gateway and DNS without a shell (#35, F M13)", () => {
+  assert.deepEqual(defaultRoute(ROUTES), { iface: "eth0", gateway: "10.30.0.1" });
+  assert.equal(defaultRoute("Iface\tDestination\n"), null);
+  assert.deepEqual(resolvers("nameserver 127.0.0.53\nnameserver ::1\nnameserver 1.1.1.1\nnameserver bad;rm\nsearch a.b\n"), { dns: ["1.1.1.1"], search: "a.b" });
+  assert.deepEqual(ownNet({ eth0 }, files()), { iface: "eth0", mac: MAC, address: "10.30.0.247", prefix: 24, gateway: "10.30.0.1", dns: ["10.30.0.1"], search: "lab.example" });
+  assert.match(ownNet({ eth0: [...eth0, { ...eth0[0]!, address: "10.30.0.9", cidr: "10.30.0.9/24" }] }, files()) as string, /more than one address/);
+  assert.match(ownNet({ eth0 }, () => "Iface\tDestination\n") as string, /no default gateway/);
+});
+
+test("the fixed setting keeps an existing IPv6 part, and the drive is read as DHCP, waiting or saved (R4)", () => {
+  const n = { address: "10.30.0.247", prefix: 24, gateway: "10.30.0.1" };
+  assert.equal(fixedIpconfig("ip=dhcp", n), "ip=10.30.0.247/24,gw=10.30.0.1");
+  assert.equal(fixedIpconfig("ip=dhcp,ip6=auto", n), "ip=10.30.0.247/24,gw=10.30.0.1,ip6=auto");
+  const e = (x: RawCloudInit) => [{ key: "ciuser", value: "alpine" }, { key: "ipconfig0", ...x }];
+  assert.equal(savedState(e({ value: "ip=dhcp" }), "net0"), "dhcp");
+  assert.equal(savedState(e({ value: "ip=dhcp", pending: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net0"), "pending");
+  assert.equal(savedState(e({ value: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net0"), "saved");
+  assert.equal(savedState(e({ value: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net1"), "dhcp", "another card's setting");
+});
+
+/** A cluster with BossMox's VM 100 on n1 and its cloud-init drive, recording every write. */
+function fakePve(opts: { twins?: boolean; lxc?: boolean; regenerates?: boolean; nameserver?: string } = {}) {
+  let ipconfig = "ip=dhcp";
+  let pending: string | undefined;
+  const writes: [string, Record<string, string> | undefined][] = [];
+  const net0 = `virtio=${MAC.toUpperCase()},bridge=vmbr0`;
+  const pve = {
+    async get<T>(p: string): Promise<T> {
+      if (p === "/cluster/resources?type=vm")
+        return [
+          { vmid: 100, node: "n1", name: "bossmox", type: opts.lxc ? "lxc" : "qemu", status: "running" },
+          { vmid: 101, node: "n2", name: "web", type: "qemu", status: "running" },
+          ...(opts.twins ? [{ vmid: 102, node: "n2", name: "clone", type: "qemu", status: "running" }] : []),
+        ] as T;
+      if (/\/(qemu|lxc)\/100\/config/.test(p) || (opts.twins && /\/102\/config/.test(p)))
+        return { net0, ipconfig0: ipconfig, ...(opts.nameserver ? { nameserver: opts.nameserver } : {}) } as T;
+      if (/\/101\/config/.test(p)) return { net0: "virtio=BC:24:11:00:00:01,bridge=vmbr0" } as T;
+      if (p.endsWith("/qemu/100/cloudinit")) return [{ key: "ipconfig0", value: ipconfig, ...(pending ? { pending } : {}) }] as T;
+      throw new Error(`unexpected GET ${p}`);
+    },
+    async put<T>(p: string, _who: unknown, form?: Record<string, string>): Promise<T> {
+      writes.push([p, form]);
+      if (p.endsWith("/config") && form?.ipconfig0) pending = form.ipconfig0;
+      if (p.endsWith("/cloudinit") && opts.regenerates !== false && pending) {
+        ipconfig = pending;
+        pending = undefined;
+      }
+      return null as T;
+    },
+  };
+  return { pve, writes };
+}
+const who = { ticket: "t", csrf: "c" };
+const net = { iface: "eth0", mac: MAC, address: "10.30.0.247", prefix: 24, gateway: "10.30.0.1", dns: ["10.30.0.1"], search: "lab.example" };
+
+test("Keep this address writes the VM's cloud-init setting and the DNS in use, regenerates the drive and reads it back (#35, R4)", async () => {
+  forgetSelf();
+  const { pve, writes } = fakePve();
+  const view = await keepAddress(pve, who, net);
+  assert.equal(view.saved, "saved");
+  assert.deepEqual(view.vm, { id: 100, node: "n1", name: "bossmox", type: "qemu" });
+  assert.deepEqual(writes, [
+    ["/nodes/n1/qemu/100/config", { ipconfig0: "ip=10.30.0.247/24,gw=10.30.0.1", nameserver: "10.30.0.1", searchdomain: "lab.example" }],
+    ["/nodes/n1/qemu/100/cloudinit", undefined],
+  ]);
+  const again = await keepAddress(pve, who, net);
+  assert.equal(again.saved, "saved");
+  assert.equal(writes.length, 2, "already kept: nothing written twice");
+
+  forgetSelf();
+  const own = fakePve({ nameserver: "9.9.9.9" });
+  await keepAddress(own.pve, who, net);
+  assert.equal(own.writes[0]?.[1]?.nameserver, undefined, "DNS someone set in Proxmox stays theirs");
+});
+
+test("Keep this address refuses two guests with BossMox's card, a container, and a drive that didn't take it (#35)", async () => {
+  forgetSelf();
+  const twins = fakePve({ twins: true });
+  await assert.rejects(keepAddress(twins.pve, who, net), /More than one running guest has BossMox's network card \(100, 102\)/);
+  assert.equal(twins.writes.length, 0);
+  forgetSelf();
+  const ct = fakePve({ lxc: true });
+  await assert.rejects(keepAddress(ct.pve, who, net), /runs in a container/);
+  assert.equal(ct.writes.length, 0);
+  forgetSelf();
+  const stuck = fakePve({ regenerates: false });
+  await assert.rejects(keepAddress(stuck.pve, who, net), /still has ipconfig0 waiting.*Regenerate Image/);
+  forgetSelf();
+});

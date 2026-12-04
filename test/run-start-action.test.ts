@@ -179,3 +179,13 @@ test("root's password for a run reaches the run once, with the address it came f
   await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2", rootPassword: 5 }).done, /isn't valid/);
   await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2", rootPassword: "x".repeat(513) }).done, /isn't valid/);
 });
+
+test("Keep this address is confirmed and carries no address from the page (#35, F M13)", async () => {
+  const kept: unknown[] = [];
+  const action = clusterActions({ jobs: {}, keepOwnAddress: async (s: unknown) => void kept.push(s) } as never)["keep-address"];
+  assert.ok(action);
+  const who = { username: "root@pam" } as unknown as Session;
+  await assert.rejects(Promise.resolve().then(() => action("n1", who, {})), /wasn't confirmed/);
+  await action("n1", who, { confirm: "keep", address: "6.6.6.6/8" });
+  assert.deepEqual(kept, [who], "only the sign-in is passed on");
+});

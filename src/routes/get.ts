@@ -255,6 +255,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       return json(res, 200, { ...buildRebootPlan(active, storages, evacuate.problems), evacuate });
     },
     // Read with the viewer's own sign-in: one that can't read the cluster's options gets nothing (ADR 0045, A8).
+    // What Keep this address would write, for its confirm (#35), read with the viewer's own sign-in.
+    "/api/own-address": async (_route, session, _params, _req, res) => {
+      return json(res, 200, { address: c.ownAddressFromDhcp() === true ? ((await c.ownAddressFor(session)) ?? null) : null });
+    },
     "/api/move-limit": async (_route, session, _params, _req, res) => {
       const options = await pve.get<{ bwlimit?: unknown }>("/cluster/options", session.ticket).catch(() => null);
       return json(res, 200, { mb: options ? moveLimitMb(options) : null });
