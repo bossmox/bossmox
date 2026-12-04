@@ -177,6 +177,15 @@ export function createJobs(ctx: JobsContext) {
     return new Map(Object.entries(down));
   }
 
+  /** Waits until Proxmox shows the guest in that state, read every 3 seconds, or throws once the time is up (R4). */
+  async function untilState(ticket: string, node: string, vm: { id: number; name: string; type: "qemu" | "lxc" }, want: "stopped" | "running", limitMs: number, pause = 3000) {
+    for (const until = Date.now() + limitMs; ; await new Promise((r) => setTimeout(r, pause))) {
+      const now = await pve.get<{ status?: string }>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/current`, ticket).catch(() => null);
+      if (now?.status === want) return;
+      if (Date.now() > until) throw new Error(`${vm.name} ${want === "stopped" ? "was asked to shut down but still runs" : "was started but isn't running"} after ${Math.round(limitMs / 60000)} minutes.`);
+    }
+  }
+
   /** Whether switching this node off now leaves the others a majority, read fresh; a reason when it doesn't or can't be read (R12). */
   async function shutdownStillSafe(ticket: string, node: string): Promise<string | null> {
     const [members, qdevice, nodeList] = await Promise.all([
@@ -802,6 +811,8 @@ export function createJobs(ctx: JobsContext) {
       shutdown: async (node, vm) => {
         const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/shutdown`, session, { timeout: "180", forceStop: "1" });
         await waitTask(node, upid, t(), 5 * 60 * 1000);
+        // HA's own task ends at once and the real shutdown follows (lab 2026-12-03): off means seen off (R4, G H1).
+        await untilState(t(), node, vm, "stopped", 5 * 60 * 1000);
       },
       moveOff: async (node, ids, arrived) => {
         const plan = await planEvacuation(t(), node, ids, undefined, {}, [], keep);
@@ -864,7 +875,9 @@ export function createJobs(ctx: JobsContext) {
             const now = await pve.get<{ status?: string }>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/current`, t()).catch(() => null);
             if (now?.status === "running") return;
             const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/start`, session);
-            return await waitTask(node, upid, t(), 5 * 60 * 1000);
+            await waitTask(node, upid, t(), 5 * 60 * 1000);
+            // The same for a start: HA's task ends before the guest runs (G H1).
+            return await untilState(t(), node, vm, "running", 5 * 60 * 1000);
           } catch (err) {
             if (i >= 6 || (err instanceof PveError && (err.status === 401 || err.status === 403))) throw err;
             await new Promise((r) => setTimeout(r, 10_000));
@@ -1044,7 +1057,10 @@ export function createJobs(ctx: JobsContext) {
    */
   /** BossMox's own guest among guests recorded as away, each read where it is now; null when none is. */
   async function selfAway(ticket: string, away: { id: number; name: string; type: "qemu" | "lxc"; to: string }[]): Promise<number | null> {
-    for (const g of away) {
+    // Only the ones still where BossMox left them: a stale entry (moved by hand, deleted) would refuse every time,
+    // and those don't come home anyway (review 0.3.3 N M1, G M1).
+    const where = new Map((await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket)).map((r) => [Number(r.vmid), r.node ?? ""]));
+    for (const g of away.filter((x) => where.get(x.id) === x.to)) {
       const found = await selfGuest(ticket, g.to, [{ id: g.id, name: g.name, type: g.type, target: "" }]);
       if (found) return found.id;
     }
@@ -1083,6 +1099,8 @@ export function createJobs(ctx: JobsContext) {
     haMaintenance,
     startMaintenance,
     endMaintenance,
+    /** The steps a run takes, for tests that check one step on its own. */
+    runDepsFor: (session: Session, run: Run) => runDeps(session, run, null),
   };
 }
 export type Jobs = ReturnType<typeof createJobs>;

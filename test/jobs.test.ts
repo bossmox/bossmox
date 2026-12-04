@@ -30,6 +30,8 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
   ];
   const GB = 1024 ** 3;
   const writes: string[] = [];
+  const reads: string[] = [];
+  const changing = new Map<number, { want: "stopped" | "running"; reads: number }>();
   const gates: Promise<void>[] = [];
   const vm = (g: Guest) => ({
     type: g.type ?? "qemu",
@@ -62,8 +64,17 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: Object.fromEntries(nodes.map((n) => [n, opts.maintenance?.includes(n) ? "maintenance" : "online"])) } };
     let m = /^\/nodes\/([^/]+)\/network$/.exec(p);
     if (m) return [{ cidr: `10.0.0.${nodes.indexOf(m[1] as string) + 1}/24` }];
-    if (/^\/nodes\/[^/]+\/(qemu|lxc)\/\d+\/status\/current$/.test(p)) return { status: "running" };
+    m = /^\/nodes\/[^/]+\/(qemu|lxc)\/(\d+)\/status\/current$/.exec(p);
+    if (m) {
+      // A shutdown or start asked through HA: the task ends at once, the guest gets there one read later (lab 2026-12-03).
+      const asked = changing.get(Number(m[2]));
+      if (!asked) return { status: "running" };
+      reads.push(`status ${m[2]}`);
+      if (asked.reads++ < 1) return { status: asked.want === "stopped" ? "running" : "stopped" };
+      return { status: asked.want };
+    }
     // A move the fake started ends at once, failed, so a run in a test stops by itself and nothing is left polling.
+    if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*hastop[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "OK" };
     if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "migration aborted" };
     if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/log/.test(p)) return [];
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
@@ -89,6 +100,11 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
       get: (p: string) => answer(p) as never,
       post: async (p: string) => {
         writes.push(`POST ${p}`);
+        const m = /\/(\d+)\/status\/(shutdown|start)$/.exec(p);
+        if (m) {
+          changing.set(Number(m[1]), { want: m[2] === "shutdown" ? "stopped" : "running", reads: 0 });
+          return "UPID:n1:0:0:0:hastop:1:root@pam:" as never;
+        }
         return "UPID:n1:0:0:0:x:1:root@pam:" as never;
       },
       put: async (p: string) => {
@@ -110,6 +126,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     ctx,
     guests,
     writes,
+    reads,
     /** Holds every Proxmox answer until the returned function is called, to catch something mid-flight. */
     hold: () => {
       let open = () => {};
@@ -497,6 +514,9 @@ test("BossMox's own guest among the ones away is found on the node it's on now; 
     assert.equal(await jobs.selfAway("t", away.slice(0, 1)), null);
     c.ctx.pve.get = ((p: string, t: string) => (p.includes("/qemu/100/") ? Promise.reject(new Error("403")) : get(p, t))) as never;
     await assert.rejects(createJobs(c.ctx).selfAway("t", away), /couldn't read web's settings/);
+    // An entry that's no longer where BossMox left it (moved by hand, deleted) isn't read at all (review 0.3.3 N M1).
+    const stale = [{ id: 100, name: "web", type: "qemu" as const, to: "n1" }, ...away.slice(1)];
+    assert.equal(await createJobs(c.ctx).selfAway("t", stale), 126, "the stale one doesn't block the rest");
   } finally {
     c.done();
   }
@@ -779,6 +799,21 @@ test("shut down: the votes are read again right before the node is switched off 
     assert.match(c.jobs.currentRun?.error ?? "", /1 of its 3 votes.*Nothing was switched off/);
     assert.ok(!c.writes.some((w) => w === "POST /nodes/n1/status"), "never asked to switch off");
     assert.equal(c.jobs.moveRecord.down?.n1, undefined, "and not recorded as off");
+  } finally {
+    c.done();
+  }
+});
+
+test("a guest shut down or started in a run counts as off or running only once Proxmox shows it so, not when HA's task ends (review 0.3.3 G H1)", async () => {
+  const c = cluster();
+  try {
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const app = { id: 100, name: "web", type: "qemu" as const, choice: "shutdown" as const, state: "waiting" as const };
+    await deps.shutdown("n1", app);
+    assert.deepEqual(c.reads, ["status 100", "status 100"], "read until stopped");
+    c.reads.length = 0;
+    await deps.start("n1", app);
+    assert.deepEqual(c.reads.slice(-2), ["status 100", "status 100"], "read until running");
   } finally {
     c.done();
   }
