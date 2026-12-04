@@ -28,11 +28,14 @@ test("the fixed setting keeps an existing IPv6 part, and the drive is read as DH
   const n = { address: "10.30.0.247", prefix: 24, gateway: "10.30.0.1" };
   assert.equal(fixedIpconfig("ip=dhcp", n), "ip=10.30.0.247/24,gw=10.30.0.1");
   assert.equal(fixedIpconfig("ip=dhcp,ip6=auto", n), "ip=10.30.0.247/24,gw=10.30.0.1,ip6=auto");
-  const e = (x: RawCloudInit) => [{ key: "ciuser", value: "alpine" }, { key: "ipconfig0", ...x }];
-  assert.equal(savedState(e({ value: "ip=dhcp" }), "net0"), "dhcp");
-  assert.equal(savedState(e({ value: "ip=dhcp", pending: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net0"), "pending");
-  assert.equal(savedState(e({ value: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net0"), "saved");
-  assert.equal(savedState(e({ value: "ip=10.30.0.247/24,gw=10.30.0.1" }), "net1"), "dhcp", "another card's setting");
+  const fixed = "ip=10.30.0.247/24,gw=10.30.0.1";
+  // Proxmox's real answer once the drive holds it: the ipconfig isn't listed at all (lab, Proxmox 9.2).
+  const onDrive: RawCloudInit[] = [{ key: "nameserver", value: "10.30.0.1" }, { key: "ciuser", value: "alpine" }];
+  assert.equal(savedState(onDrive, "net0", fixed), "saved");
+  assert.equal(savedState(onDrive, "net0", "ip=dhcp"), "dhcp");
+  assert.equal(savedState(onDrive, "net0", undefined), "dhcp");
+  assert.equal(savedState([...onDrive, { key: "ipconfig0", pending: fixed }], "net0", fixed), "pending", "added, not yet on the drive");
+  assert.equal(savedState([{ key: "ipconfig1", pending: fixed }], "net0", "ip=dhcp"), "dhcp", "another card's setting");
 });
 
 /** A cluster with BossMox's VM 100 on n1 and its cloud-init drive, recording every write. */
@@ -52,16 +55,17 @@ function fakePve(opts: { twins?: boolean; lxc?: boolean; regenerates?: boolean; 
       if (/\/(qemu|lxc)\/100\/config/.test(p) || (opts.twins && /\/102\/config/.test(p)))
         return { net0, ipconfig0: ipconfig, ...(opts.nameserver ? { nameserver: opts.nameserver } : {}) } as T;
       if (/\/101\/config/.test(p)) return { net0: "virtio=BC:24:11:00:00:01,bridge=vmbr0" } as T;
-      if (p.endsWith("/qemu/100/cloudinit")) return [{ key: "ipconfig0", value: ipconfig, ...(pending ? { pending } : {}) }] as T;
+      // As Proxmox answers: an ipconfig is listed only while added and not yet on the drive.
+      if (p.endsWith("/qemu/100/cloudinit")) return [{ key: "ciuser", value: "alpine" }, ...(pending ? [{ key: "ipconfig0", pending }] : [])] as T;
       throw new Error(`unexpected GET ${p}`);
     },
     async put<T>(p: string, _who: unknown, form?: Record<string, string>): Promise<T> {
       writes.push([p, form]);
-      if (p.endsWith("/config") && form?.ipconfig0) pending = form.ipconfig0;
-      if (p.endsWith("/cloudinit") && opts.regenerates !== false && pending) {
-        ipconfig = pending;
-        pending = undefined;
+      if (p.endsWith("/config") && form?.ipconfig0) {
+        pending = form.ipconfig0;
+        ipconfig = form.ipconfig0;
       }
+      if (p.endsWith("/cloudinit") && opts.regenerates !== false) pending = undefined;
       return null as T;
     },
   };

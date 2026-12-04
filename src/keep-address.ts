@@ -148,13 +148,16 @@ export const forgetSelf = () => {
 
 export type SavedState = "dhcp" | "pending" | "saved";
 
-/** What Proxmox will give the VM at its next start: DHCP, a fixed address not yet on the drive, or on it (R4). */
-export function savedState(entries: RawCloudInit[], slot: string): SavedState {
+/**
+ * What Proxmox will give the VM at its next start: DHCP, a fixed address not yet on the drive, or on it (R4). The
+ * address is read from the VM's settings: Proxmox's cloud-init list names an ipconfig only while it's newly added and
+ * not yet on the drive, never once it is (read in Proxmox 9.2's own code, lab 2026-12-04).
+ */
+export function savedState(entries: RawCloudInit[], slot: string, configured: string | undefined): SavedState {
   const key = `ipconfig${slot.slice(3)}`;
   const e = entries.find((x) => x.key === key);
-  if (!e) return "dhcp";
-  if (e.pending !== undefined || e.delete) return isFixed(e.pending) ? "pending" : "dhcp";
-  return isFixed(e.value) ? "saved" : "dhcp";
+  if (e && (e.pending !== undefined || e.delete)) return isFixed(e.pending) ? "pending" : "dhcp";
+  return isFixed(configured) ? "saved" : "dhcp";
 }
 
 export interface AddressView {
@@ -174,7 +177,8 @@ export async function addressView(pve: Pve, ticket: string, net: OwnNet): Promis
   const key = `ipconfig${slot.slice(3)}`;
   if (self.vm.type === "lxc") return { vm: self.vm, slot, net, saved: "dhcp", ipconfig: "" };
   const entries = await pve.get<RawCloudInit[]>(`/nodes/${encodeURIComponent(self.vm.node)}/qemu/${self.vm.id}/cloudinit`, ticket).catch(() => [] as RawCloudInit[]);
-  return { vm: self.vm, slot, net, saved: savedState(entries, slot), ipconfig: fixedIpconfig(String(self.config[key] ?? ""), net) };
+  const configured = self.config[key] === undefined ? undefined : String(self.config[key]);
+  return { vm: self.vm, slot, net, saved: savedState(entries, slot, configured), ipconfig: fixedIpconfig(configured, net) };
 }
 
 /**
@@ -195,10 +199,13 @@ export async function keepAddress(pve: Pve, who: Identity, net: OwnNet): Promise
   if (!config.searchdomain && net.search) form.searchdomain = net.search;
   await pve.put(`${path}/config`, who, form);
   await pve.put(`${path}/cloudinit`, who);
-  const entries = await pve.get<RawCloudInit[]>(`${path}/cloudinit`, who.ticket);
-  const after = savedState(entries, view.slot);
+  const [entries, now] = await Promise.all([pve.get<RawCloudInit[]>(`${path}/cloudinit`, who.ticket), pve.get<RawConfig>(`${path}/config`, who.ticket)]);
+  const key = `ipconfig${view.slot.slice(3)}`;
   const left = entries.filter((e) => e.pending !== undefined || e.delete).map((e) => e.key);
-  if (after !== "saved" || left.length)
-    throw new HttpError(502, `Proxmox took the setting, but reading it back, VM ${view.vm.id}'s cloud-init drive ${left.length ? `still has ${left.join(", ")} waiting` : "doesn't hold the fixed address"}. Open the VM's Cloud-Init tab in Proxmox and choose Regenerate Image.`);
+  if (String(now[key] ?? "") !== view.ipconfig)
+    throw new HttpError(502, `Proxmox accepted the change, but reading VM ${view.vm.id}'s settings back, ${key} isn't the fixed address. Check its Cloud-Init tab in Proxmox.`);
+  if (left.length)
+    throw new HttpError(502, `Proxmox took the setting, but reading it back, VM ${view.vm.id}'s cloud-init drive still has ${left.join(", ")} waiting. Open the VM's Cloud-Init tab in Proxmox and choose Regenerate Image.`);
+  const after = savedState(entries, view.slot, now[key] === undefined ? undefined : String(now[key]));
   return { ...view, saved: after };
 }
