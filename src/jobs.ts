@@ -177,6 +177,10 @@ export function createJobs(ctx: JobsContext) {
     return new Map(Object.entries(down));
   }
 
+  let lastRootLockoutLog = 0;
+  /** A run's root sign-in, made useless: its ticket and token blanked, and marked ended so nothing renews or uses it (R13). */
+  const wipeRoot = (s: Session) => Object.assign(s, { ticket: "", csrf: "", ended: true });
+
   /** Waits until Proxmox shows the guest in that state, read every 3 seconds, or throws once the time is up (R4). */
   async function untilState(ticket: string, node: string, vm: { id: number; name: string; type: "qemu" | "lxc" }, want: "stopped" | "running", limitMs: number, pause = 3000) {
     for (const until = Date.now() + limitMs; ; await new Promise((r) => setTimeout(r, pause))) {
@@ -834,8 +838,15 @@ export function createJobs(ctx: JobsContext) {
         if (root) await ctx.keepFresh?.(root);
         if (root?.ended) throw new Error("The root sign-in for this run has ended, so BossMox can't install. Start the run again.");
         const as = root ?? session;
-        const proxy = await pve.post<TermProxy>(`/nodes/${enc(node)}/termproxy`, as);
-        const r = await runOnNode(ctx.shell(), node, as.ticket, proxy, INSTALL_COMMAND);
+        // Root's ticket is only for installing: once no other node in this run still has to install, it goes (N L4).
+        const last = !run.nodes.some((n) => n.install && n.name !== node && n.phase === "waiting");
+        let r: Awaited<ReturnType<typeof runOnNode>>;
+        try {
+          const proxy = await pve.post<TermProxy>(`/nodes/${enc(node)}/termproxy`, as);
+          r = await runOnNode(ctx.shell(), node, as.ticket, proxy, INSTALL_COMMAND);
+        } finally {
+          if (root && last) wipeRoot(root);
+        }
         if (r.exitCode === STILL_RUNNING) throw new Error(`An earlier update is still installing on ${node}, so BossMox didn't start another. Wait for it to finish, then run again.`);
         const left = await pve.get<RawUpdate[]>(`/nodes/${enc(node)}/apt/update`, t()).then(
           (u) => groupUpdates(u).total,
@@ -940,6 +951,9 @@ export function createJobs(ctx: JobsContext) {
     if (maintaining) throw new HttpError(409, `BossMox is switching maintenance for ${maintaining}. Wait for that to finish.`);
     notWhileUpgrading();
     runState.starting = true;
+    // Root's ticket for this run, if one was asked for: wiped by every way out that isn't a started run (review 0.3.3 S L1).
+    let rootSession: Session | null = null;
+    let started = false;
     try {
       // Discs chosen to come out are planned as already out. Nothing is ejected until every check below passes (#48).
       const eject = Object.entries(choices)
@@ -951,7 +965,6 @@ export function createJobs(ctx: JobsContext) {
       if (kind === "update" && !plan.nodes.length) throw new HttpError(400, "Every node is up to date.");
       if (kind === "upgrade" && !plan.nodes.length) throw new HttpError(400, "Every node is on the new version already.");
       // Before anything moves (Rocky 2026-12-03): an update started by anyone but root@pam needs root for this run.
-      let rootSession: Session | null = null;
       if (plan.needsRoot) {
         if (!root?.password)
           throw new HttpError(
@@ -962,12 +975,14 @@ export function createJobs(ctx: JobsContext) {
         try {
           rootSession = await ctx.rootForRun(root.password, root.address, session.expiresAt);
         } catch (err) {
-          // A refused root password leaves a trace, like a refused sign-in (R13).
-          ctx.audit("root-for-run-refused", session.username, root.address, { kind });
+          // A refused root password leaves a trace, like a refused sign-in (R13), throttled the same way (S L7).
+          const status = err instanceof HttpError || err instanceof AuthError ? err.status : 502;
+          if (status !== 429 || Date.now() - lastRootLockoutLog >= 10_000) {
+            if (status === 429) lastRootLockoutLog = Date.now();
+            ctx.audit("root-for-run-refused", session.username, root.address, { kind, status });
+          }
           throw err;
         }
-        // Proxmox's task log will say root@pam; this line says who typed root's password (R13).
-        ctx.audit("root-for-run", session.username, root.address, { kind, ...(only ? { only } : {}) });
       }
       const nodes: RunNode[] = plan.nodes.map((n) => ({
         name: n.name,
@@ -1034,18 +1049,32 @@ export function createJobs(ctx: JobsContext) {
 
       moveJob.stop = null;
       saveRun(run);
-      // Renewed well inside its 2 hours, so a long run's install still has it (ADR 0045).
-      const fresh = rootSession ? setInterval(() => void ctx.keepFresh?.(rootSession).catch(() => {}), 10 * 60 * 1000) : null;
-      void drive(run, runDeps(session, run, rootSession))
+      // Proxmox's task log will say root@pam; this line says who typed root's password, once the run exists (R13, S L1).
+      if (rootSession && root) ctx.audit("root-for-run", session.username, root.address, { kind, ...(only ? { only } : {}) });
+      started = true;
+      // Renewed well inside its 2 hours, so a long run's install still has it (ADR 0045), and never past the starter's
+      // own sign-in (N L4).
+      const held = rootSession;
+      const fresh = held
+        ? setInterval(() => {
+            if (Date.now() > held.expiresAt) wipeRoot(held);
+            else void ctx.keepFresh?.(held).catch(() => {});
+          }, 10 * 60 * 1000)
+        : null;
+      void drive(run, runDeps(session, run, held))
         .catch((err: Error) => console.error("Run failed:", err.message))
         .finally(() => {
           // Dropped when the run ends (R13).
           if (fresh) clearInterval(fresh);
-          if (rootSession) Object.assign(rootSession, { ticket: "", csrf: "", ended: true });
+          if (held) wipeRoot(held);
           runState.session = null;
           ctx.jobEnded(session);
         });
       return run.id;
+    } catch (err) {
+      // Refused after root signed in (the room check, a disc that stayed in): the ticket goes with the refusal (S L1).
+      if (rootSession && !started) wipeRoot(rootSession);
+      throw err;
     } finally {
       runState.starting = false;
     }

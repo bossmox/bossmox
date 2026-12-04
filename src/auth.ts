@@ -220,6 +220,8 @@ export class Sessions {
     s.renewing = (async () => {
       try {
         const renewed = await this.client.login(s.username, s.ticket);
+        // Ended while this was waiting (a run's root sign-in wiped, a sign-out): it stays ended and empty (review 0.3.3 S L1).
+        if (s.ended) return;
         s.ticket = renewed.ticket;
         s.csrf = renewed.csrf;
       } catch (err) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Session } from "../src/auth.js";
+import { AuthError, type Session } from "../src/auth.js";
 import { createJobs, roomRefusalLine, type JobsContext } from "../src/jobs.js";
 
 /**
@@ -816,5 +816,41 @@ test("a guest shut down or started in a run counts as off or running only once P
     assert.deepEqual(c.reads.slice(-2), ["status 100", "status 100"], "read until running");
   } finally {
     c.done();
+  }
+});
+
+test("root's ticket for a run goes with a start refused after root signed in, and isn't audited as used (review 0.3.3 S L1, S L7)", async () => {
+  const bob = { ...person, username: "bob@pve" } as Session;
+  const opts: Parameters<typeof cluster>[0] = { updates: { n1: 2 }, kernel: ["n1"] };
+  const c = cluster(opts);
+  const audits: string[] = [];
+  c.ctx.audit = (...line: unknown[]) => void audits.push(JSON.stringify(line));
+  const held: { s: Session | null } = { s: null };
+  c.ctx.rootForRun = async (_p, _a, expiresAt) => {
+    // The plan passed; then HA status can't be read for the room check that follows the root sign-in.
+    opts.noHaStatus = true;
+    held.s = { username: "root@pam", ticket: "ROOTTICKET", csrf: "c", renewedAt: Date.now(), expiresAt } as Session;
+    return held.s;
+  };
+  try {
+    assert.equal((await c.jobs.runPlan(bob, "update", "", [], "n1")).nodes[0]?.restart, true);
+    await assert.rejects(c.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "rootpw", address: "1.2.3.4" }), /couldn't read which nodes are in maintenance/);
+    assert.deepEqual([held.s?.ticket, held.s?.ended], ["", true], "wiped with the refusal");
+    assert.ok(!audits.some((a) => a.includes('"root-for-run"')), "no run was started with it");
+  } finally {
+    c.done();
+  }
+  const locked = cluster({ updates: { n1: 2 } });
+  const lines: string[] = [];
+  locked.ctx.audit = (...line: unknown[]) => void lines.push(JSON.stringify(line));
+  locked.ctx.rootForRun = async () => {
+    throw new AuthError(429, "Too many tries.");
+  };
+  try {
+    for (let i = 0; i < 5; i++) await assert.rejects(locked.jobs.startRun(bob, "update", "n1", true, {}, "n1", undefined, { password: "x", address: "1.2.3.4" }), /Too many/);
+    assert.equal(lines.filter((l) => l.includes("root-for-run-refused")).length, 1, "a lockout is written once per 10 seconds");
+    assert.ok(lines[0]?.includes('"status":429'));
+  } finally {
+    locked.done();
   }
 });

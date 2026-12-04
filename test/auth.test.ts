@@ -508,3 +508,22 @@ test("a wrong root password for a run is a 400, never the 401 that means signed 
   const tfa = new Sessions(client(async () => ({ username: "root@pam", ticket: "PVE:!tfa!x", csrf: "", needsCode: true })));
   await assert.rejects(tfa.rootForRun("pw", "1.1.1.1", 0), /second factor/);
 });
+
+test("a run's root ticket wiped while its renewal was waiting stays wiped (review 0.3.3 S L1)", async () => {
+  let clock = 1_000_000;
+  let answer: (v: { username: string; ticket: string; csrf: string; needsCode: boolean }) => void = () => {};
+  const s = new Sessions(
+    client(async (user, secret) =>
+      secret === "rootpw" ? { username: user, ticket: "RT1", csrf: "C", needsCode: false } : new Promise((r) => (answer = r)),
+    ),
+    () => clock,
+  );
+  const root = await s.rootForRun("rootpw", "1.1.1.1", clock + 5 * HOUR);
+  clock += HOUR;
+  const renewing = s.keepFresh(root);
+  // The run ends while Proxmox is still answering the renewal.
+  Object.assign(root, { ticket: "", csrf: "", ended: true });
+  answer({ username: "root@pam", ticket: "RT2", csrf: "C2", needsCode: false });
+  await renewing;
+  assert.deepEqual([root.ticket, root.csrf, root.ended], ["", "", true]);
+});
