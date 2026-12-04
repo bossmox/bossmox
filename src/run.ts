@@ -8,7 +8,7 @@ import { writeJsonAtomic } from "./json-file.js";
 
 export type Choice = "move" | "shutdown";
 export type VmState = "waiting" | "moving" | "moved" | "stopping" | "off" | "starting" | "started" | "home" | "stayed" | "failed";
-export type Phase = "waiting" | "checking" | "emptying" | "installing" | "restarting" | "upgrading" | "starting" | "returning" | "done" | "failed";
+export type Phase = "waiting" | "checking" | "emptying" | "installing" | "restarting" | "shuttingdown" | "upgrading" | "starting" | "returning" | "done" | "failed";
 
 export interface RunVm {
   id: number;
@@ -35,10 +35,16 @@ export interface RunNode {
    * packages, checker, pins, restart and check, all by the one-node upgrade. Absent on update and restart runs.
    */
   upgrade?: { to: number; finishing: boolean; version?: string | null; kernel?: string | null };
+  /** Shut down in place of the restart, and left off (ADR 0045). Only on shutdown runs. */
+  shutdown?: boolean;
+  /** Installed only: the restart it needs is left to a separate confirm, because BossMox runs on it (ADR 0045). */
+  restartLater?: boolean;
+  /** That restart was asked for: Restart now isn't offered again (review 0.3.3 N M4). */
+  restartAsked?: boolean;
 }
 export interface Run {
   id: string;
-  kind: "update" | "restart" | "upgrade";
+  kind: "update" | "restart" | "upgrade" | "shutdown";
   by: string;
   startedAt: number;
   finishedAt: number | null;
@@ -50,6 +56,8 @@ export interface Run {
   nodes: RunNode[];
   /** Keep free for this run only, when the person chose one on its plan (ADR 0044); the saved setting is unchanged. */
   keepFreePct?: number;
+  /** The one node a one-node update or upgrade was for, so Start again asks for the same (review 0.3.3 G L4). */
+  only?: string;
 }
 
 /** What one person may see of the cluster: everything, or only the nodes and guests Proxmox shows them. */
@@ -76,11 +84,17 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     running: run.running,
+    ...(run.only && who.nodes.has(run.only) ? { only: run.only } : {}),
     // Who pressed Stop is a username too (review 2, S6).
     stop: run.stop ? "Someone pressed Stop." : null,
     error: run.error ? "It stopped before finishing." : null,
-    // Counted against the nodes this person sees, so "node X of Y", the steps and the Stop words name the right one.
-    current: run.nodes.slice(0, run.current).filter((n) => who.nodes.has(n.name)).length,
+    // The running node's place among the nodes this person sees, so "node X of Y", the steps and the Stop words name
+    // the right one; -1 while it's one they can't see, so none of theirs is shown as busy (review 0.3.3 G L2).
+    current: (() => {
+      const at = run.nodes[run.current];
+      if (!at) return shown.length;
+      return who.nodes.has(at.name) ? shown.indexOf(at) : -1;
+    })(),
     nodes: shown.map((n) => ({
       name: n.name,
       install: n.install,
@@ -90,6 +104,9 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       note: null,
       keptConfig: n.keptConfig,
       ...(n.upgrade ? { upgrade: { to: n.upgrade.to, finishing: n.upgrade.finishing, version: n.upgrade.version, kernel: n.upgrade.kernel } } : {}),
+      ...(n.shutdown ? { shutdown: true } : {}),
+      ...(n.restartLater ? { restartLater: true } : {}),
+      ...(n.restartAsked ? { restartAsked: true } : {}),
       // Where a guest went can be a node this person can't see; its note can name one.
       vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
     })),
@@ -109,6 +126,13 @@ export function readRun(file: string): Run | null {
       run.finishedAt = Date.now();
       run.error = `BossMox restarted during the run${at ? `, while ${at.name} was ${at.phase}` : ""}. Nothing more was done. Check that node, then start again if needed.`;
       if (at && at.phase !== "done") at.phase = "failed";
+      // A guest caught halfway is shown as that, never left "Moving" for good (ADR 0045, A5).
+      for (const n of run.nodes)
+        for (const vm of n.vms)
+          if (vm.state === "moving" || vm.state === "stopping" || vm.state === "starting") {
+            vm.note = `BossMox restarted while it was ${vm.state}: check where it is`;
+            vm.state = "failed";
+          }
     }
     return run;
   } catch {
@@ -158,9 +182,14 @@ export interface RunDeps {
    * whoever moved it, and why the moves ended early if they did. One missing from `went` is still on the node.
    * Rejects only when it can't tell.
    */
-  moveOff(node: string, ids: number[]): Promise<MoveOffResult>;
+  moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
   restart(node: string): Promise<void>;
+  /**
+   * Shuts the node down and resolves once the cluster lists it offline (ADR 0045). Only shutdown runs ask for it.
+   * `asked` runs once Proxmox has taken the request, so a refused one leaves the node on and its guests are started again.
+   */
+  powerOff?(node: string, asked: () => void): Promise<void>;
   /** Upgrades the node to the next major version, switching its sources first. Only upgrade runs ask for it. */
   upgrade?(node: string): Promise<UpgradeResult>;
   start(node: string, vm: RunVm): Promise<void>;
@@ -182,11 +211,20 @@ async function step(run: Run, deps: RunDeps, node: RunNode, phase: Phase, work: 
 }
 class StopError extends Error {}
 
+/** Marks a VM moved the moment it lands, so the run shows it then, not when its batch ends (ADR 0045, A5). */
+const landed = (run: Run, deps: RunDeps, vms: RunVm[]) => (id: number, on: string) => {
+  const vm = vms.find((v) => v.id === id);
+  if (!vm) return;
+  vm.state = "moved";
+  vm.on = on;
+  deps.save(run);
+};
+
 /**
  * Read again right before the restart or upgrade: a guest may have arrived during the moves or the install (#49).
  * Anything running there that wasn't shut down for it is moved off; one that won't move stops the node here.
  */
-async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted" | "upgraded") {
+async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted" | "upgraded" | "shut down") {
   const late = (await deps.runningOn(node.name)).filter((g) => !node.vms.some((v) => v.id === g.id && v.state === "off"));
   if (!late.length) return;
   for (const g of late) if (!node.vms.some((v) => v.id === g.id)) node.vms.push({ ...g, choice: "move", state: "waiting", note: "arrived during the run" });
@@ -196,6 +234,7 @@ async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted
   const result = await deps.moveOff(
     node.name,
     lateVms.map((v) => v.id),
+    landed(run, deps, lateVms),
   );
   for (const vm of lateVms) {
     const on = result.went[vm.id];
@@ -263,6 +302,7 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
               result = await deps.moveOff(
                 node.name,
                 moving.map((v) => v.id),
+                landed(run, deps, moving),
               );
             } catch (err) {
               for (const vm of moving) vm.state = "failed";
@@ -308,6 +348,21 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             if (r.left === null) throw new Error(`BossMox couldn't confirm the updates installed on ${node.name}, so it wasn't restarted.`);
             if (r.left > 0) throw new Error(`${r.left} ${r.left === 1 ? "update is" : "updates are"} still waiting on ${node.name} after the install, so it wasn't restarted.`);
           });
+        }
+        if (node.shutdown) {
+          // Nothing comes home and nothing starts: the node stays off, and what was shut down stays off with it.
+          await step(run, deps, node, "shuttingdown", async () => {
+            await moveLate(run, deps, node, "shut down");
+            if (!deps.powerOff) throw new Error("This BossMox can't shut nodes down.");
+            await deps.powerOff(node.name, () => {
+              rebootAsked = true;
+            });
+          });
+          for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `off with ${node.name}: start it once the node is back`;
+          node.phase = "done";
+          node.note = `${node.name} is off.${node.vms.some((v) => v.state === "moved") ? " The guests that moved stay where they went: once it's on again, Move everything back on its Overview brings them home." : ""}`;
+          deps.save(run);
+          continue;
         }
         if (node.restart) {
           if (!node.upgrade)
@@ -360,6 +415,11 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           }
         }
         node.phase = "done";
+        if (node.restartLater) {
+          node.note = `Installed. ${node.name} needs a restart to finish, and BossMox runs on it with no other node to move to, so the restart is yours to start: BossMox goes away for about two minutes and comes back by itself.`;
+          deps.save(run);
+          continue;
+        }
         node.note = node.vms.some((v) => v.state === "failed")
           ? `Done, but not everything started: ${node.vms
               .filter((v) => v.state === "failed")
@@ -374,11 +434,20 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         // looked at the node, and each says so.
         if (node.phase === "upgrading" && rebootAsked)
           for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `still off: ${node.name} restarted but didn't pass its checks; start it once the node looks right`;
+        // Asked to switch off, but not seen off: what was shut down for it stays off, and says why (review 0.3.3 N L5).
+        else if (node.phase === "shuttingdown" && rebootAsked)
+          for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `still off: ${node.name} was asked to shut down; start it once the node is back`;
         // Packages part way to the new version, no restart: the node isn't as it was, so nothing starts on it by itself.
         else if (node.phase === "upgrading" && packagesTouched)
           for (const vm of node.vms.filter((v) => v.state === "off"))
             vm.note = `still off: the upgrade of ${node.name} stopped after its packages began installing; start it once the node looks right`;
-        if (node.phase === "emptying" || node.phase === "installing" || (node.phase === "restarting" && !rebootAsked) || (node.phase === "upgrading" && !rebootAsked && !packagesTouched)) {
+        if (
+          node.phase === "emptying" ||
+          node.phase === "installing" ||
+          (node.phase === "restarting" && !rebootAsked) ||
+          (node.phase === "shuttingdown" && !rebootAsked) ||
+          (node.phase === "upgrading" && !rebootAsked && !packagesTouched)
+        ) {
           for (const vm of node.vms.filter((v) => v.state === "off")) {
             try {
               await deps.start(node.name, vm);

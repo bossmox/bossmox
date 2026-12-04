@@ -12,6 +12,7 @@ import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
 import { KEEP_FREE_CHOICES } from "../preferences.js";
+import { moveLimitMb } from "../recommended.js";
 import { buildMovePlan, buildRebootPlan, buildTaskLog, section, taskView, type RawBackupStorage, type RawMovePrecondition, type RawTask, type RawTaskStatus } from "../server-detail.js";
 import type { Session } from "../auth.js";
 import type { RawStorage, RouteContext } from "../server.js";
@@ -50,6 +51,12 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/task": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";
       const upid = params.get("task") ?? "";
+      // A single HA move BossMox follows itself (review 0.3.3 G M3): the same shape as a task, for the same window.
+      if (/^bossmox-move-[a-z0-9]+-\d+$/.test(upid)) {
+        const view = jobs.singleMove(session, upid);
+        if (view?.finished) cache.delete(session);
+        return view ? json(res, 200, view) : json(res, 404, { error: "BossMox doesn't know that move." });
+      }
       if (!NODE_NAME.test(name) || !UPID.test(upid)) return json(res, 400, { error: "That task isn't valid." });
       const base = `/nodes/${encodeURIComponent(name)}/tasks/${encodeURIComponent(upid)}`;
       // The whole log is only for someone reading it. Following a running task needs just the end.
@@ -253,21 +260,36 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       ]);
       return json(res, 200, { ...buildRebootPlan(active, storages, evacuate.problems), evacuate });
     },
+    // Read with the viewer's own sign-in: one that can't read the cluster's options gets nothing (ADR 0045, A8).
+    // What Keep this address would write, for its confirm (#35), read with the viewer's own sign-in.
+    "/api/own-address": async (_route, session, _params, _req, res) => {
+      return json(res, 200, { address: c.ownAddressFromDhcp() === true ? ((await c.ownAddressFor(session)) ?? null) : null });
+    },
+    "/api/move-limit": async (_route, session, _params, _req, res) => {
+      const options = await pve.get<{ bwlimit?: unknown }>("/cluster/options", session.ticket).catch(() => null);
+      return json(res, 200, { mb: options ? moveLimitMb(options) : null });
+    },
     "/api/run": async (_route, session, _params, _req, res) => {
       return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)) });
     },
     "/api/run-plan": async (_route, session, params, _req, res) => {
       const asked = params.get("kind");
-      const kind = asked === "restart" ? "restart" : asked === "upgrade" ? "upgrade" : "update";
+      const kind = asked === "restart" ? "restart" : asked === "upgrade" ? "upgrade" : asked === "shutdown" ? "shutdown" : "update";
       const name = params.get("server") ?? "";
-      if (kind === "restart" && !NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      if ((kind === "restart" || kind === "shutdown") && !NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const only = params.get("only") ?? "";
-      if (only && (kind !== "upgrade" || !NODE_NAME.test(only))) return json(res, 400, { error: "That server name isn't valid." });
+      if (only && ((kind !== "upgrade" && kind !== "update") || !NODE_NAME.test(only))) return json(res, 400, { error: "That server name isn't valid." });
       // Keep free for this run only, to see the plan with it; starting it checks the permission (ADR 0044).
       const keepAsked = params.get("keep");
       const keep = keepAsked === null ? undefined : Number(keepAsked);
       if (keep !== undefined && !KEEP_FREE_CHOICES.includes(keep)) return json(res, 400, { error: "That Keep free value isn't one of the choices." });
       return json(res, 200, await jobs.runPlan(session, kind, name, [], only, keep));
+    },
+    // What Restart now's confirm lists after a one-node update (review 0.3.3 N M4).
+    "/api/restart-now": async (_route, session, params, _req, res) => {
+      const name = params.get("server") ?? "";
+      if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      return json(res, 200, await jobs.restartNowView(session, name));
     },
     "/api/moves": async (_route, session, _params, _req, res) => {
       // Only what's still where BossMox left it can go home; the rest was moved by someone since.
@@ -280,7 +302,21 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
           .map(([node, a]) => [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: a.at, guests: stillAway(jobs.moveRecord, node, where) }] as const)
           .filter(([, a]) => a.guests.length > 0),
       );
-      return json(res, 200, { away, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
+      // Nodes down on purpose (ADR 0045): BossMox's record, plus any node Proxmox has in maintenance that it didn't record.
+      const [down, maint] = await Promise.all([jobs.downOnPurpose(session.ticket), jobs.haMaintenance(session.ticket)]);
+      // Only nodes this person can see (R11, review 0.3.3 N L8, G M2).
+      const sees = new Set(data.nodes.map((n) => n.name));
+      const downView: Record<string, { why: string; by: string | null; at: number | null }> = {};
+      for (const [node, d] of down) if (sees.has(node)) downView[node] = { why: d.why, by: admin || d.by === session.username ? d.by : "Someone else", at: d.at };
+      for (const node of maint ?? []) if (sees.has(node)) downView[node] ??= { why: "maintenance", by: null, at: null };
+      // Guests a restart or shutdown left off (review 0.3.3 G M5): only the ones this person can see, on nodes they see.
+      const seesGuest = new Set(data.vms.map((v) => v.id));
+      const leftOff: Record<string, { why: string; by: string; at: number; guests: { id: number; name: string }[] }> = {};
+      for (const [node, l] of Object.entries(await jobs.leftOffNow(session.ticket))) {
+        const guests = l.guests.filter((g) => seesGuest.has(g.id)).map((g) => ({ id: g.id, name: g.name }));
+        if (sees.has(node) && guests.length) leftOff[node] = { why: l.why, by: admin || l.by === session.username ? l.by : "Someone else", at: l.at, guests };
+      }
+      return json(res, 200, { away, down: downView, leftOff, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
     },
     "/api/server": async (_route, session, params, _req, res) => {
       const name = params.get("name") ?? "";

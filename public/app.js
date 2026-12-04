@@ -478,6 +478,8 @@ function healthFix(f) {
       return b(`data-movefix="1"`);
     case "ha-policy":
       return b(`data-hapolicy="1"`);
+    case "keep-address":
+      return b(`data-keepaddr="1"`);
     case "leftover":
       return b(`data-leftover="1"`);
     case "ha-recover":
@@ -2086,7 +2088,8 @@ function renderServerDetail() {
   box.innerHTML = `
     <div class="head"><div><h2>${esc(S.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
-      <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button></div></div>
+      <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${S.moves?.down?.[S.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(S.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(S.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
+    ${downLine(S.server)}${leftOffLine(S.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],
       ["updates", d?.updates?.total ? `Updates (${d.updates.total})` : "Updates"],
@@ -2657,6 +2660,27 @@ const closeDialog = () => {
   if (S.taskRunning) return;
   $("#scrim").classList.remove("on");
 };
+// #35: the confirm shows exactly what the server read and will write, the VM it changes, and how to undo it.
+async function confirmKeepAddress() {
+  const a = await signal("api/own-address")
+    .then((r) => r.address)
+    .catch(() => null);
+  if (a?.state !== "fix")
+    return dialog(
+      `<h3>Keep this address</h3><p>BossMox couldn't read its own address or its VM just now. Try again in a moment.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`,
+    );
+  return confirmAction(
+    "Keep this address?",
+    `BossMox will keep ${a.address}, gateway ${a.gateway}${a.dns?.length ? `, DNS ${a.dns.join(" and ")}` : ""}. This is saved in the cloud-init settings of VM ${a.vm.id} (${a.vm.name}) on ${a.vm.node}. Nothing changes now: it applies the next time that VM starts. Reserving the address in your router as well is the safe choice: if it's inside the router's DHCP range, the router could hand it to another device. On that start the VM also gets a new SSH host key, because cloud-init treats new settings as a new machine; if you SSH to it, your computer will warn that the key changed. To undo it, in Proxmox open VM ${a.vm.id}'s Cloud-Init tab, set IP Config back to DHCP and choose Regenerate Image.`,
+    "Keep this address",
+    () =>
+      runAction("keep-address", onlineNodes()[0], "Saving", { confirm: String(a.vm.id) }, async () => {
+        S.healthChecks = null;
+        S.healthAgain = true;
+        await loadHealthCheck();
+      }),
+  );
+}
 function confirmAction(title, line, label, run, danger = false) {
   S.pending = run;
   dialog(
@@ -2777,7 +2801,7 @@ function jobRows(job, home) {
       waiting: job.running ? "Waiting its turn" : "Not moved",
     })[g.state];
   const dot = (g) => (g.state === "done" ? "running" : g.state === "failed" || g.state === "stayed" || (!job.running && g.state === "waiting") ? "warn" : "busy");
-  return job.guests.map((g) => `<div class="snap"><div>${esc(g.name)}</div><span class="state"><span class="dot ${dot(g)}"></span>${esc(word(g))}</span></div>`).join("");
+  return job.guests.map((g) => `<div class="snap"><div>${esc(g.name)}${moveMeter(g)}</div><span class="state"><span class="dot ${dot(g)}"></span>${esc(word(g))}</span></div>`).join("");
 }
 /** Follows a move job started from a node's Overview until it ends. */
 async function followMoves(id, title) {
@@ -2812,6 +2836,46 @@ async function followMoves(id, title) {
  * Empty this node (ADR 0044): every running guest moved to other nodes, nothing restarted, for maintenance. The plan
  * comes from the run planner, so it's the same room rules and the same answer about BossMox itself.
  */
+/** Guests a restart or shutdown of this node left off (review 0.3.3 G M5), with Start. */
+function leftOffLine(server) {
+  const l = S.moves?.leftOff?.[server];
+  if (!l?.guests?.length) return "";
+  const n = l.guests.length;
+  return `<div class="advice"><div><b>${n === 1 ? "1 guest" : `${n} guests`} left off when ${esc(server)} ${l.why === "restart" ? "restarted" : "shut down"}</b>${esc(l.guests.map((g) => g.name).join(", "))}: ${n === 1 ? "it doesn't" : "they don't"} start by ${n === 1 ? "itself" : "themselves"}.</div><button class="btn" data-startleft="${esc(server)}">Start ${n === 1 ? "it" : "them"}</button></div>`;
+}
+/** Restart now after a one-node update (ADR 0045, review 0.3.3 N M4): names what won't come back by itself first. */
+async function confirmRestartNow(server) {
+  const v = await signal(`api/restart-now?server=${encodeURIComponent(server)}`).catch((err) => ({ problem: err.message || "BossMox couldn't check the node just now. Try again." }));
+  if (v.problem) return dialog(`<h3>Restart ${esc(server)} now?</h3><p class="loginerr">${esc(v.problem)}</p>${closeRow}`);
+  const left = v.guests?.length
+    ? `<p>These don't start by themselves, so they stay off after the restart: <b>${esc(v.guests.join(", "))}</b>. BossMox lists them on ${esc(server)}'s Overview with Start.</p>`
+    : "<p>Every guest on it starts again by itself.</p>";
+  dialog(`<h3>Restart ${esc(server)} now?</h3><p>Every guest on ${esc(server)} stops while it restarts, BossMox included. BossMox comes back by itself in about two minutes; reload this page then.</p>${left}
+      <label class="field restartname"><span>Type reboot to restart</span><input id="rname" data-word="reboot" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-rebootgo="${esc(server)}" disabled>Restart ${esc(server)}</button></div>`);
+  $("#rname").focus();
+}
+/** A node down on purpose (ADR 0045): what it is, since when, and by whom when this person may see that. */
+function downLine(server) {
+  const d = S.moves?.down?.[server];
+  if (!d) return "";
+  const who = d.by ? ` by ${esc(d.by)}` : "";
+  const when = d.at ? `, ${esc(new Date(d.at).toLocaleString())}` : "";
+  return d.why === "maintenance"
+    ? `<div class="advice"><div><b>In maintenance${who}${when}</b>Proxmox's HA keeps its guests off this node. Runs on the other nodes go on without it while the cluster keeps its majority.</div></div>`
+    : `<div class="advice"><div><b>Shut down on purpose${who}${when}</b>Runs on the other nodes go on without it while the cluster keeps its majority.</div></div>`;
+}
+/** Mark a node down for maintenance, or end it (ADR 0045). Confirmed with the node's name. */
+function askMaintenance(server, on) {
+  const word = server.toLowerCase();
+  const how = on
+    ? `Proxmox's HA maintenance mode moves the guests HA looks after off ${esc(server)} by itself, and keeps them off until maintenance ends. Guests HA doesn't look after have to be off it first: Empty this node moves them. Runs on the other nodes go on without it while the cluster keeps its majority. Only root@pam can do this, because Proxmox only takes it from a root console.`
+    : `HA brings back the guests it moved off ${esc(server)} by itself. Guests that Empty this node moved come back with Move everything back.`;
+  dialog(`<h3>${on ? `Put ${esc(server)} in maintenance?` : `End maintenance on ${esc(server)}?`}</h3><p>${how}</p>
+    <label class="field restartname"><span>Type ${esc(word)} to confirm</span><input id="rname" data-word="${esc(word)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-maintgo="${on ? "on" : "off"}:${esc(server)}" disabled>${on ? "Start maintenance" : "End maintenance"}</button></div>`);
+  $("#rname").focus();
+}
 async function openEmptyNode(server) {
   dialog(`<h3>Planning how to empty ${esc(server)}</h3><p>Reading what runs there and where it can go. This only reads.</p>`);
   let plan;
@@ -2877,6 +2941,7 @@ const PHASE_WORDS = {
   emptying: "Moving and shutting down",
   installing: "Installing updates",
   restarting: "Restarting",
+  shuttingdown: "Shutting down",
   // The steps under the node say which part (ADR 0044); this word only names the stage.
   upgrading: "Upgrading",
   starting: "Starting guests again",
@@ -2884,6 +2949,31 @@ const PHASE_WORDS = {
   done: "Done",
   failed: "Stopped here",
 };
+/** Bytes the way Proxmox writes them, in binary units (ADR 0045, A4). */
+function binSize(n) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = Number(n) || 0;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+/** A moving guest's meter: a bar from its percent, then each disk, memory sent and speed (ADR 0045, A4). */
+function moveMeter(g) {
+  if (g?.state !== "moving") return "";
+  const p = g.progress ?? {};
+  const bits = [];
+  for (const d of p.disks ?? []) if (Number(d.total) > 0) bits.push(`${d.drive}: ${binSize(d.done)} of ${binSize(d.total)}`);
+  if (Number.isFinite(p.sent)) bits.push(`memory: ${binSize(p.sent)} sent`);
+  if (Number(p.speed) > 0) bits.push(`${binSize(p.speed)}/s`);
+  const pct = Number.isFinite(g.percent) ? Math.max(0, Math.min(100, g.percent)) : null;
+  const bar = pct === null ? "" : `<div class="meter" role="progressbar" aria-label="Moved" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>`;
+  return bar || bits.length ? `${bar}${bits.length ? `<small>${esc(bits.join(" · "))}</small>` : ""}` : "";
+}
+/** The move job's entry for a guest of the run while it's the one moving. */
+const runMoving = (id) => (S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null);
 /** A guest's move percent from the move job, when it's the one moving (ADR 0044). */
 function movingPercent(id) {
   const g = S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null;
@@ -2896,7 +2986,7 @@ function vmWords(v, running = true) {
       moving: `Moving${movingPercent(v.id)}`,
       moved: `On ${v.on ?? "another node"}`,
       stopping: "Shutting down",
-      off: "Off for the restart",
+      off: S.run?.kind === "shutdown" ? "Off" : "Off for the restart",
       starting: "Starting",
       started: "Running again",
       home: "Back home",
@@ -2912,8 +3002,8 @@ async function openRunStart(kind, server = "", only = "", keep = undefined) {
   S.taskRunning = true;
   try {
     if (kind === "update") {
-      const names = onlineNodes();
-      dialog(`<h3>Checking every node for updates</h3><p>This looks for new updates. It doesn't install anything.</p>`);
+      const names = only ? [only] : onlineNodes();
+      dialog(`<h3>Checking ${only ? esc(only) : "every node"} for updates</h3><p>This looks for new updates. It doesn't install anything.</p>`);
       await Promise.all(
         names.map(async (n) => {
           const res = await post("api/action/check-updates", { server: n });
@@ -2924,12 +3014,12 @@ async function openRunStart(kind, server = "", only = "", keep = undefined) {
         }),
       );
     } else if (kind === "upgrade") dialog(`<h3>Planning the upgrade</h3><p>Reading each node's version and what runs on it.</p>`);
-    else dialog(`<h3>Planning the restart of ${esc(server)}</h3><p>Reading what runs there and where it can go.</p>`);
+    else dialog(`<h3>Planning the ${kind === "shutdown" ? "shutdown" : "restart"} of ${esc(server)}</h3><p>Reading what runs there and where it can go.</p>`);
     const [plan, reboot] = await Promise.all([
       signal(
-        `api/run-plan?kind=${kind}${kind === "restart" ? `&server=${encodeURIComponent(server)}` : ""}${only ? `&only=${encodeURIComponent(only)}` : ""}${keep !== undefined ? `&keep=${keep}` : ""}`,
+        `api/run-plan?kind=${kind}${kind === "restart" || kind === "shutdown" ? `&server=${encodeURIComponent(server)}` : ""}${only ? `&only=${encodeURIComponent(only)}` : ""}${keep !== undefined ? `&keep=${keep}` : ""}`,
       ),
-      kind === "restart" ? signal(`api/reboot-plan?server=${encodeURIComponent(server)}`).catch(() => null) : null,
+      kind === "restart" || kind === "shutdown" ? signal(`api/reboot-plan?server=${encodeURIComponent(server)}`).catch(() => null) : null,
     ]);
     S.taskRunning = false;
     drawRunStart(kind, server, plan, reboot, only, keep);
@@ -2946,7 +3036,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   const blocked = [...plan.blocked, ...busy];
   if (blocked.length)
     return dialog(
-      `<h3>Not ready</h3>${blocked.map((b) => `<p class="loginerr">${esc(b)}</p>`).join("")}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn" data-runagain="${esc(again)}">Check again</button></div>`,
+      `<h3>Not ready</h3>${blocked.map((b) => `<p class="loginerr">${esc(b)}</p>`).join("")}${kind === "update" && only ? `<p class="meta">Proxmox's updater window still works for ${esc(only)}: it installs only, without moving guests or restarting.</p>` : ""}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${kind === "update" && only ? `<button class="btn" data-updaterwin="${esc(only)}">Proxmox's updater window</button>` : ""}<button class="btn" data-runagain="${esc(again)}">Check again</button></div>`,
     );
   const skipped = (plan.notChecked ?? [])
     .map(
@@ -2955,6 +3045,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     )
     .join("");
   if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${closeRow}`);
+  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${closeRow}`);
   if (!plan.nodes.length)
     return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${closeRow}`);
   const to = plan.nodes[0]?.upgrade?.to;
@@ -2964,30 +3055,39 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     const opts = [
       v.canMove ? `<option value="move" ${v.choice === "move" ? "selected" : ""}>Move${v.to ? ` to ${esc(v.to)}` : ""}</option>` : "",
       v.discSlots.length ? `<option value="eject">Eject its disc, then move</option>` : "",
-      `<option value="shutdown" ${v.choice === "shutdown" ? "selected" : ""}>Shut down, start again after</option>`,
+      `<option value="shutdown" ${v.choice === "shutdown" ? "selected" : ""}>${kind === "shutdown" ? "Shut down, stays off with the node" : "Shut down, start again after"}</option>`,
     ].join("");
     return `<select data-vmchoice="${v.id}" aria-label="What to do with ${esc(v.name)}">${opts}</select>`;
   };
   const row = (v) => `<div class="snap"><div>${esc(v.name)}${!v.canMove && !v.self ? `<small>${esc(v.why)}</small>` : ""}</div>${pick(v)}</div>`;
   const nodeBlock = (n) =>
-    `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${kind === "update" ? `<small>${n.updates} ${n.updates === 1 ? "update" : "updates"}${n.version ? `, version ${esc(n.version)}` : ""}</small>` : kind === "upgrade" ? `<small>${n.upgrade?.finishing ? `Packages on Proxmox VE ${esc(n.version ?? "")} already, not restarted yet: BossMox finishes it` : `Proxmox VE ${esc(n.version ?? "")} to ${esc(String(n.upgrade?.to ?? ""))}`}</small>` : ""}</div><span class="state">${kind === "upgrade" ? (n.vms.length ? "Upgrades and restarts" : "Upgrades and restarts, nothing running") : n.restart ? (n.vms.length ? "Restarts" : "Restarts, nothing running") : "No restart needed"}</span></div>${n.vms.map(row).join("")}</div>`;
+    `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${kind === "update" ? `<small>${n.updates} ${n.updates === 1 ? "update" : "updates"}${n.version ? `, version ${esc(n.version)}` : ""}</small>` : kind === "upgrade" ? `<small>${n.upgrade?.finishing ? `Packages on Proxmox VE ${esc(n.version ?? "")} already, not restarted yet: BossMox finishes it` : `Proxmox VE ${esc(n.version ?? "")} to ${esc(String(n.upgrade?.to ?? ""))}`}</small>` : ""}</div><span class="state">${kind === "shutdown" ? (n.vms.length ? "Shuts down" : "Shuts down, nothing running") : kind === "upgrade" ? (n.vms.length ? "Upgrades and restarts" : "Upgrades and restarts, nothing running") : n.restartLater ? "Installs, then you restart it" : n.restart ? (n.vms.length ? "Restarts" : "Restarts, nothing running") : "No restart needed"}</span></div>${n.restartLater ? `<p class="meta">BossMox runs on ${esc(n.name)}, the only node, so nothing can move off it. BossMox installs the updates and leaves its guests running. It then offers Restart now as a separate step, when it suits you: everything on the node stops while it restarts, BossMox included, for about two minutes.</p>` : ""}${n.vms.map(row).join("")}</div>`;
   const how =
     kind === "upgrade"
       ? `${plan.nodes.length === 1 ? `BossMox upgrades ${esc(plan.nodes[0].name)} on its own.` : "BossMox upgrades one node at a time, in this order."} For each node it moves or shuts down each running VM and container as chosen below, switches the node's update sources, runs Proxmox's checker, installs Proxmox VE ${esc(String(to ?? ""))}, checks again, pins the port names and restarts it. Once it's back on the new version, it starts what it shut down and brings the rest home. Guests never move from a node on the new version to one on the old. Each node takes 10 to 30 minutes. Stop lets the node under way finish its upgrade and start what it shut down, then ends the run. Guests it moved stay where they are: Move everything back on a node's Overview brings them home. It runs on the BossMox server: you can close this window, and follow it from any browser.`
-      : kind === "update"
-        ? "BossMox updates one node at a time, in this order. For a node that restarts, it moves or shuts down each running VM and container as chosen below, installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser."
-        : "BossMox moves or shuts down each running VM and container as chosen below, restarts the node, then starts what it shut down and brings the rest home. It runs on the BossMox server: you can close this window, and follow it from any browser.";
+      : kind === "update" && only
+        ? `BossMox updates ${esc(only)} on its own. If it needs a restart, BossMox first moves or shuts down each running VM and container as chosen below, then installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser.`
+        : kind === "update"
+          ? "BossMox updates one node at a time, in this order. For a node that restarts, it moves or shuts down each running VM and container as chosen below, installs, restarts, starts what it shut down and brings the rest home. Config files you've changed keep your version. It runs on the BossMox server: you can close this window, and follow it from any browser."
+          : kind === "shutdown"
+            ? `BossMox moves or shuts down each running VM and container as chosen below, then shuts ${esc(server)} down and waits until the cluster lists it as off. It stays off: nothing comes back by itself. What was shut down stays off with it, and what moved stays where it went until you choose Move everything back on its Overview, once it's on again. It runs on the BossMox server: you can close this window, and follow it from any browser.`
+            : "BossMox moves or shuts down each running VM and container as chosen below, restarts the node, then starts what it shut down and brings the rest home. It runs on the BossMox server: you can close this window, and follow it from any browser.";
   // One node is confirmed with its name, like every other action on one object (ADR 0044).
-  const word = only ? only.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
-  dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : `Restart ${esc(server)}?`}</h3>
+  const word = only ? only.toLowerCase() : kind === "shutdown" ? server.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
+  dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : kind === "shutdown" ? `Shut down ${esc(server)}?` : `Restart ${esc(server)}?`}</h3>
     <p>${how}</p>${skipped}
     ${restarts.some((n) => n.vms.length) ? `<p class="meta">${plan.moveBatch > 1 ? `Moves run up to ${plan.moveBatch} at a time.` : plan.moveShared ? "Moves run one at a time: they share the cluster heartbeat's only network. Health check says how to give them their own." : "Moves run one at a time."}</p>` : ""}
     ${plan.nodes.map(nodeBlock).join("")}
     ${restarts.some((n) => n.vms.length) ? keepFreeField(again, keep ?? keepFree()) : ""}
-    ${kind !== "restart" && !plan.keepsMajority && restarts.length ? `<div class="advice" style="margin-top:12px"><div><b>This cluster has only ${plan.votes} votes</b>Everything keeps running, but nothing can be started, stopped or changed while a node restarts.</div></div>` : ""}
-    ${kind === "restart" && reboot?.backupStorages?.length && restarts[0]?.vms.length ? `<div class="restartbackup"><select id="rstore" aria-label="Backup storage" data-bkwarn="${esc(server)}">${reboot.backupStorages.map((s) => poolOption(server, s)).join("")}</select><button class="btn" data-backup="${esc(server)}">Back up first</button></div>${backupWarnLine(server, reboot.backupStorages[0].name)}` : ""}
+    ${kind !== "restart" && kind !== "shutdown" && !plan.keepsMajority && restarts.length ? `<div class="advice" style="margin-top:12px"><div><b>This cluster has only ${plan.votes} votes</b>Everything keeps running, but nothing can be started, stopped or changed while a node restarts.</div></div>` : ""}
+    ${(kind === "restart" || kind === "shutdown") && reboot?.backupStorages?.length && restarts[0]?.vms.length ? `<div class="restartbackup"><select id="rstore" aria-label="Backup storage" data-bkwarn="${esc(server)}">${reboot.backupStorages.map((s) => poolOption(server, s)).join("")}</select><button class="btn" data-backup="${esc(server)}">Back up first</button></div>${backupWarnLine(server, reboot.backupStorages[0].name)}` : ""}
+    ${
+      plan.needsRoot
+        ? `<div class="advice"><div><b>Installing needs root@pam</b>Proxmox gives every other account a login prompt on the node's console, so BossMox can't install with your sign-in. Type root@pam's password to use it for this run only: BossMox trades it for a root sign-in at once and keeps that in memory until the run ends. The password itself isn't kept or saved.${only ? ` Or use Proxmox's updater window instead: it installs only, without moving guests or restarting.` : ""}<label class="field"><span>root@pam's password</span><input id="rootpw" type="password" autocomplete="new-password"></label><p class="loginerr" id="rootpwerr" hidden>Type root@pam's password first${only ? ", or use Proxmox's updater window" : ""}.</p></div>${only ? `<button class="btn" data-updaterwin="${esc(only)}">Proxmox's updater window</button>` : ""}</div>`
+        : ""
+    }
     <label class="field restartname"><span>Type ${esc(only || word)} to start</span><input id="rname" data-word="${esc(word)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-runstart="1" disabled>${kind === "upgrade" ? "Start upgrading" : kind === "update" ? "Start updating" : `Restart ${esc(server)}`}</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-runstart="1" disabled>${kind === "upgrade" ? "Start upgrading" : kind === "update" ? "Start updating" : kind === "shutdown" ? `Shut down ${esc(server)}` : `Restart ${esc(server)}`}</button></div>`);
   S.restart = { server, guests: restarts.flatMap((n) => n.vms) };
   $("#rname").focus();
 }
@@ -2996,15 +3096,24 @@ async function startRun() {
   if (!kind) return;
   const choices = Object.fromEntries([...document.querySelectorAll("[data-vmchoice]")].map((s) => [s.dataset.vmchoice, s.value]));
   const confirm = $("#rname").value;
+  // Root's password for this run (ADR 0045, R13): read once, sent once, never kept in the page's state.
+  const rootField = $("#rootpw");
+  const rootPassword = rootField ? rootField.value : "";
+  if (rootField && !rootPassword) {
+    $("#rootpwerr").hidden = false;
+    return rootField.focus();
+  }
+  if (rootField) rootField.value = "";
   dialog(`<h3>Starting</h3><p>${Object.values(choices).includes("eject") ? "Taking the chosen discs out, then checking" : "Checking"} the plan once more.</p>`);
   try {
     const res = await post("api/action/run-start", {
-      server: kind === "restart" ? server : onlineNodes()[0],
+      server: kind === "restart" || kind === "shutdown" ? server : onlineNodes()[0],
       kind,
       choices,
       confirm,
       ...(only ? { only } : {}),
       ...(keep !== undefined && keep !== keepFree() ? { keepFreePct: keep } : {}),
+      ...(rootPassword ? { rootPassword } : {}),
     });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
@@ -3019,6 +3128,10 @@ async function startRun() {
 async function openRun() {
   S.runView = (S.runView ?? 0) + 1;
   const me = S.runView;
+  // Once per window: the cluster's own move speed limit, if this account may read it (ADR 0045, A8).
+  S.moveLimit = await signal("api/move-limit")
+    .then((r) => r.mb ?? null)
+    .catch(() => null);
   for (;;) {
     try {
       S.run = (await signal("api/run")).run;
@@ -3034,7 +3147,10 @@ async function openRun() {
     renderHealth();
     if (!S.run?.running) {
       await refresh();
-      return loadMoves().catch(() => {});
+      await loadMoves().catch(() => {});
+      // Drawn again with the move record, so what's still away shows (ADR 0045, A7).
+      if (me === S.runView && S.run) drawRun(S.run);
+      return;
     }
     await wait(3000);
   }
@@ -3089,7 +3205,9 @@ function drawRun(run) {
         ? run.nodes.length === 1
           ? `Updating ${run.nodes[0].name}`
           : `Updating ${run.nodes.length} nodes`
-        : `Restarting ${run.nodes[0]?.name ?? ""}`;
+        : run.kind === "shutdown"
+          ? `Shutting down ${run.nodes[0]?.name ?? ""}`
+          : `Restarting ${run.nodes[0]?.name ?? ""}`;
   const title = run.running
     ? what
     : run.error
@@ -3098,7 +3216,9 @@ function drawRun(run) {
         ? `Upgraded to Proxmox VE ${to ?? ""}`
         : run.kind === "update"
           ? "Updated"
-          : `${run.nodes[0]?.name ?? ""} restarted`;
+          : run.kind === "shutdown"
+            ? `${run.nodes[0]?.name ?? ""} is off`
+            : `${run.nodes[0]?.name ?? ""} restarted`;
   const kept = run.nodes.flatMap((n) => n.keptConfig.map((f) => `${n.name}: ${f}`));
   const stayed = run.nodes.flatMap((n) => n.vms.filter((v) => v.state === "stayed"));
   // A node a Stop left partway reads as stopped, not as the step it was in.
@@ -3108,23 +3228,36 @@ function drawRun(run) {
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
     ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(S.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
-    ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
+    ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
+    ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
-    ${run.running && run.nodes.length > 1 ? `<p class="meta">Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}. ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
+    ${run.running && S.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(S.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
+    ${run.running && run.nodes.length > 1 ? `<p class="meta">${run.current < 0 ? "A node you can't see is being worked on." : `Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}.`} ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
     ${run.nodes.map(nodeBlock).join("")}
     ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
     ${stayed.length ? `<p class="meta">Move everything back on a node's Overview tries again later.</p>` : ""}
+    ${!run.running ? stillAwayBlocks() : ""}
     ${kept.length ? `<p class="meta">Config files you'd changed kept your version. The new one from the update sits beside each as .dpkg-dist: ${esc(kept.join(", "))}.</p>` : ""}
-    <div class="row-end">${run.running && !run.stop ? `<button class="btn" data-runstop="1">Stop after this step</button>` : run.running ? `<button class="btn" disabled>Stopping after this step</button>` : ""}${!run.running && run.kind !== "restart" && run.nodes.some((n) => n.phase === "waiting") ? `<button class="btn primary" data-runagain="run:${esc(run.kind)}::${run.kind === "upgrade" && run.nodes.length === 1 ? esc(run.nodes[0].name) : ""}:${run.keepFreePct ?? ""}">Start again with the nodes not done</button>` : ""}<button class="btn" data-runclose="1">Close</button></div>`);
+    <div class="row-end">${run.running && !run.stop ? `<button class="btn" data-runstop="1">Stop after this step</button>` : run.running ? `<button class="btn" disabled>Stopping after this step</button>` : ""}${!run.running && run.kind !== "restart" && run.kind !== "shutdown" && run.nodes.some((n) => n.phase === "waiting") ? `<button class="btn primary" data-runagain="run:${esc(run.kind)}::${esc(run.only ?? (run.kind === "upgrade" && run.nodes.length === 1 ? run.nodes[0].name : ""))}:${run.keepFreePct ?? ""}">Start again with the nodes not done</button>` : ""}<button class="btn" data-runclose="1">Close</button></div>`);
+}
+/**
+ * After a run: every guest BossMox still has recorded as away, by home node, with Move everything back (ADR 0045, A7).
+ * From the move record the server already cut to what this viewer may see.
+ */
+function stillAwayBlocks() {
+  return Object.entries(S.moves?.away ?? {})
+    .filter(([, a]) => a?.guests?.length)
+    .map(([home, a]) => `<div class="advice"><div><b>Still away from ${esc(home)}</b>${esc(awayWords(a))}</div><button class="btn" data-moveback="${esc(home)}">Move everything back</button></div>`)
+    .join("");
 }
 /** A line on the desktop while a run is going, for any browser. */
 function runLine() {
   const r = S.run;
   if (!r?.running) return "";
   const n = r.nodes[r.current];
-  return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
+  return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const closeRow = `<div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`;
@@ -4595,11 +4728,25 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (d.restartserver) return openRunStart("restart", d.restartserver);
+  // Shut down a node (ADR 0045): the same plan as a restart, and the node stays off.
+  if (d.shutdownserver) return openRunStart("shutdown", d.shutdownserver);
   if (d.moveback) {
     closeDialog();
     return askMoveBack(d.moveback);
   }
   if (d.emptynode) return openEmptyNode(d.emptynode);
+  if (d.maint) {
+    const [on, server] = [d.maint.slice(0, d.maint.indexOf(":")), d.maint.slice(d.maint.indexOf(":") + 1)];
+    return askMaintenance(server, on === "on");
+  }
+  if (d.maintgo) {
+    const on = d.maintgo.startsWith("on:");
+    const server = d.maintgo.slice(d.maintgo.indexOf(":") + 1);
+    const confirm = $("#rname")?.value ?? "";
+    return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () =>
+      loadMoves().then(() => loadServer()),
+    );
+  }
   if (d.emptygo) {
     t.disabled = true;
     const server = d.emptygo;
@@ -4795,6 +4942,7 @@ document.addEventListener("click", (e) => {
         );
   }
   if (d.movefix) return moveFix();
+  if (d.keepaddr) return confirmKeepAddress();
   if (d.hapolicy) {
     return confirmAction(
       "Have HA move its guests before a node restarts?",
@@ -5024,7 +5172,7 @@ document.addEventListener("click", (e) => {
     const { v } = S.move;
     const target = $("#mtarget").value;
     S.move = null;
-    return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), type: v.type, target, confirm: String(v.id) }, () => refresh());
+    return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), name: v.name, type: v.type, target, confirm: String(v.id) }, () => refresh());
   }
   if (d.rolling) return openRunStart("update");
   if (d.pvenote) return d.pvenote === "ended" ? openWin("health") : openRunStart("update");
@@ -5061,6 +5209,12 @@ document.addEventListener("click", (e) => {
     S.runView = (S.runView ?? 0) + 1;
     return closeDialog();
   }
+  // The move speed limit lives in Settings: the run window closes first, the run carries on (ADR 0045, A8).
+  if (d.runsettings) {
+    S.runView = (S.runView ?? 0) + 1;
+    closeDialog();
+    return openWin("settings");
+  }
   if (d.runstop) {
     t.disabled = true;
     // Any node's name will do: while every node restarts there may be no online one (design review M6).
@@ -5080,7 +5234,7 @@ document.addEventListener("click", (e) => {
       `Back up ${S.restart.guests.length} on ${server}?`,
       `This saves a copy to ${storage}. They stay running, though they may feel slower while it runs.`,
       `Back up to ${storage}`,
-      () => runAction("back-up-guests", server, `Backing up ${server}`, { guests: ids, storage }, () => openRunStart("restart", server)),
+      () => runAction("back-up-guests", server, `Backing up ${server}`, { guests: ids, storage }, () => openRunStart(S.runStart?.kind === "shutdown" ? "shutdown" : "restart", server)),
     );
   }
   if (d.channel && d.channelserver) {
@@ -5100,15 +5254,29 @@ document.addEventListener("click", (e) => {
       runAction("check-updates", server, `Checking ${server} for updates`),
     );
   }
-  if (d.install) {
-    const server = d.install;
-    const n = S.detail?.updates?.total ?? 0;
+  // Install updates on one node is a run of that node alone (ADR 0045): moves, install, restart if needed, guests home.
+  if (d.install) return openRunStart("update", "", d.install);
+  // Proxmox's updater window, only where the run can't be used (Rocky 2026-12-03: "keep it for those two cases").
+  // The restart a one-node update left (ADR 0045): its own confirm, saying BossMox goes away with the node (R15).
+  if (d.rebootnow) return confirmRestartNow(d.rebootnow);
+  if (d.rebootgo) return runAction("restart-now", d.rebootgo, `Restarting ${d.rebootgo}`, { confirm: "reboot" }, () => refresh());
+  if (d.startleft) {
+    const server = d.startleft;
+    const l = S.moves?.leftOff?.[server];
+    if (!l) return;
     return confirmAction(
-      `Install ${n} updates on ${server}?`,
-      S.detail?.updates?.rebootNeeded
-        ? "This opens a terminal on the node and installs in the foreground. A restart will be needed afterward. You'll get one more chance to review the list."
-        : "This opens a terminal on the node and installs in the foreground. You'll get one more chance to review the list.",
-      `Open installer for ${server}`,
+      `Start ${l.guests.length === 1 ? l.guests[0].name : `these ${l.guests.length} guests`}?`,
+      `${l.guests.map((g) => g.name).join(", ")} on ${server}. Each is started and BossMox waits until Proxmox shows it running.`,
+      "Start",
+      () => runAction("start-left-off", server, "Starting", { confirm: server }, () => refresh()),
+    );
+  }
+  if (d.updaterwin) {
+    const server = d.updaterwin;
+    return confirmAction(
+      `Open Proxmox's updater on ${server}?`,
+      "It opens the node's own console, where you log in at its prompt and install by hand. It installs only: it doesn't move any guests off the node, and it doesn't restart it. Anything that needs a restart waits until you restart the node yourself.",
+      `Open the updater for ${server}`,
       () => openTerminal(server),
     );
   }

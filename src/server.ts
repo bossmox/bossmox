@@ -16,7 +16,7 @@ import { pickAddresses, snapshotFix, HardwareError } from "./hardware.js";
 import { networkInterfaces } from "node:os";
 import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
-import { buildHealth, type Leftover } from "./health.js";
+import { buildHealth, type HealthInput, type Leftover } from "./health.js";
 import { canChangeCluster, preferencesPath, seesAllGuestsFrom, readPreferences, scheduleWarnings, type Preferences } from "./preferences.js";
 import { settingsPath } from "./settings.js";
 import { movesPath } from "./moves.js";
@@ -70,6 +70,7 @@ import { createHeartbeat, nodeConsole } from "./heartbeat.js";
 import { getRoutes, type GetRoute } from "./routes/get.js";
 import { loadHelp } from "./help.js";
 import { HttpError } from "./http-error.js";
+import { addressView, keepAddress, ownNet, type AddressView } from "./keep-address.js";
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../public");
 /** Help articles, read once at startup (ADR 0044). The release carries docs/help beside public/. */
@@ -236,6 +237,8 @@ const ha = createHa({
 /** Moves and runs (ADR 0025, 0027), in their own module; the server hands them Proxmox and its settings. */
 const jobs = createJobs({
   pve,
+  rootForRun: (password, address, expiresAt) => sessions.rootForRun(password, address, expiresAt),
+  keepFresh: (s) => sessions.keepFresh(s),
   preferences: () => preferences,
   loadOverview: (ticket) => loadOverview(ticket),
   audit: (event, who, address, detail) => audit(event, who, address, detail),
@@ -542,6 +545,23 @@ function ownAddressFromDhcp(): boolean | null {
   }
 }
 
+/** What Keep this address would do, as this account sees it (#35). A failed read leaves the advice without a button. */
+async function ownAddressFor(session: Session): Promise<HealthInput["ownAddress"]> {
+  const net = ownNet();
+  if (typeof net === "string") return { state: "unknown" };
+  try {
+    const view = await addressView(pve, session.ticket, net);
+    return view ? addressState(view) : { state: "hidden" };
+  } catch {
+    return { state: "unknown" };
+  }
+}
+function addressState(view: AddressView): NonNullable<HealthInput["ownAddress"]> {
+  const vm = { id: view.vm.id, node: view.vm.node, name: view.vm.name };
+  if (view.vm.type === "lxc") return { state: "container", vm };
+  return { state: view.saved === "saved" ? "saved" : "fix", vm, address: `${view.net.address}/${view.net.prefix}`, gateway: view.net.gateway, dns: view.net.dns };
+}
+
 /** Everything the health check looks at (ADR 0017), asked in parallel. A part that can't be read is left out, not failed. */
 async function loadHealth(session: Session) {
   const t = session.ticket;
@@ -571,6 +591,8 @@ async function loadHealth(session: Session) {
   ]);
   const cluster = status.find((x) => x.type === "cluster");
   const names = new Map(data.vms.map((v) => [String(v.id), v.name]));
+  const ownDhcp = ownAddressFromDhcp();
+  const ownAddress = ownDhcp === true ? await ownAddressFor(session) : undefined;
   return buildHealth({
     nodes: data.nodes.map((n) => ({ name: n.name, online: n.online })),
     ...(cluster ? { cluster: { quorate: cluster.quorate === 1 } } : {}),
@@ -601,7 +623,8 @@ async function loadHealth(session: Session) {
       .sort((a, b) => (b.endtime ?? 0) - (a.endtime ?? 0))
       .map((x) => ({ node: x.node ?? "", guest: names.get(x.id ?? "") ?? "", at: x.endtime ?? 0 })),
     maps: maps.filter((m): m is NonNullable<typeof m> => m !== null),
-    ownDhcp: ownAddressFromDhcp(),
+    ownDhcp,
+    ...(ownAddress ? { ownAddress } : {}),
     ...(HAS_VERSION ? { update: { ...updates.state, running: `version ${SHORT_VERSION}` } } : {}),
   });
 }
@@ -757,6 +780,18 @@ const actionContext = {
   nodeDisks,
   overview,
   ownAddresses,
+  keepOwnAddress: async (session: Session, confirmed: number) => {
+    // Only offered while the VM takes its address from DHCP; a direct request can't skip that (review 0.3.3 L3).
+    if (ownAddressFromDhcp() !== true) throw new HttpError(400, "BossMox's address doesn't come from DHCP here, so there's nothing to keep.");
+    const net = ownNet();
+    if (typeof net === "string") throw new HttpError(400, net);
+    const view = await keepAddress(pve, session, net, confirmed, (v) =>
+      // Recorded as soon as Proxmox holds the change, naming the VM and what was written (L2).
+      audit("keep-address-written", session.username, "server", { node: v.vm.node, guest: v.vm.id, ipconfig: v.ipconfig }),
+    );
+    healthCache.delete(session);
+    return addressState(view);
+  },
   part,
   readOptions,
   rule,
@@ -834,16 +869,23 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
     const run = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : undefined;
     if (!run) return json(res, 404, { error: "BossMox doesn't have that action." });
     if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
-    const task = await run(name, session, body);
+    const task = await run(name, session, body, addressOf(req));
     // No task means it's already done, so nothing else will clear the old view of it.
     if (!task) cache.delete(session);
     // A run is recorded by what it is, not the node the request happened to name (review 0.3.2).
     const runDetail =
       action === "run-start"
-        ? { kind: text(body.kind, 12), ...(text(body.only, 64) ? { only: text(body.only, 64) } : {}), ...(body.keepFreePct !== undefined ? { keep: Number(body.keepFreePct) } : {}) }
+        ? {
+            kind: text(body.kind, 12),
+            ...(text(body.only, 64) ? { only: text(body.only, 64) } : {}),
+            ...(body.keepFreePct !== undefined ? { keep: Number(body.keepFreePct) } : {}),
+            // Only that root's password was typed, never the password itself (R13).
+            ...(body.rootPassword !== undefined ? { root: "this-run" } : {}),
+          }
         : {};
     audit(action, session.username, addressOf(req), {
-      node: action === "run-start" ? text(body.only, 64) || "cluster" : name,
+      // A shutdown names its node in the request: the audit says which one went off (review 0.3.3 S L6).
+      node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
     });
@@ -1009,6 +1051,8 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  ownAddressFor,
+  ownAddressFromDhcp,
   FULL_LOG,
   HEALTH_CACHE_MS,
   VERSION,

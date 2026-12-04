@@ -3,7 +3,8 @@ import { KINDS, type AlertKind } from "../alerts.js";
 import { RELEASES } from "../lifecycle.js";
 import { applyChannel, ChannelError } from "../update-channel.js";
 import { canChangeCluster, KEEP_FREE_CHOICES, writePreferences } from "../preferences.js";
-import { runMoveHome, runMoveOff } from "../moves.js";
+import { HA_MOVING, runMoveHome, runMoveOff } from "../moves.js";
+import { PveError } from "../pve.js";
 import { optionsForm, RecommendedError } from "../recommended.js";
 import { NODE_NAME, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -169,16 +170,45 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     "restart-server": async (name, who, body) => {
       // The browser only sends this after the person types "reboot", so a stray click can't restart a server.
       if (body.confirm !== "reboot") throw new HttpError(400, "The restart wasn't confirmed.");
+      // Not under a run or a move that's planning around this node (review 0.3.3 G M4).
+      const other = jobs.busy();
+      if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
       return pve.post<null>(`/nodes/${encodeURIComponent(name)}/status`, who, { command: "reboot" });
     },
-    "move-guest": (name, who, body) => {
+    // The restart a one-node update left (ADR 0045, review 0.3.3 N M4): checked and recorded on the server.
+    "restart-now": async (name, who, body) => {
+      if (body.confirm !== "reboot") throw new HttpError(400, "The restart wasn't confirmed.");
+      await jobs.restartNow(who, name);
+      return null;
+    },
+    // Start the guests a node's restart or shutdown left off (review 0.3.3 G M5). Confirmed with the node's name.
+    "start-left-off": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.startLeftOff(who, name);
+      return null;
+    },
+    "move-guest": async (name, who, body) => {
       const id = text(body.guest, 12);
       const target = text(body.target, 64);
       const type = body.type;
       if (!/^\d+$/.test(id) || !NODE_NAME.test(target) || (type !== "qemu" && type !== "lxc")) throw new HttpError(400, "That move request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "The move wasn't confirmed.");
+      // HA drops a move request for a guest it's still moving, without a word (lab 2026-12-04, 0.3.3 re-proof): refused
+      // here instead. If HA's status can't be read, the move goes ahead as before; the follow below still reports what
+      // happened. Only a lost sign-in stops it (fix review 0.3.3, F L).
+      const sid = `${type === "qemu" ? "vm" : "ct"}:${id}`;
+      const ha = await pve
+        .get<{ type?: string; sid?: string; state?: string }[]>("/cluster/ha/status/current", who.ticket)
+        .then((all) => all.find((e) => e.type === "service" && e.sid === sid))
+        .catch((err) => {
+          if (err instanceof PveError && err.status === 401) throw err;
+          return undefined;
+        });
+      if (ha?.state && HA_MOVING.has(ha.state)) throw new HttpError(409, "Proxmox's HA is still finishing a move of this guest. Try again in a minute.");
       const form: Record<string, string> = type === "qemu" ? { target, online: "1", "with-local-disks": "1" } : { target, restart: "1" };
-      return pve.post<string>(`/nodes/${encodeURIComponent(name)}/${type}/${id}/migrate`, who, form);
+      const upid = await pve.post<string>(`/nodes/${encodeURIComponent(name)}/${type}/${id}/migrate`, who, form);
+      // An HA guest's move is followed on the server through the real move (review 0.3.3 G M3).
+      return jobs.followSingleMove(who, name, { id: Number(id), name: text(body.name, 64) || `guest ${id}`, type, target }, upid);
     },
     "move-off": async (name, who, body) => {
       // Empty this node (ADR 0044): the browser sends this after the person has seen the plan and typed the node's name.
@@ -203,6 +233,25 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
         return (deps) => runMoveOff(jobs.moveRecord, deps, name, who.username, moves, batch, self?.id);
       });
     },
+    // Mark a node down for maintenance, and end it (ADR 0045): confirmed with the node's name, root@pam only (in jobs).
+    // #35: the request carries nothing to write; the server reads its own address (design review F M13).
+    "keep-address": async (_name, who, body) => {
+      // Confirmed with the VM id the confirm named, so the write can't land on another (review 0.3.3 L3).
+      const vm = Number(body.confirm);
+      if (!Number.isInteger(vm) || vm < 100) throw new HttpError(400, "It wasn't confirmed.");
+      await c.keepOwnAddress(who, vm);
+      return null;
+    },
+    "maintenance-on": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.startMaintenance(who, name);
+      return null;
+    },
+    "maintenance-off": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.endMaintenance(who, name);
+      return null;
+    },
     "move-home": async (name, who, body) => {
       if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "The move wasn't confirmed.");
       // The record of what's away is rewritten from what this account can see: one that can't see every guest would
@@ -210,24 +259,32 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (!(await c.seesAllGuests(who.ticket)))
         throw new HttpError(403, `Your Proxmox account can't see every guest, so BossMox can't bring ${name}'s guests home for you. Sign in with an account that can see the whole cluster.`);
       return jobs.startMoveJob(who, async () => {
-        if (!jobs.moveRecord.away[name]?.guests.length) throw new HttpError(400, `BossMox has nothing recorded as moved off ${name}.`);
+        const away = jobs.moveRecord.away[name]?.guests ?? [];
+        if (!away.length) throw new HttpError(400, `BossMox has nothing recorded as moved off ${name}.`);
         const batch = await jobs.batchFor(who.ticket);
-        return (deps) => runMoveHome(jobs.moveRecord, deps, name, who.username, batch);
+        // BossMox's own guest comes home last, as it leaves last (ADR 0045, A7). Unreadable settings refuse (R12).
+        const self = await jobs.selfAway(who.ticket, away);
+        return (deps) => runMoveHome(jobs.moveRecord, deps, name, who.username, batch, 0, self ?? undefined);
       });
     },
-    "run-start": async (_name, who, body) => {
-      const kind = body.kind === "restart" ? "restart" : body.kind === "update" ? "update" : body.kind === "upgrade" ? "upgrade" : null;
+    "run-start": async (_name, who, body, address) => {
+      const kind = body.kind === "restart" ? "restart" : body.kind === "update" ? "update" : body.kind === "upgrade" ? "upgrade" : body.kind === "shutdown" ? "shutdown" : null;
       if (!kind) throw new HttpError(400, "That request isn't valid.");
       const server = text(body.server, 64);
-      if (kind === "restart" && !NODE_NAME.test(server)) throw new HttpError(400, "That server name isn't valid.");
+      if ((kind === "restart" || kind === "shutdown") && !NODE_NAME.test(server)) throw new HttpError(400, "That server name isn't valid.");
       const choices = (body.choices && typeof body.choices === "object" ? body.choices : {}) as Record<string, unknown>;
       // Upgrade this node (ADR 0044): the node comes from its own field, never from `server`, and the confirm is its name.
       if (body.only !== undefined && (typeof body.only !== "string" || (body.only !== "" && !NODE_NAME.test(body.only)))) throw new HttpError(400, "That request isn't valid.");
       const only = text(body.only, 64);
-      if (only && kind !== "upgrade") throw new HttpError(400, "That request isn't valid.");
+      if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
-      const confirmed = only ? text(body.confirm, 64).toLowerCase() === only.toLowerCase() : body.confirm === (kind === "restart" ? "reboot" : "confirm");
+      // Shut down a node is confirmed with that node's name (ADR 0045).
+      const confirmed = only
+        ? text(body.confirm, 64).toLowerCase() === only.toLowerCase()
+        : kind === "shutdown"
+          ? text(body.confirm, 64).toLowerCase() === server.toLowerCase()
+          : body.confirm === (kind === "restart" ? "reboot" : "confirm");
       // Keep free for this run only (ADR 0044): one of the setting's own choices, and the same permission as the setting.
       let keep: number | undefined;
       if (body.keepFreePct !== undefined) {
@@ -236,7 +293,10 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
         const perms = await pve.get<Record<string, Record<string, number>>>("/access/permissions?path=%2F", who.ticket).catch((): Record<string, Record<string, number>> => ({}));
         if (!canChangeCluster(perms)) throw new AuthError(403, "Changing Keep free needs the Sys.Modify permission on the whole cluster (/).");
       }
-      return jobs.startRun(who, kind, server, confirmed, choices, only, keep);
+      // Sign in as root for this run (ADR 0045, R13): used once to get root's ticket, never kept, logged or echoed.
+      const rootPassword = typeof body.rootPassword === "string" && body.rootPassword.length <= 512 ? body.rootPassword : "";
+      if (body.rootPassword !== undefined && !rootPassword) throw new HttpError(400, "That request isn't valid.");
+      return jobs.startRun(who, kind, server, confirmed, choices, only, keep, rootPassword ? { password: rootPassword, address: address ?? "" } : undefined);
     },
     "run-stop": async (_name, who) => {
       if (!jobs.currentRun?.running) return null;

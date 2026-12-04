@@ -214,6 +214,17 @@ test("the record survives on disk, and a job cut off by a BossMox restart reads 
       back.job?.guests.map((g) => g.state),
       ["done", "failed"],
     );
+    // A guest already away from another home, caught moving on: it keeps its one home, now pointing where it went (N L7).
+    writeMoves(file, {
+      away: { n0: { by: "root@pam", at: 1, guests: [{ id: 7, name: "g", type: "qemu", to: "n1" }] } },
+      job: { kind: "off", node: "n1", by: "root@pam", startedAt: 1, finishedAt: null, running: true, error: null, guests: [{ id: 7, name: "g", target: "n2", state: "moving" }] },
+    });
+    const once = readMoves(file);
+    assert.deepEqual(
+      once.away.n0?.guests.map((g) => g.to),
+      ["n2"],
+    );
+    assert.equal(once.away.n1, undefined, "not a second home");
     writeFileSync(file, "not json");
     assert.deepEqual(readMoves(file), { away: {}, job: null });
     assert.deepEqual(readMoves(join(dir, "missing.json")), { away: {}, job: null });
@@ -376,7 +387,21 @@ test("a move job shows only the viewer's own guests, and nothing on a node they 
   );
   assert.equal(JSON.stringify(seen).includes("secret-vm") || JSON.stringify(seen).includes("root@pam"), false);
   assert.equal(jobFor(job, { full: false, nodes: new Set(["n9"]), guests: new Set() }), null);
-  assert.equal(jobFor(job, { full: true, nodes: new Set(), guests: new Set() }), job);
+  assert.deepEqual(jobFor(job, { full: true, nodes: new Set(), guests: new Set() }), job);
+  // Only listed fields leave the server, for everyone (review 0.3.3, R11).
+  const extra = { ...job, guests: [{ ...job.guests[0], leakedField: "x", progress: { sent: 1, speed: 2 } }] } as never;
+  const full = jobFor(extra, { full: true, nodes: new Set(), guests: new Set() })!;
+  assert.equal(JSON.stringify(full).includes("leakedField"), false);
+  assert.deepEqual(full.guests[0]?.progress, { sent: 1, speed: 2 });
+  // A target node or a note naming hidden nodes and storage doesn't reach someone who can't see them (review 0.3.3 G M2).
+  const noted = { ...job, guests: [{ ...job.guests[0], target: "n-hidden", note: "n-hidden has 2 GB free on hidden-pool" }] } as never;
+  const limited = jobFor(noted, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })!;
+  assert.equal(JSON.stringify(limited).includes("hidden"), false);
+  assert.equal(
+    jobFor({ ...job, guests: [{ ...job.guests[0]!, target: "n1" }] }, { full: false, nodes: new Set(["n1"]), guests: new Set([100]) })?.guests[0]?.target,
+    "n1",
+    "a target they can see stays",
+  );
 });
 
 test("a move BossMox lost sight of but Proxmox finished is recorded where it went, so it can come home (#50)", async () => {
@@ -425,4 +450,78 @@ test("moving a guest back onto its own home clears it from the away record (#50)
   await runMoveOff(record, c.deps, "n2", "root@pam", moves([1, "a", "n1"]));
   assert.equal(record.away.n1, undefined, "home again, so not away");
   assert.equal(record.away.n2, undefined, "and not recorded as away from n2 either");
+});
+
+test("Move everything back brings BossMox's own guest home last, after the others (ADR 0045, A7)", async () => {
+  for (const batch of [1, 3]) {
+    const c = cluster({ 1: "n2", 2: "n3", 3: "n2" });
+    const record: MoveRecord = {
+      away: {
+        n1: {
+          by: "root@pam",
+          at: 1,
+          guests: [
+            { id: 1, name: "a", type: "qemu", to: "n2" },
+            { id: 2, name: "b", type: "qemu", to: "n3" },
+            { id: 3, name: "c", type: "qemu", to: "n2" },
+          ],
+        },
+      },
+      job: null,
+    };
+    // Home plans send each guest back to n1.
+    c.deps.plan = async (_from, ids, only) => ({
+      moves: ids.map((id) => ({ id, name: ({ 1: "a", 2: "b", 3: "c" } as Record<number, string>)[id] ?? "", type: "qemu" as const, target: only ?? "n1" })),
+      problems: [],
+    });
+    const rounds: string[][] = [];
+    const migrate = c.deps.migrate;
+    let round: string[] = [];
+    c.deps.save = (r) => {
+      const moving = (r.job?.guests ?? []).filter((g) => g.state === "moving").map((g) => g.name);
+      if (moving.length && moving.join() !== round.join()) {
+        round = moving;
+        rounds.push(moving);
+      }
+    };
+    c.deps.migrate = migrate;
+    await runMoveHome(record, c.deps, "n1", "root@pam", batch, 0, 1);
+    assert.equal(record.job?.error, null);
+    assert.deepEqual(rounds.at(-1), ["a"], `batch ${batch}: rounds ${JSON.stringify(rounds)}`);
+    assert.equal(rounds.slice(0, -1).flat().includes("a"), false, `batch ${batch}: a moved with others`);
+  }
+});
+
+test("a guest caught moving off when BossMox restarted goes in the away record, so it can come home if it landed (ADR 0045, F M1)", () => {
+  const dir = mkdtempSync(join(process.cwd(), "moves-test-"));
+  try {
+    const file = join(dir, "moves.json");
+    writeMoves(file, {
+      away: {},
+      job: {
+        kind: "off",
+        node: "n1",
+        by: "root@pam",
+        startedAt: 1,
+        finishedAt: null,
+        running: true,
+        error: null,
+        guests: [
+          { id: 1, name: "a", type: "qemu", target: "n2", state: "moving" },
+          { id: 2, name: "b", type: "lxc", target: "n3", state: "waiting" },
+        ],
+      },
+    });
+    const back = readMoves(file);
+    assert.deepEqual(back.away.n1?.guests, [{ id: 1, name: "a", type: "qemu", to: "n2" }]);
+    assert.deepEqual(
+      back.job?.guests.map((g) => g.state),
+      ["failed", "failed"],
+    );
+    // Move everything back only brings it home if it really landed there.
+    assert.deepEqual(stillAway(back, "n1", new Map([[1, "n1"]])), [], "it never left: dropped");
+    assert.equal(stillAway(back, "n1", new Map([[1, "n2"]])).length, 1, "it landed: comes home");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

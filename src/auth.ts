@@ -180,16 +180,51 @@ export class Sessions {
     return this.start(result);
   }
 
+  /**
+   * Sign in as root for this run (ADR 0045, R13). Root's password is traded at once for a root@pam ticket and never
+   * kept, and it counts against the same limits as the sign-in page. The ticket lives only with the run that asked,
+   * never in the session list, so no browser can use it. A root account with a second factor is refused: this step
+   * has nowhere to ask for the code.
+   */
+  async rootForRun(password: string, address: string, expiresAt: number): Promise<Session> {
+    let result: LoginResult;
+    try {
+      result = await this.attempt(address, "root@pam", () => this.client.login("root@pam", password), "That isn't root@pam's password.");
+    } catch (err) {
+      // 401 would tell the page its own sign-in had ended.
+      if (err instanceof AuthError && err.status === 401) throw new HttpError(400, err.message);
+      throw err;
+    }
+    if (result.needsCode) throw new HttpError(400, "root@pam signs in with a second factor, which this step can't ask for. Sign in to BossMox as root@pam instead, or use Proxmox's updater window.");
+    return { username: "root@pam", ticket: result.ticket, csrf: result.csrf, renewedAt: this.now(), expiresAt };
+  }
+
+  /** Renews a ticket held outside the session list (a run's root sign-in) when due. Refused means ended. */
+  async keepFresh(s: Session): Promise<void> {
+    if (s.ended) return;
+    if (s.renewing) return s.renewing;
+    if (this.now() - s.renewedAt >= RENEW_MS)
+      await this.renewWith(s, () => {
+        s.ended = true;
+      });
+  }
+
   private renew(id: string, s: Session): Promise<void> {
+    return this.renewWith(s, () => this.drop(id));
+  }
+
+  private renewWith(s: Session, refused: () => void): Promise<void> {
     const t = this.now();
     s.renewedAt = t; // Stops every poll in this window from renewing at once.
     s.renewing = (async () => {
       try {
         const renewed = await this.client.login(s.username, s.ticket);
+        // Ended while this was waiting (a run's root sign-in wiped, a sign-out): it stays ended and empty (review 0.3.3 S L1).
+        if (s.ended) return;
         s.ticket = renewed.ticket;
         s.csrf = renewed.csrf;
       } catch (err) {
-        if (err instanceof PveError && err.status === 401) this.drop(id);
+        if (err instanceof PveError && err.status === 401) refused();
         else s.renewedAt = t - RENEW_MS; // Proxmox is unreachable, so try again next time.
       } finally {
         s.renewing = undefined;

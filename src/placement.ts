@@ -94,11 +94,23 @@ export function compareVersions(a: string | null, b: string | null): number {
   return 0;
 }
 
+/** "9.2.31" to "9.2": the part of a version a move between nodes depends on. */
+export const minorOf = (v: string | null) => (v ? v.split(".").slice(0, 2).join(".") : v);
+
 export interface RawPrecondition {
   allowed_nodes?: string[];
   not_allowed_nodes?: Record<string, { unavailable_storages?: string[]; "blocking-ha-resources"?: { sid?: string; cause?: string }[] }>;
   "not-allowed-nodes"?: Record<string, { unavailable_storages?: string[]; "blocking-ha-resources"?: { sid?: string; cause?: string }[] }>;
-  local_disks?: { volid?: string; size?: number; cdrom?: number | boolean; is_unused?: number | boolean }[];
+  local_disks?: {
+    volid?: string;
+    size?: number;
+    cdrom?: number | boolean;
+    is_unused?: number | boolean;
+    drivename?: string;
+    is_attached?: number | boolean;
+    referenced_in_pending?: number | boolean;
+    referenced_in_snapshot?: number | boolean;
+  }[];
   local_resources?: unknown[];
 }
 export interface GuestFacts {
@@ -129,6 +141,37 @@ export function asEjected(config: Record<string, unknown>): { config: Record<str
   return { config: { ...config, ...Object.fromEntries(slots.map((s) => [s, "none,media=cdrom"])) }, slots };
 }
 
+/** One entry of Proxmox's list of a VM's waiting changes (`GET .../pending`). */
+export interface RawPending {
+  key?: string;
+  value?: unknown;
+  pending?: unknown;
+  delete?: number;
+}
+
+/** Drives whose waiting change puts a disc in (a drive added while the VM runs lands there, lab 2026-12-03). */
+export function pendingDiscs(pending: RawPending[]): string[] {
+  return pending
+    .filter((e) => /^(ide|sata|scsi)\d+$/.test(e.key ?? "") && typeof e.pending === "string" && e.pending.includes("media=cdrom") && !e.pending.includes("cloudinit") && !e.pending.startsWith("none"))
+    .map((e) => e.key as string);
+}
+
+/**
+ * After an eject, what Proxmox's own move check still finds, in plain words, or null when every disc is out. Its
+ * `local_disks` covers the running drive, waiting changes and snapshots; Proxmox doesn't refuse the move there itself.
+ */
+export function discsStillIn(name: string, check: RawPrecondition): string | null {
+  const left = (check.local_disks ?? []).filter((d) => d.cdrom);
+  if (!left.length) return null;
+  const where = left.map((d) => {
+    const disc = d.volid ?? "a disc";
+    if (d.is_attached) return `${disc} is still in its drive while it runs. Proxmox will take it out at the next start: choose Shut down for ${name} in this run, or restart it first.`;
+    if (d.referenced_in_pending) return `${disc} is still in a change Proxmox has waiting for the next start: choose Shut down for ${name} in this run, or restart it first.`;
+    return `${disc} is kept in one of its snapshots: delete that snapshot or choose Shut down for ${name}. Restarting won't help.`;
+  });
+  return `${name}'s disc didn't come out: ${where.join(" ")}`;
+}
+
 const DISK_SLOT = /^(scsi|virtio|sata|ide|efidisk|tpmstate|unused|mp)\d+$|^rootfs$/;
 
 /** Turns what Proxmox says about a guest into what it needs from the node it goes to. */
@@ -142,7 +185,10 @@ export function guestNeed(f: GuestFacts): GuestNeed {
   const physical = Object.entries(f.config)
     .filter(([k, v]) => /^(ide|sata|scsi)\d+$/.test(k) && String(v).startsWith("cdrom"))
     .map(([k]) => k);
-  const discSlots = [...physical, ...discs.filter((d) => isLocal(d.storage)).map((d) => d.slot)];
+  // Proxmox's own list wins over the settings: it sees the running drive, waiting changes and snapshots (ADR 0045, A3).
+  const listed = (f.precondition.local_disks ?? []).filter((d) => d.cdrom);
+  const inDrive = listed.filter((d) => d.drivename).map((d) => d.drivename as string);
+  const discSlots = [...new Set([...physical, ...discs.filter((d) => isLocal(d.storage)).map((d) => d.slot), ...inDrive])];
   // A container's bind mount is a folder on its node (mp0: /mnt/data,...). It isn't a volume, so it's easy to miss (#59).
   const bindMounts = Object.entries(f.config)
     .filter(([k, v]) => /^mp\d+$/.test(k) && String(v).startsWith("/"))
@@ -151,7 +197,8 @@ export function guestNeed(f: GuestFacts): GuestNeed {
   if ((f.precondition.local_resources ?? []).length > 0) stuck = `${f.name} uses hardware attached to its node, so it can't move.`;
   else if (bindMounts.length) stuck = `${f.name} uses a folder on its node (${bindMounts.join(", ")}), so it can't move. Shut it down for the restart instead.`;
   else if (physical.length) stuck = `${f.name} uses its node's own disc drive, so it can't move. Eject it first.`;
-  else if (discs.some((d) => isLocal(d.storage))) stuck = `${f.name} has a disc image from its node's own storage in its drive, so it can't move. Eject the disc first.`;
+  else if (discs.some((d) => isLocal(d.storage)) || inDrive.length) stuck = `${f.name} has a disc image from its node's own storage in its drive, so it can't move. Eject the disc first.`;
+  else if (listed.length) stuck = `${f.name} has a disc image from its node's own storage in a snapshot, so it can't move while running. Delete the snapshot or shut it down first.`;
   const copied = volumes.filter((v) => !v.value.includes("media=cdrom") && isLocal(v.storage));
   if (!stuck && f.hasSnapshots && copied.length > 0 && f.type === "qemu")
     stuck = `${f.name} has a snapshot on its node's own storage, so it can't move while running. Delete the snapshot or shut it down first.`;
@@ -208,7 +255,8 @@ function roomCheck(g: GuestNeed, n: Projected, from: NodeRoom, keepPct: number):
   if (g.onlyNodes && !g.onlyNodes.includes(n.name)) return `isn't in ${g.name}'s HA group (${g.onlyNodes.join(", ")})`;
   const missing = g.storages.filter((s) => !n.storages[s]);
   if (missing.length) return `doesn't have the storage ${missing.join(", ")}`;
-  if (compareVersions(n.version, from.version) < 0) return `runs an older Proxmox (${n.version ?? "unknown"}) than ${from.name} (${from.version ?? "unknown"})`;
+  // Major and minor only: Proxmox moves 9.2.31 to 9.2.30 itself, with a skipped config check (lab 2026-12-03, ADR 0045).
+  if (compareVersions(minorOf(n.version), minorOf(from.version)) < 0) return `runs an older Proxmox (${n.version ?? "unknown"}) than ${from.name} (${from.version ?? "unknown"})`;
   if (g.hostCpu && n.cpuModel !== from.cpuModel) return `has a different processor, and ${g.name} is set to the host's exact processor type`;
   if (g.cores > n.cores) return `has ${n.cores} cores and ${g.name} needs ${g.cores}`;
   const keep = (n.memTotal * ROOM.memFreePct) / 100;

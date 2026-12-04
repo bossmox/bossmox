@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type MoveDeps, type MoveRecord, movePercent, runMoveOff } from "../src/moves.js";
+import { type MoveDeps, type MoveRecord, movePercent, moveProgress, runMoveOff } from "../src/moves.js";
 
 test("how far a move is, from Proxmox's own progress lines (formats from its code, 2026-11-19)", () => {
   // A running VM's memory: no percent given, so X of Y.
@@ -74,4 +74,69 @@ test("BossMox's own guest moves after the others, even though each round plans a
   await runMoveOff(record, deps, "n1", "root@pam", all, 2, 100);
   assert.equal(order.at(-1), 100, `moved in the order ${order.join(", ")}`);
   assert.equal(order.length, 3);
+});
+
+test("a move's meter: memory sent and speed, and each disk on its own line, from Proxmox's lines (ADR 0045, A4)", () => {
+  const first = moveProgress([
+    "2026-12-03 08:23:01 drive-scsi0: transferred 3.2 GiB of 32.0 GiB (10.00%) in 12s",
+    "2026-12-03 08:23:02 drive-scsi1: transferred 1.0 GiB of 4.0 GiB (25.00%) in 12s",
+    "2026-12-03 08:23:03 drive-scsi0: transferred 6.4 GiB of 32.0 GiB (20.00%) in 24s",
+  ]);
+  assert.deepEqual(first.disks, [
+    { drive: "scsi0", done: Math.round(6.4 * 1024 ** 3), total: 32 * 1024 ** 3 },
+    { drive: "scsi1", done: 1024 ** 3, total: 4 * 1024 ** 3 },
+  ]);
+  const later = moveProgress(["2026-12-03 08:24:10 migration active, transferred 512.0 MiB of 2.0 GiB VM-state, 250.0 MiB/s"], first);
+  assert.equal(later.sent, 512 * 1024 ** 2);
+  assert.equal(later.speed, 250 * 1024 ** 2);
+  assert.equal(later.disks?.length, 2, "carried on from the earlier lines");
+  assert.deepEqual(moveProgress(["<b>transferred lots</b>", "migration status: completed"]), {});
+});
+
+test("a guest in a batch is done as soon as it lands, while the others still move (ADR 0045, A5)", async () => {
+  const record: MoveRecord = { away: {}, job: null };
+  const states: string[] = [];
+  const arrivals: number[] = [];
+  let slowChecks = 0;
+  const where = new Map<number, string>([
+    [1, "n1"],
+    [2, "n1"],
+  ]);
+  const deps: MoveDeps = {
+    plan: async (_f, ids) => ({ moves: ids.map((id) => ({ id, name: id === 1 ? "fast" : "slow", type: "qemu" as const, target: "n2" })), problems: [] }),
+    migrate: async (m) => `UPID:n1:1:2:3:qmigrate:${m.id}:root@pam:`,
+    task: async (_n, upid) => {
+      if (upid.includes(":1:root")) {
+        where.set(1, "n2");
+        return { finished: true, ok: true, error: "" };
+      }
+      if (++slowChecks < 5) return { finished: false, ok: false, error: "" };
+      where.set(2, "n2");
+      return { finished: true, ok: true, error: "" };
+    },
+    where: async () => new Map(where),
+    stopped: () => null,
+    wait: async () => {},
+    save: (r) => states.push((r.job?.guests ?? []).map((g) => `${g.name}:${g.state}`).join(" ")),
+  };
+  await runMoveOff(
+    record,
+    deps,
+    "n1",
+    "root@pam",
+    [
+      { id: 1, name: "fast", type: "qemu", target: "n2" },
+      { id: 2, name: "slow", type: "qemu", target: "n2" },
+    ],
+    3,
+    undefined,
+    (id) => arrivals.push(id),
+  );
+  assert.ok(states.includes("fast:done slow:moving"), `saved: ${states.join(" | ")}`);
+  assert.deepEqual(arrivals, [1, 2]);
+  assert.equal(
+    record.job?.guests.every((g) => g.percent === undefined && g.progress === undefined),
+    true,
+    "the meter goes when the move ends",
+  );
 });

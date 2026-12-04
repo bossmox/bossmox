@@ -48,6 +48,12 @@ export const INSTALL_COMMAND =
   'c=$?; journalctl --no-pager -q -o cat -u bossmox-update --since "@$s"; (exit $c); fi; echo __BOSSMOX_DONE__:$?\n';
 
 /**
+ * Proxmox's HA maintenance mode for one node (ADR 0045). It has no API, only this root command. Like every typed
+ * command it ends with the done line and a newline: without them it's never entered (lab 2026-12-03).
+ */
+export const maintenanceCommand = (node: string, on: boolean) => `ha-manager crm-command node-maintenance ${on ? "enable" : "disable"} ${node}; echo __BOSSMOX_DONE__:$?\n`;
+
+/**
  * The console is a terminal, so journalctl, systemctl and friends page anything longer than a screen and wait for a
  * key nobody presses. The done line then never prints (seen on a real cluster, 2026-11-12). Every typed command
  * starts with the pagers turned off.
@@ -71,7 +77,7 @@ export interface ShellResult {
 const KEEP = 64 * 1024;
 
 /** Opens the node's console, types the command, and waits for it to finish. Rejects with a plain reason. */
-export function runOnNode(config: ShellConfig, node: string, ticket: string, proxy: TermProxy, command: string, timeoutMs = 45 * 60 * 1000): Promise<ShellResult> {
+export function runOnNode(config: ShellConfig, node: string, ticket: string, proxy: TermProxy, command: string, timeoutMs = 45 * 60 * 1000, what = "The install"): Promise<ShellResult> {
   return new Promise((resolve, reject) => {
     const url = new URL(`/api2/json/nodes/${encodeURIComponent(node)}/vncwebsocket`, config.pveUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -104,7 +110,7 @@ export function runOnNode(config: ShellConfig, node: string, ticket: string, pro
       else resolve(result as ShellResult);
     };
     const timer = setTimeout(
-      () => end(new Error(`The install on ${node} didn't finish within ${Math.round(timeoutMs / 60000)} minutes. It carries on there by itself; check the node before restarting it.`)),
+      () => end(new Error(`${what} on ${node} didn't finish within ${Math.round(timeoutMs / 60000)} minutes. It carries on there by itself; check the node before restarting it.`)),
       timeoutMs,
     );
     // The shell needs a moment after the login line; a login prompt in that time means no root shell.

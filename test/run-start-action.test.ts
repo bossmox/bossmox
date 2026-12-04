@@ -6,16 +6,18 @@ import type { Session } from "../src/auth.js";
 /** What run-start hands the run engine, with everything else stood in. */
 function start(body: Record<string, unknown>) {
   const calls: { kind: string; server: string; confirmed: boolean; only: string }[] = [];
+  const roots: unknown[] = [];
   const jobs = {
-    startRun: async (_s: Session, kind: string, server: string, confirmed: boolean, _c: unknown, only = "") => {
+    startRun: async (_s: Session, kind: string, server: string, confirmed: boolean, _c: unknown, only = "", _k?: number, root?: unknown) => {
       calls.push({ kind, server, confirmed, only });
+      roots.push(root);
       return "run:1";
     },
   };
   const action = clusterActions({ jobs } as never)["run-start"];
   assert.ok(action);
   const who = { username: "root@pam", ticket: "t" } as unknown as Session;
-  return { calls, done: Promise.resolve().then(() => action("n1", who, body)) };
+  return { calls, roots, done: Promise.resolve().then(() => action("n1", who, body, "1.2.3.4")) };
 }
 
 test("Upgrade this node is confirmed with the node's own name, not the cluster run's word (ADR 0044)", async () => {
@@ -36,8 +38,11 @@ test("Upgrade this node is confirmed with the node's own name, not the cluster r
   assert.deepEqual(cluster.calls, [{ kind: "upgrade", server: "", confirmed: true, only: "" }], "Upgrade all nodes is unchanged");
 });
 
-test("one node only for an upgrade, and only a valid node name", async () => {
-  await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2" }).done, /isn't valid/);
+test("one node only for an upgrade or an update (ADR 0045), and only a valid node name", async () => {
+  const one = start({ kind: "update", only: "n2", confirm: "N2" });
+  await one.done;
+  assert.deepEqual(one.calls, [{ kind: "update", server: "", confirmed: true, only: "n2" }], "Install updates on one node, confirmed with its name");
+  await assert.rejects(start({ kind: "shutdown", server: "n2", only: "n2", confirm: "n2" }).done, /isn't valid/);
   await assert.rejects(start({ kind: "restart", server: "n1", only: "n1", confirm: "n1" }).done, /isn't valid/);
   await assert.rejects(start({ kind: "upgrade", only: "n2; reboot", confirm: "n2; reboot" }).done, /isn't valid/);
   await assert.rejects(start({ kind: "upgrade", only: "../n2", confirm: "../n2" }).done, /isn't valid/);
@@ -162,4 +167,44 @@ test("a run doesn't start while a node's update channel is being switched (R5, b
   release();
   await switching.catch(() => null);
   assert.equal(await actions["run-start"]?.("n1", who, { kind: "update", confirm: "confirm" }), "run:1", "once it's done, the run starts");
+});
+
+test("root's password for a run reaches the run once, with the address it came from; a malformed one is refused (ADR 0045, R13)", async () => {
+  const typed = start({ kind: "update", only: "n2", confirm: "n2", rootPassword: "pw" });
+  await typed.done;
+  assert.deepEqual(typed.roots, [{ password: "pw", address: "1.2.3.4" }]);
+  const none = start({ kind: "update", only: "n2", confirm: "n2" });
+  await none.done;
+  assert.deepEqual(none.roots, [undefined]);
+  await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2", rootPassword: 5 }).done, /isn't valid/);
+  await assert.rejects(start({ kind: "update", only: "n2", confirm: "n2", rootPassword: "x".repeat(513) }).done, /isn't valid/);
+});
+
+test("Keep this address is confirmed with the VM it names and carries no address from the page (#35, F M13, review 0.3.3 S L3)", async () => {
+  const kept: unknown[][] = [];
+  const action = clusterActions({ jobs: {}, keepOwnAddress: async (...a: unknown[]) => void kept.push(a) } as never)["keep-address"];
+  assert.ok(action);
+  const who = { username: "root@pam" } as unknown as Session;
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", who, {})),
+    /wasn't confirmed/,
+  );
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", who, { confirm: "keep" })),
+    /wasn't confirmed/,
+    "a fixed word no longer confirms it",
+  );
+  await action("n1", who, { confirm: "100", address: "6.6.6.6/8" });
+  assert.deepEqual(kept, [[who, 100]], "only the sign-in and the confirmed VM are passed on");
+});
+
+test("a plain restart isn't sent while a run or move is going (review 0.3.3 G M4)", async () => {
+  const sent: string[] = [];
+  const action = clusterActions({ jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
+  assert.ok(action);
+  await assert.rejects(
+    Promise.resolve().then(() => action("n1", { username: "root@pam" } as unknown as Session, { confirm: "reboot" })),
+    /moving guests/,
+  );
+  assert.deepEqual(sent, []);
 });

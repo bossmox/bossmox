@@ -34,7 +34,8 @@ export interface Fix {
     | "move-network"
     | "ha-policy"
     | "leftover"
-    | "ha-recover";
+    | "ha-recover"
+    | "keep-address";
   label: string;
   node?: string;
   channel?: string;
@@ -101,6 +102,18 @@ export interface HealthInput {
   maps: StorageMap[];
   /** True when BossMox's own address comes from DHCP, null when it can't tell (it isn't running in its VM). */
   ownDhcp: boolean | null;
+  /**
+   * Keep this address (#35), read only while the address comes from DHCP. fix: a button is offered; saved: Proxmox
+   * holds the fixed address for the VM's next start; container: not offered there; hidden: this account can't see
+   * BossMox's VM; unknown: it couldn't be read.
+   */
+  ownAddress?: {
+    state: "fix" | "saved" | "container" | "hidden" | "unknown";
+    vm?: { id: number; node: string; name: string };
+    address?: string;
+    gateway?: string;
+    dns?: string[];
+  };
   /** The check for a newer BossMox (ADR 0019); absent on a copy with no version, run from the repo. */
   update?: { on: boolean; checkedAt: number | null; available: { version: string } | null; failed: string | null; running: string };
 }
@@ -504,14 +517,31 @@ export function buildHealth(h: HealthInput): Check[] {
   );
 
   // BossMox itself
-  if (h.ownDhcp === true)
+  const own = h.ownAddress;
+  if (h.ownDhcp === true && own?.state === "saved")
+    add({
+      id: "own-address",
+      group: "BossMox",
+      status: "ok",
+      title: "BossMox's address is set to stay the same",
+      detail: `It's saved in ${own.vm?.name ?? "its VM"}'s settings in Proxmox and takes effect the next time the VM starts. Until then, the address still comes from your router.`,
+    });
+  else if (h.ownDhcp === true)
     add({
       id: "own-address",
       group: "BossMox",
       status: "warn",
       title: "BossMox's address could change",
-      detail:
-        "Its VM gets its address from your router, which can hand it a different one after a restart. Your bookmark would stop working until you found the new one on the VM's console. The simplest fix is to reserve its address in your router's DHCP settings. Keeping it fixed from here is coming in a later release.",
+      detail: `Its VM gets its address from your router, which can hand it a different one after a restart. If it changes, BossMox stops opening: it only answers on the address it was set up with, so finding the new one isn't enough. Getting back in then takes the VM's console in Proxmox, to add the new address to BOSSMOX_ALLOWED_HOSTS in /etc/bossmox/env and restart BossMox. ${
+        own?.state === "fix"
+          ? `Keep this address saves ${own.address} in the VM's settings in Proxmox, from its next start. Reserving it in your router as well is the safe choice: if it's inside the router's DHCP range, the router could hand it to another device.`
+          : own?.state === "container"
+            ? "BossMox runs in a container here, and keeping its address from BossMox is only offered for the VM install. Reserve its address in your router's DHCP settings."
+            : own?.state === "hidden"
+              ? "Reserve its address in your router's DHCP settings, or ask someone whose account can change BossMox's VM to use Keep this address here."
+              : "Reserve its address in your router's DHCP settings."
+      }`,
+      ...(own?.state === "fix" ? { fix: { kind: "keep-address" as const, label: "Keep this address" } } : {}),
     });
   else if (h.ownDhcp === false) add({ id: "own-address", group: "BossMox", status: "ok", title: "BossMox keeps the same address", detail: "" });
   const u = h.update;

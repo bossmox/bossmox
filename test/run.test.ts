@@ -532,4 +532,60 @@ test("a limited account gets an allowed list of a run's fields, counted against 
   assert.equal(seen.keepFreePct, undefined, "not chosen to show");
   assert.equal(seen.somethingAddedLater, undefined, "a new field stays hidden until it's added on purpose");
   assert.equal(seen.nodes[0]?.vms.find((v) => v.id === 1)?.on, undefined, "a node it can't see isn't named as where a guest went");
+  // While a node they can't see is under way, none of theirs shows as busy (review 0.3.3 G L2).
+  const hidden = runFor({ ...r, current: 0 }, { full: false, nodes: new Set(["n1", "n2"]), guests: new Set([1, 2]) }) as Run;
+  assert.equal(hidden.current, -1);
+  const between = runFor({ ...run([node("n1", []), node("secret-node", []), node("n2", [])]), running: true, current: 1 }, { full: false, nodes: new Set(["n1", "n2"]), guests: new Set() }) as Run;
+  assert.equal(between.current, -1, "not n2, which is still waiting");
+});
+
+test("each VM shows Moved the moment it lands, not when the node's moves all end (ADR 0045, A5)", async () => {
+  const r = run([node("n1", [vm(1, "web"), vm(2, "db")])]);
+  const seen: string[] = [];
+  const { deps } = fake({
+    at: r,
+    save: () => seen.push((r.nodes[0]?.vms ?? []).map((v) => `${v.name}:${v.state}`).join(" ")),
+    moveOff: async (_n, ids, arrived) => {
+      arrived?.(1, "n2");
+      // db is still on its way when web has landed.
+      seen.push("db still moving");
+      arrived?.(2, "n3");
+      return { went: Object.fromEntries(ids.map((id) => [id, id === 1 ? "n2" : "n3"])), error: null };
+    },
+  });
+  await drive(r, deps);
+  const before = seen.slice(0, seen.indexOf("db still moving"));
+  assert.ok(before.includes("web:moved db:moving"), `saved: ${seen.join(" | ")}`);
+});
+
+test("after a restart mid-run, a VM caught moving shows as interrupted, not Moving for good (ADR 0045, A5)", () => {
+  const dir = mkdtempSync(join(process.cwd(), "run-test-"));
+  try {
+    const file = join(dir, "runs.json");
+    const r = run([
+      node("n1", [
+        { ...vm(1, "web"), state: "moving" },
+        { ...vm(2, "db"), state: "moved", on: "n2" },
+        { ...vm(3, "app", "shutdown"), state: "stopping" },
+      ]),
+    ]);
+    r.running = true;
+    r.current = 0;
+    writeRun(file, r);
+    const back = readRun(file);
+    const states = back?.nodes[0]?.vms.map((v) => `${v.name}:${v.state}`);
+    assert.deepEqual(states, ["web:failed", "db:moved", "app:failed"]);
+    assert.match(back?.nodes[0]?.vms[0]?.note ?? "", /BossMox restarted while it was moving/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a node left to restart later is installed, not restarted, and says how to finish (ADR 0045)", async () => {
+  const r = run([node("n1", [], { restart: false, restartLater: true })]);
+  const { deps, log } = fake({ at: r });
+  await drive(r, deps);
+  assert.deepEqual(log, ["check n1", "install n1"]);
+  assert.equal(r.nodes[0]?.phase, "done");
+  assert.match(r.nodes[0]?.note ?? "", /Installed\. n1 needs a restart to finish/);
 });

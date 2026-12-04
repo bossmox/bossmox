@@ -251,3 +251,24 @@ test("on a single node, email trouble, missing nodes and an expiring certificate
   assert.match(by(checks, "bossmox-cert")?.title ?? "", /12 days/);
   assert.equal(by(buildHealth({ ...base(), certDaysLeft: 45 }), "bossmox-cert"), undefined, "nothing while renewal still has time");
 });
+
+test("BossMox's address: Keep this address offered only where it can work, and green only once Proxmox holds it (#35)", () => {
+  const at = (ownAddress?: HealthInput["ownAddress"]) => by(buildHealth({ ...base(), ownDhcp: true, ...(ownAddress ? { ownAddress } : {}) }), "own-address")!;
+  const vm = { id: 100, node: "rockylab", name: "bossmox" };
+  const fix = at({ state: "fix", vm, address: "10.0.0.249/24", gateway: "10.0.0.1", dns: [] });
+  assert.deepEqual([fix.status, fix.fix], ["warn", { kind: "keep-address", label: "Keep this address" }]);
+  assert.match(fix.detail, /saves 10\.0\.0\.249\/24/);
+  assert.match(fix.detail, /reserving it in your router as well/i);
+  assert.match(fix.detail, /stops opening/, "says plainly that a changed address locks BossMox out");
+  assert.match(fix.detail, /BOSSMOX_ALLOWED_HOSTS in \/etc\/bossmox\/env/, "names how to get back in");
+  const saved = at({ state: "saved", vm });
+  assert.equal(saved.status, "ok");
+  assert.match(saved.detail, /next time the VM starts/);
+  for (const state of ["container", "hidden", "unknown"] as const) {
+    const c = at({ state });
+    assert.deepEqual([c.status, c.fix], ["warn", undefined], state);
+    assert.match(c.detail, /router's DHCP settings/);
+  }
+  assert.match(at({ state: "container" }).detail, /only offered for the VM install/);
+  assert.equal(by(buildHealth({ ...base(), ownDhcp: false }), "own-address")!.status, "ok");
+});
