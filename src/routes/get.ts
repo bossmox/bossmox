@@ -279,6 +279,12 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (keep !== undefined && !KEEP_FREE_CHOICES.includes(keep)) return json(res, 400, { error: "That Keep free value isn't one of the choices." });
       return json(res, 200, await jobs.runPlan(session, kind, name, [], only, keep));
     },
+    // What Restart now's confirm lists after a one-node update (review 0.3.3 N M4).
+    "/api/restart-now": async (_route, session, params, _req, res) => {
+      const name = params.get("server") ?? "";
+      if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      return json(res, 200, await jobs.restartNowView(session, name));
+    },
     "/api/moves": async (_route, session, _params, _req, res) => {
       // Only what's still where BossMox left it can go home; the rest was moved by someone since.
       const data = await overview(session);
@@ -297,7 +303,14 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const downView: Record<string, { why: string; by: string | null; at: number | null }> = {};
       for (const [node, d] of down) if (sees.has(node)) downView[node] = { why: d.why, by: admin || d.by === session.username ? d.by : "Someone else", at: d.at };
       for (const node of maint ?? []) if (sees.has(node)) downView[node] ??= { why: "maintenance", by: null, at: null };
-      return json(res, 200, { away, down: downView, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
+      // Guests a restart or shutdown left off (review 0.3.3 G M5): only the ones this person can see, on nodes they see.
+      const seesGuest = new Set(data.vms.map((v) => v.id));
+      const leftOff: Record<string, { why: string; by: string; at: number; guests: { id: number; name: string }[] }> = {};
+      for (const [node, l] of Object.entries(await jobs.leftOffNow(session.ticket))) {
+        const guests = l.guests.filter((g) => seesGuest.has(g.id)).map((g) => ({ id: g.id, name: g.name }));
+        if (sees.has(node) && guests.length) leftOff[node] = { why: l.why, by: admin || l.by === session.username ? l.by : "Someone else", at: l.at, guests };
+      }
+      return json(res, 200, { away, down: downView, leftOff, job: jobFor(jobs.moveRecord.job, await viewerOf(session, jobs.moveRecord.job?.by)) });
     },
     "/api/server": async (_route, session, params, _req, res) => {
       const name = params.get("name") ?? "";

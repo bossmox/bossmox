@@ -2089,7 +2089,7 @@ function renderServerDetail() {
     <div class="head"><div><h2>${esc(S.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
       <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${S.moves?.down?.[S.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(S.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(S.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
-    ${downLine(S.server)}
+    ${downLine(S.server)}${leftOffLine(S.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],
       ["updates", d?.updates?.total ? `Updates (${d.updates.total})` : "Updates"],
@@ -2834,6 +2834,25 @@ async function followMoves(id, title) {
  * Empty this node (ADR 0044): every running guest moved to other nodes, nothing restarted, for maintenance. The plan
  * comes from the run planner, so it's the same room rules and the same answer about BossMox itself.
  */
+/** Guests a restart or shutdown of this node left off (review 0.3.3 G M5), with Start. */
+function leftOffLine(server) {
+  const l = S.moves?.leftOff?.[server];
+  if (!l?.guests?.length) return "";
+  const n = l.guests.length;
+  return `<div class="advice"><div><b>${n === 1 ? "1 guest" : `${n} guests`} left off when ${esc(server)} ${l.why === "restart" ? "restarted" : "shut down"}</b>${esc(l.guests.map((g) => g.name).join(", "))}: ${n === 1 ? "it doesn't" : "they don't"} start by ${n === 1 ? "itself" : "themselves"}.</div><button class="btn" data-startleft="${esc(server)}">Start ${n === 1 ? "it" : "them"}</button></div>`;
+}
+/** Restart now after a one-node update (ADR 0045, review 0.3.3 N M4): names what won't come back by itself first. */
+async function confirmRestartNow(server) {
+  const v = await signal(`api/restart-now?server=${encodeURIComponent(server)}`).catch((err) => ({ problem: err.message || "BossMox couldn't check the node just now. Try again." }));
+  if (v.problem) return dialog(`<h3>Restart ${esc(server)} now?</h3><p class="loginerr">${esc(v.problem)}</p>${closeRow}`);
+  const left = v.guests?.length
+    ? `<p>These don't start by themselves, so they stay off after the restart: <b>${esc(v.guests.join(", "))}</b>. BossMox lists them on ${esc(server)}'s Overview with Start.</p>`
+    : "<p>Every guest on it starts again by itself.</p>";
+  dialog(`<h3>Restart ${esc(server)} now?</h3><p>Every guest on ${esc(server)} stops while it restarts, BossMox included. BossMox comes back by itself in about two minutes; reload this page then.</p>${left}
+      <label class="field restartname"><span>Type reboot to restart</span><input id="rname" data-word="reboot" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-rebootgo="${esc(server)}" disabled>Restart ${esc(server)}</button></div>`);
+  $("#rname").focus();
+}
 /** A node down on purpose (ADR 0045): what it is, since when, and by whom when this person may see that. */
 function downLine(server) {
   const d = S.moves?.down?.[server];
@@ -3207,7 +3226,7 @@ function drawRun(run) {
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
     ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(S.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
-    ${!run.running && n.restartLater && n.phase === "done" ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
+    ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
@@ -5237,14 +5256,19 @@ document.addEventListener("click", (e) => {
   if (d.install) return openRunStart("update", "", d.install);
   // Proxmox's updater window, only where the run can't be used (Rocky 2026-12-03: "keep it for those two cases").
   // The restart a one-node update left (ADR 0045): its own confirm, saying BossMox goes away with the node (R15).
-  if (d.rebootnow) {
-    const server = d.rebootnow;
-    dialog(`<h3>Restart ${esc(server)} now?</h3><p>Every guest on ${esc(server)} stops while it restarts, BossMox included. BossMox comes back by itself in about two minutes; reload this page then. Guests set to start at boot start again with it.</p>
-      <label class="field restartname"><span>Type reboot to restart</span><input id="rname" data-word="reboot" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-      <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-rebootgo="${esc(server)}" disabled>Restart ${esc(server)}</button></div>`);
-    return $("#rname").focus();
+  if (d.rebootnow) return confirmRestartNow(d.rebootnow);
+  if (d.rebootgo) return runAction("restart-now", d.rebootgo, `Restarting ${d.rebootgo}`, { confirm: "reboot" }, () => refresh());
+  if (d.startleft) {
+    const server = d.startleft;
+    const l = S.moves?.leftOff?.[server];
+    if (!l) return;
+    return confirmAction(
+      `Start ${l.guests.length === 1 ? l.guests[0].name : `these ${l.guests.length} guests`}?`,
+      `${l.guests.map((g) => g.name).join(", ")} on ${server}. Each is started and BossMox waits until Proxmox shows it running.`,
+      "Start",
+      () => runAction("start-left-off", server, "Starting", { confirm: server }, () => refresh()),
+    );
   }
-  if (d.rebootgo) return runAction("restart-server", d.rebootgo, `Restarting ${d.rebootgo}`, { confirm: "reboot" });
   if (d.updaterwin) {
     const server = d.updaterwin;
     return confirmAction(

@@ -39,6 +39,8 @@ export interface RunNode {
   shutdown?: boolean;
   /** Installed only: the restart it needs is left to a separate confirm, because BossMox runs on it (ADR 0045). */
   restartLater?: boolean;
+  /** That restart was asked for: Restart now isn't offered again (review 0.3.3 N M4). */
+  restartAsked?: boolean;
 }
 export interface Run {
   id: string;
@@ -104,6 +106,7 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       ...(n.upgrade ? { upgrade: { to: n.upgrade.to, finishing: n.upgrade.finishing, version: n.upgrade.version, kernel: n.upgrade.kernel } } : {}),
       ...(n.shutdown ? { shutdown: true } : {}),
       ...(n.restartLater ? { restartLater: true } : {}),
+      ...(n.restartAsked ? { restartAsked: true } : {}),
       // Where a guest went can be a node this person can't see; its note can name one.
       vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
     })),

@@ -85,12 +85,24 @@ export interface DownNode {
   /** Set once the node has been seen in the state this describes (off, or in maintenance): only then can it be dropped (review 0.3.3 N M2). */
   seen?: boolean;
 }
+/**
+ * Guests a node's restart or shutdown left off (ADR 0045, design review F M9 / G 5): the ones that don't start by
+ * themselves, kept on disk so Start can be offered once the node is back, whoever signs in next.
+ */
+export interface LeftOff {
+  by: string;
+  at: number;
+  why: "restart" | "shut down";
+  guests: { id: number; name: string; type: "qemu" | "lxc" }[];
+}
 export interface MoveRecord {
   /** By home node. */
   away: Record<string, Away>;
   job: JobView | null;
   /** By node. An entry is dropped once its node is online and not in Proxmox's maintenance mode. */
   down?: Record<string, DownNode>;
+  /** By node. A guest goes from it once it runs again. */
+  leftOff?: Record<string, LeftOff>;
 }
 
 export const movesPath = (settingsFile: string) => path.join(path.dirname(settingsFile), "moves.json");
@@ -114,7 +126,8 @@ export function readMoves(file: string): MoveRecord {
       }
     }
     const down = raw.down && typeof raw.down === "object" ? raw.down : {};
-    return { away, job, down };
+    const leftOff = raw.leftOff && typeof raw.leftOff === "object" ? raw.leftOff : {};
+    return { away, job, down, leftOff };
   } catch {
     return { away: {}, job: null };
   }

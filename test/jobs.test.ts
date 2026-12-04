@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AuthError, type Session } from "../src/auth.js";
 import { createJobs, roomRefusalLine, type JobsContext } from "../src/jobs.js";
+import { writeRun, type Run } from "../src/run.js";
 
 /**
  * A fake three-node cluster for the move and run logic (review #61). Each test starts from this and changes what
@@ -871,6 +872,86 @@ test("an update of one node isn't held up by another node's problem, and Start a
     const all = await c.jobs.runPlan(person, "update", "");
     assert.ok(all.blocked.some((b) => b.includes("n2")), `the whole-cluster plan still names n2: ${all.blocked.join(" | ")}`);
     assert.deepEqual((await c.jobs.runPlan(person, "update", "", [], "n1")).blocked, [], "n1 alone isn't held up by n2");
+  } finally {
+    c.done();
+  }
+});
+
+test("Restart now after a one-node update: checked on the server, names what stays off, asked once (review 0.3.3 N M4)", async () => {
+  const mine = "bc:24:11:aa:bb:cc";
+  const guests = (onboot: number) => [
+    { id: 100, name: "bossmox", node: "n1", config: { net0: `virtio=${mine.toUpperCase()},bridge=vmbr0`, onboot } },
+    { id: 101, name: "web", node: "n1", config: { onboot: 1 } },
+    { id: 102, name: "lab", node: "n1" },
+    { id: 103, name: "db", node: "n1" },
+  ];
+  const finished = (restartLater: boolean): Run => ({
+    id: "run:1",
+    kind: "update",
+    by: "root@pam",
+    startedAt: 1,
+    finishedAt: 2,
+    running: false,
+    stop: null,
+    error: null,
+    current: 0,
+    nodes: [{ name: "n1", install: true, restart: false, updates: 3, phase: "done", note: null, keptConfig: [], vms: [], ...(restartLater ? { restartLater: true } : {}) }],
+  });
+  const lone = (onboot: number, run: Run) => {
+    const c = cluster({ nodes: ["n1"], guests: guests(onboot), ha: ["vm:103"] });
+    c.ctx.macs = () => new Set([mine]);
+    writeRun(c.ctx.runsFile, run);
+    return { c, jobs: createJobs(c.ctx) };
+  };
+  const plain = lone(1, finished(false));
+  try {
+    await assert.rejects(plain.jobs.restartNow(person, "n1"), /no finished update of n1 waiting for its restart/);
+  } finally {
+    plain.c.done();
+  }
+  const noBoot = lone(0, finished(true));
+  try {
+    await assert.rejects(noBoot.jobs.restartNow(person, "n1"), /BossMox's own VM doesn't start at boot/);
+    assert.equal(noBoot.c.writes.length, 0, "not restarted");
+  } finally {
+    noBoot.c.done();
+  }
+  const ok = lone(1, finished(true));
+  try {
+    assert.deepEqual(await ok.jobs.restartNowView(person, "n1"), { guests: ["lab"], problem: null }, "web starts at boot and db is in HA: only lab stays off");
+    const release = ok.c.hold();
+    const moving = ok.jobs.startMoveJob(person, async () => null);
+    await assert.rejects(ok.jobs.restartNow(person, "n1"), /moving guests/, "not while anything else runs");
+    release();
+    await moving;
+    await ok.jobs.restartNow(person, "n1");
+    assert.deepEqual(ok.c.writes, ["POST /nodes/n1/status"]);
+    assert.deepEqual(ok.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name), ["lab"], "written down for Start");
+    assert.equal(ok.jobs.currentRun?.nodes[0]?.restartAsked, true);
+    await assert.rejects(ok.jobs.restartNow(person, "n1"), /already asked for/, "the button isn't a second restart");
+  } finally {
+    ok.c.done();
+  }
+});
+
+test("guests a shut-down node takes with it are written down, and Start brings them back (review 0.3.3 G M5)", async () => {
+  const offline: string[] = [];
+  const c = cluster({ guests: [{ id: 100, name: "web", node: "n1", running: false }], offline });
+  const post = c.ctx.pve.post;
+  c.ctx.pve.post = (async (p: string, s: Session, form: unknown) => {
+    if (p === "/nodes/n1/status") offline.push("n1");
+    return post(p, s as never, form as never);
+  }) as never;
+  try {
+    const run = { nodes: [{ name: "n1", vms: [{ id: 100, name: "web", type: "qemu", choice: "shutdown", state: "off" }] }] } as unknown as Run;
+    await c.jobs.runDepsFor(person, run).powerOff?.("n1", () => {});
+    assert.deepEqual(c.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name), ["web"]);
+    assert.equal(c.jobs.moveRecord.leftOff?.n1?.why, "shut down");
+    // Back on, still off: Start starts it and reads it back running.
+    offline.length = 0;
+    await c.jobs.startLeftOff(person, "n1");
+    assert.ok(c.writes.includes("POST /nodes/n1/qemu/100/status/start"));
+    assert.equal(c.jobs.moveRecord.leftOff?.n1, undefined, "nothing left to start");
   } finally {
     c.done();
   }

@@ -9,7 +9,7 @@ import { NODE_NAME } from "./checks.js";
 import { discForm } from "./create.js";
 import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cluster-net.js";
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
-import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type MoveDeps } from "./moves.js";
+import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
@@ -202,6 +202,141 @@ export function createJobs(ctx: JobsContext) {
     const online = new Set(nodeList.filter((r) => r.status === "online").map((r) => r.node ?? ""));
     const block = shutdownVoteBlock(node, memberVotes, online, { votes: qdevice.State ? 1 : 0, connected: tieBreakerVotes(qdevice) });
     return block ? `${block} Nothing was switched off.` : null;
+  }
+
+  /**
+   * The running guests on a node that wouldn't come back by themselves after it restarts: not set to start at boot,
+   * not looked after by HA, not BossMox. And whether BossMox's own VM is there (null) or starts at boot. Anything
+   * that can't be read refuses (R12, review 0.3.3 N M4).
+   */
+  async function leftOffBy(ticket: string, node: string): Promise<{ guests: LeftOff["guests"]; selfBoots: boolean | null }> {
+    const [vms, ha] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=vm", ticket), pve.get<{ sid?: string }[]>("/cluster/ha/resources", ticket).catch(() => null)]);
+    if (!ha) throw new HttpError(502, "BossMox couldn't read which guests HA looks after. Try again.");
+    const inHa = new Set(ha.map((r) => /^(?:vm|ct):(\d+)$/.exec(r.sid ?? "")?.[1]).filter(Boolean));
+    const macs = (ctx.macs ?? ownMacs)();
+    const guests: LeftOff["guests"] = [];
+    let selfBoots: boolean | null = null;
+    for (const r of vms.filter((x) => x.node === node && x.template !== 1 && (x.status === "running" || x.status === "paused"))) {
+      const id = Number(r.vmid);
+      const type = r.type === "lxc" ? "lxc" : "qemu";
+      const name = r.name ?? `VM ${id}`;
+      const config = await pve.get<RawConfig>(`/nodes/${enc(node)}/${type}/${id}/config?current=1`, ticket).catch(() => null);
+      if (!config) throw new HttpError(502, `BossMox couldn't read ${name}'s settings, so it can't tell whether it starts again by itself. Try again.`);
+      if (isSelf(config, macs)) selfBoots = Number(config.onboot) === 1;
+      else if (!inHa.has(String(id)) && Number(config.onboot) !== 1) guests.push({ id, name, type });
+    }
+    return { guests, selfBoots };
+  }
+
+  /** The finished one-node update waiting for its restart on this node, or a refusal. */
+  function waitingRestart(node: string) {
+    const run = currentRun;
+    const n = run?.nodes.find((x) => x.name === node);
+    if (!run || run.running || !n?.restartLater || n.phase !== "done") throw new HttpError(400, `There's no finished update of ${node} waiting for its restart.`);
+    if (n.restartAsked) throw new HttpError(400, `${node}'s restart was already asked for.`);
+    return { run, n };
+  }
+
+  /** What Restart now's confirm lists (review 0.3.3 N M4): the guests that would stay off, and whether it may go ahead. */
+  async function restartNowView(session: Session, node: string) {
+    waitingRestart(node);
+    const { guests, selfBoots } = await leftOffBy(session.ticket, node);
+    return {
+      guests: guests.map((g) => g.name),
+      problem: selfBoots === false ? `BossMox's own VM doesn't start at boot, so it wouldn't come back after ${node} restarts. Turn on Start at boot for it in Proxmox first.` : null,
+    };
+  }
+
+  /**
+   * Restart now, after a one-node update (ADR 0045, design review F M9 / G 5, review 0.3.3 N M4): on the server, not
+   * just the page. Only for that finished run, never while anything else runs, with BossMox's start-at-boot read
+   * again now. The guests that won't start by themselves are written down first, so Start is offered once it's back.
+   */
+  async function restartNow(session: Session, node: string) {
+    const { run, n } = waitingRestart(node);
+    notWhileUpgrading();
+    const other = busy();
+    if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
+    runState.starting = true;
+    try {
+      const { guests, selfBoots } = await leftOffBy(session.ticket, node);
+      if (selfBoots === false) throw new HttpError(400, `BossMox's own VM doesn't start at boot, so it wouldn't come back after ${node} restarts. Turn on Start at boot for it in Proxmox first.`);
+      const before = moveRecord.leftOff?.[node];
+      if (guests.length) {
+        moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "restart", guests } };
+        saveMoveRecord();
+      }
+      n.restartAsked = true;
+      saveRun(run);
+      try {
+        await pve.post<null>(`/nodes/${enc(node)}/status`, session, { command: "reboot" });
+      } catch (err) {
+        // Not asked after all: offered again, and no record of guests left off by a restart that didn't happen.
+        n.restartAsked = false;
+        saveRun(run);
+        if (guests.length) {
+          moveRecord.leftOff = { ...moveRecord.leftOff };
+          if (before) moveRecord.leftOff[node] = before;
+          else delete moveRecord.leftOff[node];
+          saveMoveRecord();
+        }
+        throw err;
+      }
+    } finally {
+      runState.starting = false;
+    }
+  }
+
+  /** The guests left off, as they are now: one that runs again is dropped from the record (review 0.3.3 G M5). */
+  async function leftOffNow(ticket: string): Promise<Record<string, LeftOff>> {
+    const left = moveRecord.leftOff ?? {};
+    if (!Object.keys(left).length) return {};
+    const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket).catch(() => null);
+    if (!vms) return left;
+    const running = new Set(vms.filter((r) => r.status === "running" || r.status === "paused").map((r) => Number(r.vmid)));
+    const seen = new Set(vms.map((r) => Number(r.vmid)));
+    let changed = false;
+    for (const [node, entry] of Object.entries(left)) {
+      // Only what this account can see is judged; others are kept as they are.
+      const kept = entry.guests.filter((g) => !(seen.has(g.id) && running.has(g.id)));
+      if (kept.length !== entry.guests.length) changed = true;
+      if (kept.length) entry.guests = kept;
+      else delete left[node];
+    }
+    if (changed) saveMoveRecord();
+    return left;
+  }
+
+  /** Start the guests a restart or shutdown left off on a node, each read back as running (R4). */
+  async function startLeftOff(session: Session, node: string) {
+    notWhileUpgrading();
+    const other = busy();
+    if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
+    const entry = moveRecord.leftOff?.[node];
+    if (!entry?.guests.length) throw new HttpError(400, `BossMox has no guests recorded as left off on ${node}.`);
+    const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket);
+    const failed: string[] = [];
+    const started: number[] = [];
+    for (const g of entry.guests) {
+      const now = vms.find((r) => Number(r.vmid) === g.id);
+      // Moved, deleted or already running: nothing to start here.
+      if (!now || now.node !== node || now.status === "running") {
+        started.push(g.id);
+        continue;
+      }
+      try {
+        const upid = await pve.post<string>(`/nodes/${enc(node)}/${g.type}/${g.id}/status/start`, session);
+        await waitTask(node, upid, session.ticket, 5 * 60 * 1000);
+        await untilState(session.ticket, node, g, "running", 5 * 60 * 1000);
+        started.push(g.id);
+      } catch (err) {
+        failed.push(`${g.name} (${(err as Error).message})`);
+      }
+    }
+    entry.guests = entry.guests.filter((g) => !started.includes(g.id));
+    if (!entry.guests.length) delete moveRecord.leftOff?.[node];
+    saveMoveRecord();
+    if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
   }
 
   /** A node name that's in this cluster, or a refusal: nothing is recorded or typed for any other (review 0.3.3 N L3). */
@@ -872,6 +1007,13 @@ export function createJobs(ctx: JobsContext) {
         // Recorded before the node is asked (R15), so runs on the others can go on while it's off.
         moveRecord.down = { ...moveRecord.down, [node]: { by: session.username, at: Date.now(), why: "shut down" } };
         saveMoveRecord();
+        // What it switches off with it is written down first, so Start is offered once the node is back (G M5, N L5).
+        const before = moveRecord.leftOff?.[node];
+        const off = (run.nodes.find((x) => x.name === node)?.vms ?? []).filter((v) => v.state === "off").map((v) => ({ id: v.id, name: v.name, type: v.type }));
+        if (off.length) {
+          moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "shut down", guests: off } };
+          saveMoveRecord();
+        }
         let taken = false;
         try {
           await shutdownAndWait(pve, session, node, undefined, undefined, undefined, () => {
@@ -882,6 +1024,12 @@ export function createJobs(ctx: JobsContext) {
           // Never asked: the node stays on, and so does no record of it being off (G M4).
           if (!taken && moveRecord.down?.[node]?.why === "shut down") {
             delete moveRecord.down[node];
+            // Started again by the run, so not left off either.
+            if (off.length) {
+              moveRecord.leftOff = { ...moveRecord.leftOff };
+              if (before) moveRecord.leftOff[node] = before;
+              else delete moveRecord.leftOff[node];
+            }
             saveMoveRecord();
           }
           throw err;
@@ -1139,6 +1287,10 @@ export function createJobs(ctx: JobsContext) {
     haMaintenance,
     startMaintenance,
     endMaintenance,
+    restartNowView,
+    restartNow,
+    leftOffNow,
+    startLeftOff,
     /** The steps a run takes, for tests that check one step on its own. */
     runDepsFor: (session: Session, run: Run) => runDeps(session, run, null),
   };

@@ -169,7 +169,22 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     "restart-server": async (name, who, body) => {
       // The browser only sends this after the person types "reboot", so a stray click can't restart a server.
       if (body.confirm !== "reboot") throw new HttpError(400, "The restart wasn't confirmed.");
+      // Not under a run or a move that's planning around this node (review 0.3.3 G M4).
+      const other = jobs.busy();
+      if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
       return pve.post<null>(`/nodes/${encodeURIComponent(name)}/status`, who, { command: "reboot" });
+    },
+    // The restart a one-node update left (ADR 0045, review 0.3.3 N M4): checked and recorded on the server.
+    "restart-now": async (name, who, body) => {
+      if (body.confirm !== "reboot") throw new HttpError(400, "The restart wasn't confirmed.");
+      await jobs.restartNow(who, name);
+      return null;
+    },
+    // Start the guests a node's restart or shutdown left off (review 0.3.3 G M5). Confirmed with the node's name.
+    "start-left-off": async (name, who, body) => {
+      if (text(body.confirm, 64).toLowerCase() !== name.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+      await jobs.startLeftOff(who, name);
+      return null;
     },
     "move-guest": (name, who, body) => {
       const id = text(body.guest, 12);
