@@ -250,7 +250,14 @@ export function createJobs(ctx: JobsContext) {
     return { guests: guests.map((g) => g.name), problem: (await restartRefusal(session.ticket, node, selfBoots)) ?? null };
   }
   /** Whether everything Restart now depends on was read (R12, review 0.3.3 fix review F L1, G M2). */
-  const seesAllGuests = async (ticket: string) => seesAllGuestsFrom(await pve.get<Record<string, Record<string, number>>>("/access/permissions", ticket).catch(() => null));
+  const seesAllGuests = async (ticket: string) =>
+    seesAllGuestsFrom(
+      await pve.get<Record<string, Record<string, number>>>("/access/permissions", ticket).catch((err) => {
+        // A sign-in that ran out is that, not a narrow account (fix review round 2, F L3).
+        if (err instanceof PveError && err.status === 401) throw err;
+        return null;
+      }),
+    );
   async function restartRefusal(ticket: string, node: string, selfBoots: boolean | null): Promise<string | undefined> {
     if (!(await seesAllGuests(ticket))) return `Your account can't see every guest, so BossMox can't list what would stay off after ${node} restarts. Restart it as root@pam or an administrator.`;
     if (selfBoots === null) return `BossMox couldn't find its own VM on ${node}, so it can't check that it comes back after the restart.`;
@@ -275,7 +282,9 @@ export function createJobs(ctx: JobsContext) {
       if (refusal) throw new HttpError(400, refusal);
       const before = moveRecord.leftOff?.[node];
       if (guests.length) {
-        moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "restart", guests } };
+        // Guests still off from before stay on the list (fix review round 2, F).
+        const still = (before?.guests ?? []).filter((g) => !guests.some((n) => n.id === g.id));
+        moveRecord.leftOff = { ...moveRecord.leftOff, [node]: { by: session.username, at: Date.now(), why: "restart", guests: [...guests, ...still] } };
         saveMoveRecord();
       }
       n.restartAsked = true;
@@ -342,11 +351,24 @@ export function createJobs(ctx: JobsContext) {
       const vms = await pve.get<RawResource[]>("/cluster/resources?type=vm", session.ticket);
       const failed: string[] = [];
       const started: number[] = [];
+      const notYet: string[] = [];
+      const old = Date.now() - entry.at > SHUTDOWN_WAIT_MS;
+      const save = () => {
+        entry.guests = entry.guests.filter((x) => !started.includes(x.id));
+        if (!entry.guests.length) delete moveRecord.leftOff?.[node];
+        saveMoveRecord();
+      };
       for (const g of [...entry.guests]) {
         const now = vms.find((r) => Number(r.vmid) === g.id);
-        // Moved, deleted or already running: nothing to start here.
-        if (!now || now.node !== node || now.status === "running") {
+        // Moved or deleted: nothing to start here.
+        if (!now || now.node !== node) {
           started.push(g.id);
+          continue;
+        }
+        // Running: started again only if it was seen off; otherwise the restart hasn't stopped it yet (round 2, F M1).
+        if (now.status === "running") {
+          if (g.off || old) started.push(g.id);
+          else notYet.push(g.name);
           continue;
         }
         try {
@@ -355,16 +377,17 @@ export function createJobs(ctx: JobsContext) {
           await untilState(session.ticket, node, g, "running", 5 * 60 * 1000);
           started.push(g.id);
         } catch (err) {
-          // A sign-in that ran out or was refused is the answer for all of them, not one guest's failure.
-          if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw err;
+          // A sign-in that ran out is the answer for all of them; a guest this account can't start is that guest's (round 2, F L2).
+          if (err instanceof PveError && err.status === 401) throw err;
           failed.push(`${g.name} (${(err as Error).message})`);
         } finally {
-          entry.guests = entry.guests.filter((x) => !started.includes(x.id));
-          if (!entry.guests.length) delete moveRecord.leftOff?.[node];
-          saveMoveRecord();
+          save();
         }
       }
+      // Skipped ones leave the record too, even when nothing was started (round 2, F L1).
+      save();
       if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
+      if (notYet.length) throw new HttpError(409, `${notYet.join(", ")} still ${notYet.length === 1 ? "runs" : "run"}: ${node} hasn't restarted yet. Start ${notYet.length === 1 ? "it" : "them"} once it has.`);
     } finally {
       startingLeftOff = null;
     }

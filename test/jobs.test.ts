@@ -1062,7 +1062,11 @@ test("Restart now: guests written down while they still run aren't dropped until
   }
   const ok = make();
   try {
+    ok.jobs.moveRecord.leftOff = leftOffRecord("n1", [[104, "old"]]);
     await ok.jobs.restartNow(person, "n1");
+    assert.deepEqual(ok.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name), ["lab", "old"], "still off from before: kept on the list (round 2)");
+    const entry = ok.jobs.moveRecord.leftOff?.n1;
+    if (entry) entry.guests = entry.guests.filter((g) => g.id === 102);
     const lab = ok.c.guests.find((g) => g.id === 102) as { running?: boolean };
     assert.deepEqual(Object.keys(await ok.jobs.leftOffNow("t")), ["n1"], "still running before the node stops it: kept");
     lab.running = false;
@@ -1109,5 +1113,45 @@ test("a node the viewer can't see isn't marked as seen off (fix review F L6, G L
     assert.equal(c.jobs.moveRecord.down?.n2?.seen, undefined);
   } finally {
     c.done();
+  }
+});
+
+test("Start on guests left off, round 2: a running guest never seen off stays listed; skipped ones leave; one refused guest doesn't stop the rest (fix review round 2, F M1, F L1, F L2, F L3)", async () => {
+  const c = cluster({ guests: [{ id: 100, name: "web", node: "n1" }, { id: 101, name: "db", node: "n1", running: false }, { id: 103, name: "app", node: "n1", running: false }] });
+  try {
+    // web still runs (the node hasn't restarted), 102 was deleted, db and app are off; db's start is refused.
+    c.jobs.moveRecord.leftOff = {
+      n1: { by: "root@pam", at: Date.now(), why: "restart", guests: [{ id: 100, name: "web", type: "qemu" }, { id: 102, name: "gone", type: "qemu" }, { id: 101, name: "db", type: "qemu" }, { id: 103, name: "app", type: "qemu" }] },
+    };
+    const post = c.ctx.pve.post;
+    c.ctx.pve.post = (async (p: string, ...rest: unknown[]) => {
+      if (p.includes("/101/status/start")) throw new PveError(403, "Permission check failed (/vms/101, VM.PowerMgmt)");
+      return (post as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as never;
+    await assert.rejects(c.jobs.startLeftOff(person, "n1"), /These didn't start: db/);
+    assert.ok(c.writes.includes("POST /nodes/n1/qemu/103/status/start"), "app was still started after db's refusal");
+    assert.deepEqual(c.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name), ["web", "db"], "web kept (never seen off), gone and app off the list");
+  } finally {
+    c.done();
+  }
+  const skipped = cluster({ guests: [{ id: 100, name: "web", node: "n2", running: false }] });
+  try {
+    skipped.jobs.moveRecord.leftOff = { n1: { by: "root@pam", at: Date.now(), why: "restart", guests: [{ id: 100, name: "web", type: "qemu", off: true }] } };
+    await skipped.jobs.startLeftOff(person, "n1");
+    assert.equal(skipped.jobs.moveRecord.leftOff?.n1, undefined, "moved away: dropped though nothing was started");
+  } finally {
+    skipped.done();
+  }
+  const expired = cluster();
+  const get = expired.ctx.pve.get;
+  expired.ctx.pve.get = (async (p: string, ...rest: unknown[]) => {
+    if (p === "/access/permissions") throw new PveError(401, "authentication failure");
+    return (get as (...a: unknown[]) => unknown)(p, ...rest);
+  }) as never;
+  try {
+    expired.jobs.moveRecord.leftOff = leftOffRecord("n1", [[100, "web"]]);
+    await assert.rejects(expired.jobs.startLeftOff(person, "n1"), (e: unknown) => e instanceof PveError && e.status === 401, "an expired sign-in, not a narrow account");
+  } finally {
+    expired.done();
   }
 });
