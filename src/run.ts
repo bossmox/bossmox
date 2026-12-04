@@ -54,6 +54,8 @@ export interface Run {
   nodes: RunNode[];
   /** Keep free for this run only, when the person chose one on its plan (ADR 0044); the saved setting is unchanged. */
   keepFreePct?: number;
+  /** The one node a one-node update or upgrade was for, so Start again asks for the same (review 0.3.3 G L4). */
+  only?: string;
 }
 
 /** What one person may see of the cluster: everything, or only the nodes and guests Proxmox shows them. */
@@ -80,11 +82,17 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     running: run.running,
+    ...(run.only && who.nodes.has(run.only) ? { only: run.only } : {}),
     // Who pressed Stop is a username too (review 2, S6).
     stop: run.stop ? "Someone pressed Stop." : null,
     error: run.error ? "It stopped before finishing." : null,
-    // Counted against the nodes this person sees, so "node X of Y", the steps and the Stop words name the right one.
-    current: run.nodes.slice(0, run.current).filter((n) => who.nodes.has(n.name)).length,
+    // The running node's place among the nodes this person sees, so "node X of Y", the steps and the Stop words name
+    // the right one; -1 while it's one they can't see, so none of theirs is shown as busy (review 0.3.3 G L2).
+    current: (() => {
+      const at = run.nodes[run.current];
+      if (!at) return shown.length;
+      return who.nodes.has(at.name) ? shown.indexOf(at) : -1;
+    })(),
     nodes: shown.map((n) => ({
       name: n.name,
       install: n.install,

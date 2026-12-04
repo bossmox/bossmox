@@ -532,6 +532,11 @@ test("a limited account gets an allowed list of a run's fields, counted against 
   assert.equal(seen.keepFreePct, undefined, "not chosen to show");
   assert.equal(seen.somethingAddedLater, undefined, "a new field stays hidden until it's added on purpose");
   assert.equal(seen.nodes[0]?.vms.find((v) => v.id === 1)?.on, undefined, "a node it can't see isn't named as where a guest went");
+  // While a node they can't see is under way, none of theirs shows as busy (review 0.3.3 G L2).
+  const hidden = runFor({ ...r, current: 0 }, { full: false, nodes: new Set(["n1", "n2"]), guests: new Set([1, 2]) }) as Run;
+  assert.equal(hidden.current, -1);
+  const between = runFor({ ...run([node("n1", []), node("secret-node", []), node("n2", [])]), running: true, current: 1 }, { full: false, nodes: new Set(["n1", "n2"]), guests: new Set() }) as Run;
+  assert.equal(between.current, -1, "not n2, which is still waiting");
 });
 
 test("each VM shows Moved the moment it lands, not when the node's moves all end (ADR 0045, A5)", async () => {

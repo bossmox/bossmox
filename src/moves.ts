@@ -108,11 +108,8 @@ export function readMoves(file: string): MoveRecord {
       for (const g of job.guests) {
         // One caught moving off may still land: it goes in the away record, and Move everything back only brings
         // a guest home if it's where this says, so one that never left is simply dropped then (ADR 0045, F M1).
-        if (g.state === "moving" && job.kind === "off") {
-          away[job.node] ??= { by: job.by, at: Date.now(), guests: [] };
-          const home = away[job.node] as Away;
-          if (!home.guests.some((x) => x.id === g.id)) home.guests.push({ id: g.id, name: g.name, type: g.type ?? "qemu", to: g.target });
-        }
+        // Recorded the way every move is, so one already away from another home keeps that home (review 0.3.3 N L7).
+        if (g.state === "moving" && job.kind === "off") recordAway({ away, job: null }, job.node, job.by, { id: g.id, name: g.name, type: g.type ?? "qemu" }, g.target);
         if (g.state === "moving" || g.state === "waiting") g.state = "failed";
       }
     }
@@ -243,7 +240,7 @@ const HA_MOVING = new Set(["migrate", "relocate", "request_start_balance"]);
  * guest got there before it was found, null when this account can't see HA's tasks (then only arrival is waited for).
  * Fails as soon as HA has visibly given up: the guest settled back on `from` after moving, or never started moving.
  */
-async function followHa(deps: MoveDeps, move: Move, from: string, since: number, read: <T>(get: () => Promise<T>) => Promise<T | undefined>): Promise<string | "arrived" | null> {
+async function followHa(deps: MoveDeps, move: Move, from: string, since: number, read: <T>(get: () => Promise<T>) => Promise<T | undefined>, queued?: string): Promise<string | "arrived" | null> {
   const haTasks = deps.haTasks;
   const progress = deps.progress;
   if (!haTasks || !progress) return null;
@@ -253,6 +250,11 @@ async function followHa(deps: MoveDeps, move: Move, from: string, since: number,
   let sawMoving = false;
   for (;;) {
     await deps.wait(2000);
+    // HA's own task refused at once (a bad target, a guest HA can't move): that's the answer, no need to wait (G L1).
+    if (queued) {
+      const own = await read(() => deps.task(from, queued));
+      if (own?.finished && !own.ok) throw new Error(`Proxmox's HA refused to move ${move.name}: ${own.error || "its task failed"}.`);
+    }
     const tasks = await read(() => haTasks(from, move.id, realMoveType(move), since));
     if (tasks === null) return null;
     for (const t of tasks ?? []) {
@@ -269,7 +271,7 @@ async function followHa(deps: MoveDeps, move: Move, from: string, since: number,
       // Lab 2026-12-03: HA shows "migrate" 3-15 s after the request. Settled back on the source after that, or never
       // moving after a minute, means HA isn't moving it now.
       else if ((ha.state === "started" || ha.state === "stopped") && ha.node === from && (sawMoving || Date.now() - began > 60_000))
-        throw new Error(`Proxmox's HA didn't move ${move.name}: it's ${ha.state} on ${from} again. Proxmox's task list for ${from} says why.`);
+        throw new Error(`Proxmox's HA didn't move ${move.name}: it's ${ha.state} on ${from} again. Proxmox may still move it later; its task list for ${from} says why.`);
       else if (ha.state === "error" || ha.state === "fence") throw new Error(`Proxmox's HA reports ${move.name} as "${ha.state}", so BossMox stopped. Check HA in Proxmox.`);
     }
     if (Date.now() - began > ARRIVE_MS) throw new Error(`Proxmox's HA was asked to move ${move.name} to ${move.target}, but it hasn't in 10 minutes. Proxmox may still move it.`);
@@ -322,7 +324,7 @@ async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent
   const asked = upidParts(upid);
   if (asked?.type === "hamigrate") {
     // Proxmox answers a move of an HA guest with a task that only queues it and ends at once (ADR 0045).
-    const real = await followHa(deps, move, from, asked.start, read);
+    const real = await followHa(deps, move, from, asked.start, read, upid);
     if (real === "arrived") return;
     if (real === null) return arrive(deps, move, read);
     upid = real;

@@ -511,7 +511,7 @@ export function createJobs(ctx: JobsContext) {
     }
   }
 
-  async function loadRollingPlan(ticket: string, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
+  async function loadRollingPlan(ticket: string, assumeEjected: number[] = [], keepFreePct: number = keepNow(), only?: string) {
     const data = await ctx.loadOverview(ticket);
     // A node down on purpose sits the run out instead of blocking it (ADR 0045); the vote checks still count it as gone.
     const down = await downOnPurpose(ticket);
@@ -523,6 +523,9 @@ export function createJobs(ctx: JobsContext) {
           .filter((n) => n.online || !down.has(n.name))
           .map(async (n): Promise<RollingInput> => {
             if (!n.online) return { name: n.name, online: false, version: null, updates: null, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
+            // An update of one node reads only that node: another's busy tasks or unreadable updates don't hold it up.
+            // Online nodes and the votes still count (review 0.3.3 G L4).
+            if (only && n.name !== only) return { name: n.name, online: true, version: null, updates: 0, rebootNeeded: false, busy: [], cantMove: [], ejectable: [] };
             const base = `/nodes/${encodeURIComponent(n.name)}`;
             const [status, updates, active, checks, repos] = await Promise.all([
               section(pve.get<RawStatus>(`${base}/status`, ticket)),
@@ -620,7 +623,7 @@ export function createJobs(ctx: JobsContext) {
     const session = typeof who === "string" ? { username: "", ticket: who } : who;
     const ticket = session.ticket;
     const macs = (ctx.macs ?? ownMacs)();
-    const rolling = kind === "update" ? await loadRollingPlan(ticket, assumeEjected, keepFreePct) : null;
+    const rolling = kind === "update" ? await loadRollingPlan(ticket, assumeEjected, keepFreePct, only) : null;
     // An upgrade empties and restarts every node still to go, one at a time, oldest first (ADR 0042).
     // Upgrade this node (ADR 0044): the same plan, cut to one node, so it gets every check the cluster run has.
     const planned = kind === "upgrade" ? await upgradePlan(session) : [];
@@ -676,10 +679,17 @@ export function createJobs(ctx: JobsContext) {
     ];
     // One node and BossMox runs on it (ADR 0045): nowhere to move, so an update installs and leaves the restart to a
     // separate confirm, which needs BossMox's VM to start at boot so it comes back by itself (R15).
-    const nodeCount = kind === "update" ? (await pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => [])).length : 0;
+    // Counted from the cluster's own member list, not from what this account can see: one that sees one node of
+    // several mustn't get the one-node plan. A standalone node has no members listed. Unreadable: not one node (N L6).
+    const oneNode =
+      kind === "update" &&
+      (await Promise.all([
+        pve.get<unknown[]>("/cluster/config/nodes", ticket).catch(() => null),
+        pve.get<RawResource[]>("/cluster/resources?type=node", ticket).catch(() => []),
+      ]).then(([members, seen]) => members !== null && members.length <= 1 && seen.length === 1));
     for (const n of out) {
       const self = n.vms.find((v) => v.self);
-      if (kind !== "update" || nodeCount !== 1 || !self || !n.restart) continue;
+      if (!oneNode || !self || !n.restart) continue;
       if (!self.boot) {
         blocked.push(
           `BossMox runs in ${self.name} on ${n.name}, the only node, and ${self.name} doesn't start at boot. After the restart this update needs, BossMox wouldn't come back by itself. Turn on Start at boot in ${self.name}'s Settings first.`,
@@ -1043,6 +1053,7 @@ export function createJobs(ctx: JobsContext) {
         current: 0,
         nodes,
         ...(keepFreePct !== undefined ? { keepFreePct } : {}),
+        ...(only ? { only } : {}),
       };
       const run = currentRun;
       runState.session = session;

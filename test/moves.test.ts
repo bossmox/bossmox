@@ -214,6 +214,14 @@ test("the record survives on disk, and a job cut off by a BossMox restart reads 
       back.job?.guests.map((g) => g.state),
       ["done", "failed"],
     );
+    // A guest already away from another home, caught moving on: it keeps its one home, now pointing where it went (N L7).
+    writeMoves(file, {
+      away: { n0: { by: "root@pam", at: 1, guests: [{ id: 7, name: "g", type: "qemu", to: "n1" }] } },
+      job: { kind: "off", node: "n1", by: "root@pam", startedAt: 1, finishedAt: null, running: true, error: null, guests: [{ id: 7, name: "g", target: "n2", state: "moving" }] },
+    });
+    const once = readMoves(file);
+    assert.deepEqual(once.away.n0?.guests.map((g) => g.to), ["n2"]);
+    assert.equal(once.away.n1, undefined, "not a second home");
     writeFileSync(file, "not json");
     assert.deepEqual(readMoves(file), { away: {}, job: null });
     assert.deepEqual(readMoves(join(dir, "missing.json")), { away: {}, job: null });

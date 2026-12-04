@@ -22,7 +22,7 @@ interface Guest {
   /** Proxmox's move check; a function sees the writes so far, to answer differently after an eject. */
   migrate?: Record<string, unknown> | ((writes: string[]) => Record<string, unknown>);
 }
-function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[]; noHaStatus?: boolean; noQdevice?: boolean } = {}) {
+function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; qdevice?: Record<string, unknown>; ha?: string[]; offline?: string[]; maintenance?: string[]; updates?: Record<string, number>; kernel?: string[]; noHaStatus?: boolean; noQdevice?: boolean; seesNodes?: string[]; aptFails?: string[] } = {}) {
   const nodes = opts.nodes ?? ["n1", "n2", "n3"];
   const guests: Guest[] = opts.guests ?? [
     { id: 100, name: "web", node: "n1" },
@@ -51,7 +51,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     for (const g of gates) await g;
     if (p === "/cluster/resources") return [...nodes.map(node), ...nodes.map(storage), ...guests.map(vm)];
     if (p === "/cluster/resources?type=vm") return guests.map(vm);
-    if (p === "/cluster/resources?type=node") return nodes.map(node);
+    if (p === "/cluster/resources?type=node") return nodes.filter((n) => !opts.seesNodes || opts.seesNodes.includes(n)).map(node);
     if (p === "/cluster/status") return [{ type: "cluster", quorate: opts.quorate === false ? 0 : 1 }, ...nodes.map((n) => ({ type: "node", name: n, online: 1 }))];
     if (p === "/cluster/config/qdevice") {
       if (opts.noQdevice) throw new Error("timed out");
@@ -91,6 +91,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
     if (/^\/nodes\/[^/]+\/tasks\?source=active$/.test(p)) return [];
     if (/^\/nodes\/[^/]+\/apt\/repositories$/.test(p)) return { files: [], infos: [] };
     m = /^\/nodes\/([^/]+)\/apt\/update$/.exec(p);
+    if (m && opts.aptFails?.includes(m[1] as string)) throw new Error("timed out");
     if (m) return Array.from({ length: opts.updates?.[m[1] as string] ?? 0 }, (_, i) => ({ Package: i === 0 && opts.kernel?.includes(m?.[1] as string) ? "proxmox-kernel-6.8" : `tool${i}`, OldVersion: "1", Version: "2" }));
     throw new Error(`fake Proxmox: no answer for ${p}`);
   };
@@ -682,6 +683,7 @@ test("an update started by anyone but root@pam needs root before anything moves,
     assert.deepEqual(consoles, ["root@pam:ROOTTICKET"], "the install used root's ticket, not bob's");
     assert.match(c.jobs.currentRun?.error ?? "", /no console in tests/);
     assert.ok(audits.some((a) => a.includes("root-for-run") && a.includes("bob@pve")), "who typed root's password is recorded");
+    assert.equal(c.jobs.currentRun?.only, "n1", "Start again asks for the same node");
     const kept = JSON.stringify([audits, c.jobs.currentRun]);
     assert.ok(!kept.includes("rootpw") && !kept.includes("ROOTTICKET"), "neither the password nor the ticket is in a record");
   } finally {
@@ -726,6 +728,14 @@ test("one node with BossMox on it: an update installs and leaves the restart to 
     );
   } finally {
     three.done();
+  }
+  // An account that sees one node of three doesn't get the one-node plan (review 0.3.3 N L6).
+  const narrow = cluster({ guests: guests(1), updates: { n1: 3 }, kernel: ["n1"], seesNodes: ["n1"] });
+  narrow.ctx.macs = () => new Set([mine]);
+  try {
+    assert.deepEqual((await narrow.jobs.runPlan(person, "update", "", [], "n1")).nodes.map((n) => "restartLater" in n && n.restartLater), [false]);
+  } finally {
+    narrow.done();
   }
 });
 
@@ -852,5 +862,16 @@ test("root's ticket for a run goes with a start refused after root signed in, an
     assert.ok(lines[0]?.includes('"status":429'));
   } finally {
     locked.done();
+  }
+});
+
+test("an update of one node isn't held up by another node's problem, and Start again asks for the same node (review 0.3.3 G L4)", async () => {
+  const c = cluster({ updates: { n1: 2 }, aptFails: ["n2"] });
+  try {
+    const all = await c.jobs.runPlan(person, "update", "");
+    assert.ok(all.blocked.some((b) => b.includes("n2")), `the whole-cluster plan still names n2: ${all.blocked.join(" | ")}`);
+    assert.deepEqual((await c.jobs.runPlan(person, "update", "", [], "n1")).blocked, [], "n1 alone isn't held up by n2");
+  } finally {
+    c.done();
   }
 });

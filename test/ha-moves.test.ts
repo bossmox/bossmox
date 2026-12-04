@@ -138,5 +138,16 @@ test("HA settling the guest back on its node fails the move with that reason", a
   const record: MoveRecord = { away: {}, job: null };
   const c = haCluster({ realLog, realOk: true, noRealTask: true, haStates: ["started", "migrate", "migrate", "started"] });
   await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
-  assert.match(record.job?.error ?? "", /Proxmox's HA didn't move db: it's started on bmx8-node1 again/);
+  assert.match(record.job?.error ?? "", /Proxmox's HA didn't move db: it's started on bmx8-node1 again\. Proxmox may still move it later/);
+});
+
+test("HA's own task refusing the move fails it at once, with HA's reason (review 0.3.3 G L1)", async () => {
+  const record: MoveRecord = { away: {}, job: null };
+  const c = haCluster({ realLog, realOk: true, noRealTask: true });
+  let waits = 0;
+  c.deps.wait = async () => void waits++;
+  c.deps.task = async () => ({ finished: true, ok: false, error: "service 'vm:102' in error state, must be disabled and fixed first" });
+  await runMoveOff(record, c.deps, "bmx8-node1", "root@pam", [db]);
+  assert.match(record.job?.error ?? "", /Proxmox's HA refused to move db: service 'vm:102' in error state/);
+  assert.ok(waits < 5, `failed at once, not after ${waits} waits`);
 });
