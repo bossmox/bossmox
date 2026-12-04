@@ -51,6 +51,12 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/task": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";
       const upid = params.get("task") ?? "";
+      // A single HA move BossMox follows itself (review 0.3.3 G M3): the same shape as a task, for the same window.
+      if (/^bossmox-move-[a-z0-9]+-\d+$/.test(upid)) {
+        const view = jobs.singleMove(session, upid);
+        if (view?.finished) cache.delete(session);
+        return view ? json(res, 200, view) : json(res, 404, { error: "BossMox doesn't know that move." });
+      }
       if (!NODE_NAME.test(name) || !UPID.test(upid)) return json(res, 400, { error: "That task isn't valid." });
       const base = `/nodes/${encodeURIComponent(name)}/tasks/${encodeURIComponent(upid)}`;
       // The whole log is only for someone reading it. Following a running task needs just the end.

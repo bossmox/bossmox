@@ -5170,7 +5170,7 @@ document.addEventListener("click", (e) => {
     const { v } = S.move;
     const target = $("#mtarget").value;
     S.move = null;
-    return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), type: v.type, target, confirm: String(v.id) }, () => refresh());
+    return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), name: v.name, type: v.type, target, confirm: String(v.id) }, () => refresh());
   }
   if (d.rolling) return openRunStart("update");
   if (d.pvenote) return d.pvenote === "ended" ? openWin("health") : openRunStart("update");

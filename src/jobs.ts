@@ -9,7 +9,7 @@ import { NODE_NAME } from "./checks.js";
 import { discForm } from "./create.js";
 import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cluster-net.js";
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
-import { readMoves, runMoveHome, runMoveOff, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
+import { moveOne, readMoves, runMoveHome, runMoveOff, upidParts, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
@@ -338,6 +338,36 @@ export function createJobs(ctx: JobsContext) {
     saveMoveRecord();
     if (failed.length) throw new HttpError(502, `These didn't start: ${failed.join("; ")}.`);
   }
+
+  /**
+   * A single Move of an HA guest, followed on the server (design review G 1, review 0.3.3 G M3): Proxmox answers it
+   * with a task that only queues the move and ends at once, so the page would say finished before anything moved.
+   * Given the task Proxmox returned; anything other than HA's queueing task is handed back as it is.
+   */
+  const singleMoves = new Map<string, { by: string; finished: boolean; result: "running" | "ok" | "failed"; message: string; lines: string[]; at: number }>();
+  function followSingleMove(session: Session, from: string, move: { id: number; name: string; type: "qemu" | "lxc"; target: string }, upid: string): string {
+    if (upidParts(upid)?.type !== "hamigrate") return upid;
+    for (const [k, v] of singleMoves) if (Date.now() - v.at > 60 * 60 * 1000) singleMoves.delete(k);
+    const id = `bossmox-move-${Date.now().toString(36)}-${move.id}`;
+    const view = { by: session.username, finished: false, result: "running" as "running" | "ok" | "failed", message: "", lines: [`Proxmox's HA is moving ${move.name} to ${move.target}.`], at: Date.now() };
+    singleMoves.set(id, view);
+    const deps: MoveDeps = { ...moveDeps(session), migrate: async () => upid };
+    void moveOne(deps, { ...move }, from, (percent) => {
+      if (percent !== null) view.lines = [view.lines[0] as string, `${percent}% copied.`];
+    })
+      .then(() => {
+        Object.assign(view, { finished: true, result: "ok" });
+        view.lines.push(`${move.name} is on ${move.target}.`);
+      })
+      .catch((err: Error) => Object.assign(view, { finished: true, result: "failed", message: err.message }));
+    return id;
+  }
+  /** How a followed single move is going, for the person who asked for it. */
+  const singleMove = (session: Session, id: string) => {
+    const v = singleMoves.get(id);
+    if (!v || v.by !== session.username) return null;
+    return { finished: v.finished, result: v.result, message: v.message, lines: v.lines };
+  };
 
   /** A node name that's in this cluster, or a refusal: nothing is recorded or typed for any other (review 0.3.3 N L3). */
   async function clusterNode(ticket: string, node: string): Promise<RawResource[]> {
@@ -1288,6 +1318,8 @@ export function createJobs(ctx: JobsContext) {
     startMaintenance,
     endMaintenance,
     restartNowView,
+    followSingleMove,
+    singleMove,
     restartNow,
     leftOffNow,
     startLeftOff,

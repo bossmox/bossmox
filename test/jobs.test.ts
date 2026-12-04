@@ -75,7 +75,7 @@ function cluster(opts: { nodes?: string[]; guests?: Guest[]; quorate?: boolean; 
       return { status: asked.want };
     }
     // A move the fake started ends at once, failed, so a run in a test stops by itself and nothing is left polling.
-    if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*hastop[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "OK" };
+    if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*(?:hastop|hamigrate)[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "OK" };
     if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/status$/.test(p)) return { status: "stopped", exitstatus: "migration aborted" };
     if (/^\/nodes\/[^/]+\/tasks\/UPID[^/]*\/log/.test(p)) return [];
     m = /^\/nodes\/([^/]+)\/status$/.exec(p);
@@ -952,6 +952,30 @@ test("guests a shut-down node takes with it are written down, and Start brings t
     await c.jobs.startLeftOff(person, "n1");
     assert.ok(c.writes.includes("POST /nodes/n1/qemu/100/status/start"));
     assert.equal(c.jobs.moveRecord.leftOff?.n1, undefined, "nothing left to start");
+  } finally {
+    c.done();
+  }
+});
+
+test("a single Move of an HA guest is followed on the server until it's there, not done when HA's queueing task ends (review 0.3.3 G M3)", async () => {
+  // Proxmox already shows the guest on n2, so following it ends at the first look.
+  const c = cluster({ guests: [{ id: 100, name: "web", node: "n2" }] });
+  const bob = { ...person, username: "bob@pve" } as Session;
+  try {
+    const move = { id: 100, name: "web", type: "qemu" as const, target: "n2" };
+    const plain = "UPID:n1:00001ABF:0000F536:6B11CD4A:qmigrate:100:root@pam:";
+    assert.equal(c.jobs.followSingleMove(person, "n1", move, plain), plain, "a move that isn't HA's is followed as a task, as before");
+    const id = c.jobs.followSingleMove(person, "n1", move, "UPID:n1:00001ABF:0000F536:6B11CD4A:hamigrate:100:root@pam:");
+    assert.match(id, /^bossmox-move-[a-z0-9]+-100$/);
+    assert.equal(c.jobs.singleMove(bob, id), null, "only for the person who asked");
+    let view = c.jobs.singleMove(person, id);
+    assert.equal(view?.finished, false, "not finished when HA's task is");
+    for (let i = 0; i < 100 && !view?.finished; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      view = c.jobs.singleMove(person, id);
+    }
+    assert.deepEqual([view?.finished, view?.result, view?.message], [true, "ok", ""]);
+    assert.match(view?.lines.join(" ") ?? "", /web is on n2/);
   } finally {
     c.done();
   }

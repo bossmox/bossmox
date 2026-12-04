@@ -186,14 +186,16 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       await jobs.startLeftOff(who, name);
       return null;
     },
-    "move-guest": (name, who, body) => {
+    "move-guest": async (name, who, body) => {
       const id = text(body.guest, 12);
       const target = text(body.target, 64);
       const type = body.type;
       if (!/^\d+$/.test(id) || !NODE_NAME.test(target) || (type !== "qemu" && type !== "lxc")) throw new HttpError(400, "That move request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "The move wasn't confirmed.");
       const form: Record<string, string> = type === "qemu" ? { target, online: "1", "with-local-disks": "1" } : { target, restart: "1" };
-      return pve.post<string>(`/nodes/${encodeURIComponent(name)}/${type}/${id}/migrate`, who, form);
+      const upid = await pve.post<string>(`/nodes/${encodeURIComponent(name)}/${type}/${id}/migrate`, who, form);
+      // An HA guest's move is followed on the server through the real move (review 0.3.3 G M3).
+      return jobs.followSingleMove(who, name, { id: Number(id), name: text(body.name, 64) || `guest ${id}`, type, target }, upid);
     },
     "move-off": async (name, who, body) => {
       // Empty this node (ADR 0044): the browser sends this after the person has seen the plan and typed the node's name.

@@ -317,7 +317,7 @@ export function moveProgress(lines: string[], before: MoveProgress = {}): MovePr
   return out;
 }
 
-async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number | null, progress: MoveProgress) => void): Promise<void> {
+export async function moveOne(deps: MoveDeps, move: Move, from: string, seen?: (percent: number | null, progress: MoveProgress) => void): Promise<void> {
   let meter: MoveProgress = {};
   let upid = await deps.migrate(move, from);
   let logAt = 0;
