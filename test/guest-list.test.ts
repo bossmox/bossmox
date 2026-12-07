@@ -110,18 +110,18 @@ test("the page starts from one module, and the server serves every module (#107,
 
 test("the home screen names containers: VMs and Containers, and Create (#107)", () => {
   const app = pageSource();
-  assert.match(app, /vms: \{ title: "VMs and Containers"/);
-  assert.match(app, /create: \{ title: "Create", label: "Create a VM or container"/, "screen readers hear the full name");
+  assert.match(app, /registerApp\("vms", \{\n\s+title: "VMs and Containers",/);
+  assert.match(app, /registerApp\("create", \{\n\s+title: "Create",\n\s+label: "Create a VM or container",/, "screen readers hear the full name");
   assert.doesNotMatch(app, /title: "Virtual Machines"|title: "Create a VM"/);
 });
 
 test("the list, the first pick and every filter change go through the tested functions (review 2026-11-18)", () => {
   const app = pageSource();
-  assert.match(app, /^(export )?const shownList = \(\) => guestList\(S\.data\?\.vms \?\? \[\], \{ q: S\.q, node: S\.vmNode, state: S\.filter, type: S\.vmType, sort: S\.vmSort \}\);$/m);
+  assert.match(app, /^(export )?const shownList = \(\) => guestList\(cluster\(\)\?\.vms \?\? \[\], \{ q: my\.q, node: my\.vmNode, state: my\.filter, type: my\.vmType, sort: my\.vmSort \}\);$/m);
   assert.match(app, /^ {2}const list = shownList\(\);$/m, "renderList draws the same list");
-  assert.match(app, /^ {4}if \(S\.sel === null\) S\.sel = shownGuest\(shownList\(\), null\);$/m, "the first pick is one the list shows");
-  assert.doesNotMatch(app, /S\.sel = body\.vms\[0\]/, "not simply Proxmox's first guest");
-  for (const handler of ["S.vmNode = e.target.value;\n    return refilter();", "S.filter = d.filter;\n    return refilter();", "S.q = e.target.value;\n    refilter();"])
+  assert.match(app, /^ {2}if \(my\.sel === null\) my\.sel = shownGuest\(shownList\(\), null\);$/m, "the first pick is one the list shows");
+  assert.doesNotMatch(app, /\.sel = (body|cluster\(\))\.vms\[0\]/, "not simply Proxmox's first guest");
+  for (const handler of ["my.vmNode = e.target.value;\n    return refilter();", "my.filter = d.filter;\n    return refilter();", "my.q = e.target.value;\n    refilter();"])
     assert.ok(app.includes(handler), `a filter change moves the detail pane off a hidden guest: ${handler.split("\n")[0]}`);
   assert.match(app, /saveGuestListPref\(e\.target\.id === "vmtype" \? "type" : "sort", e\.target\.value\)/, "only the changed choice is saved");
 });

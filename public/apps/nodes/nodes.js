@@ -2,48 +2,51 @@
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { post, signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { followTask, runAction } from "../../core/tasks.js";
 import { showLogin } from "../../core/session.js";
-import { onlineNodes, refresh } from "../../core/live.js";
-import { awayWords, downLine, leftOffLine, loadMoves, movedGuests } from "../../features/runs.js";
+import { cluster, generation, onRefresh, onlineNodes, refresh } from "../../core/live.js";
+import { awayWords, downLine, knownMoves, leftOffLine, loadMoves, movedGuests } from "../../features/runs.js";
 import { loadUsage, usagePane } from "../../features/usage.js";
 import { onClick } from "../../core/events.js";
-import { openTerminal } from "../console/terminal.js";
-import { openWin } from "../../core/windows.js";
+import { isOpen, openWin, registerApp, show } from "../../core/windows.js";
+import { onAhead } from "../../core/ahead.js";
+import { listen, onSignOut } from "../../core/bus.js";
+
+/** What this module remembers while the page is open. */
+const my = { detail: null, detailError: "", details: {}, server: null, serverTab: "overview" };
 
 /* Servers and Storage */
 export function monView() {
   return `<div class="vms"><aside><div id="srvlist"></div></aside><div id="srvdetail"></div></div>`;
 }
 
-export async function loadServer(name = S.server) {
+export async function loadServer(name = my.server) {
   if (!name) return;
-  const run = S.loadRun;
+  const run = generation();
   try {
     const [body] = await Promise.all([signal(`api/server?name=${encodeURIComponent(name)}`), loadMoves()]);
-    if (run !== S.loadRun) return;
-    S.details[name] = body;
-    if (name !== S.server) return;
-    const changed = JSON.stringify(body) !== JSON.stringify(S.detail);
-    S.detail = body;
-    S.detailError = "";
+    if (run !== generation()) return;
+    my.details[name] = body;
+    if (name !== my.server) return;
+    const changed = JSON.stringify(body) !== JSON.stringify(my.detail);
+    my.detail = body;
+    my.detailError = "";
     if (changed) renderServerDetail();
   } catch (err) {
-    if (run !== S.loadRun || name !== S.server) return;
-    S.detailError = err.message || "BossMox couldn't get this node's details.";
-    if (!S.detail) renderServerDetail();
+    if (run !== generation() || name !== my.server) return;
+    my.detailError = err.message || "BossMox couldn't get this node's details.";
+    if (!my.detail) renderServerDetail();
   }
 }
 
 export function pickServer(name) {
-  if (name !== S.server) {
-    S.server = name;
-    S.detail = S.details[name] ?? null;
-    S.detailError = "";
+  if (name !== my.server) {
+    my.server = name;
+    my.detail = my.details[name] ?? null;
+    my.detailError = "";
   }
-  S.serverTab = "overview";
+  my.serverTab = "overview";
   renderServers();
   renderServerDetail();
   loadServer();
@@ -71,7 +74,7 @@ export async function freeChannelEverywhere() {
       ),
     );
     need = all.filter((x) => x.offer === "free").map((x) => x.n);
-    unread = [...all.filter((x) => x.unread).map((x) => x.n), ...(S.data?.nodes ?? []).filter((x) => !x.online).map((x) => x.name)];
+    unread = [...all.filter((x) => x.unread).map((x) => x.n), ...(cluster()?.nodes ?? []).filter((x) => !x.online).map((x) => x.name)];
   } catch (err) {
     if (err.message === "signed out") return closeDialog();
     return dialog(`<h3>Couldn't read every node</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
@@ -105,7 +108,7 @@ async function switchChannels(nodes, unread = []) {
     }
   }
   await refresh();
-  if (S.server) loadServer();
+  if (my.server) loadServer();
   dialog(
     `<h3>On the free channel</h3><p>${esc(done.join(", "))}.</p>${checkFailed.length ? `<p class="loginerr">The check for updates after switching failed on ${esc(checkFailed.join(", "))}. Open that node's Updates tab to see why.</p>` : ""}${unread.length ? `<p class="meta">Not checked, BossMox couldn't read ${esc(unread.join(", "))}.</p>` : ""}${closeRow}`,
   );
@@ -114,24 +117,24 @@ async function switchChannels(nodes, unread = []) {
 export function renderServers() {
   const list = $("#srvlist");
   if (!list) return;
-  if (!S.data) {
+  if (!cluster()) {
     list.innerHTML = `<p class="empty">Waiting for Proxmox.</p>`;
     return;
   }
-  if (!S.server && S.data.nodes[0]) {
-    pickServer(S.data.nodes[0].name);
+  if (!my.server && cluster().nodes[0]) {
+    pickServer(cluster().nodes[0].name);
     return;
   }
   // A one-node install gets the same guided update (ADR 0044); it used to find it only through the header's notice.
-  const rolling = `<button class="btn rollbtn" data-rolling="1">${S.data.nodes.length > 1 ? "Update all nodes" : `Update ${esc(S.data.nodes[0]?.name ?? "")}`}</button>`;
-  const rows = S.data.nodes
-    .map(
-      (n) => `<button class="row ${n.name === S.server ? "on" : ""}" data-server="${esc(n.name)}">
+  const rolling = `<button class="btn rollbtn" data-rolling="1">${cluster().nodes.length > 1 ? "Update all nodes" : `Update ${esc(cluster().nodes[0]?.name ?? "")}`}</button>`;
+  const rows = cluster()
+    .nodes.map(
+      (n) => `<button class="row ${n.name === my.server ? "on" : ""}" data-server="${esc(n.name)}">
     <span class="dot ${n.online ? "running" : "warn"}"></span><b>${esc(n.name)}</b><small>${n.online ? `${n.cpuPct}% busy, ${n.memPct}% memory` : "Offline"}</small></button>`,
     )
     .join("");
   list.innerHTML = rows + rolling;
-  if (S.serverTab === "overview") renderServerDetail();
+  if (my.serverTab === "overview") renderServerDetail();
 }
 
 export const CHANNEL_WORDS = { free: "Use the free channel", enterprise: "Use the enterprise channel" };
@@ -140,7 +143,7 @@ const channelButton = (d) =>
   d.channel?.offer
     ? `<button class="btn" data-channel="${d.channel.offer}" data-channelserver="${esc(d.name)}">${CHANNEL_WORDS[d.channel.offer]}</button>${
         // Every option (ADR 0044): the same switch for every node that needs it, not one confirm per node.
-        d.channel.offer === "free" && (S.data?.nodes?.length ?? 0) > 1 ? `<button class="btn" data-channelall="free">On every node</button>` : ""
+        d.channel.offer === "free" && (cluster()?.nodes?.length ?? 0) > 1 ? `<button class="btn" data-channelall="free">On every node</button>` : ""
       }`
     : "";
 
@@ -148,7 +151,7 @@ const noAccess = (what, perm) => `<p class="empty">Your Proxmox account can't se
 
 const SERVER_TAB = {
   overview: (d, node) => {
-    const on = S.data?.vms.filter((v) => v.node === d.name) ?? [];
+    const on = cluster()?.vms.filter((v) => v.node === d.name) ?? [];
     const a = d.summary;
     return `
     ${(() => {
@@ -208,37 +211,37 @@ const SERVER_TAB = {
     if (!d.tasks.length) return `<p class="empty">No recent activity on this node.</p>`;
     const words = { running: "Running", ok: "Finished", warning: "Finished with warnings", failed: "Failed" };
     const dots = { running: "busy", ok: "running", warning: "warn", failed: "warn" };
-    return `<p class="seeall" style="margin:0 0 8px"><button class="linkbtn" data-tasklog="${esc(S.server)}">See all tasks on this node</button></p>${d.tasks.map((t) => `<button class="snap tasksnap" data-taskview="${esc(t.upid)}" data-tasknode="${esc(S.server)}"><div>${esc(t.what)}${t.target ? ` on ${esc(t.target)}` : ""}<small>${esc(when(t.startedAt))}, by ${esc(t.who)}</small></div><span class="state"><span class="dot ${dots[t.result]}"></span>${words[t.result]}</span></button>`).join("")}`;
+    return `<p class="seeall" style="margin:0 0 8px"><button class="linkbtn" data-tasklog="${esc(my.server)}">See all tasks on this node</button></p>${d.tasks.map((t) => `<button class="snap tasksnap" data-taskview="${esc(t.upid)}" data-tasknode="${esc(my.server)}"><div>${esc(t.what)}${t.target ? ` on ${esc(t.target)}` : ""}<small>${esc(when(t.startedAt))}, by ${esc(t.who)}</small></div><span class="state"><span class="dot ${dots[t.result]}"></span>${words[t.result]}</span></button>`).join("")}`;
   },
 };
 
 export function renderServerDetail() {
   const box = $("#srvdetail");
   if (!box) return;
-  if (!S.server) {
+  if (!my.server) {
     box.innerHTML = `<p class="empty">Pick a node to see its details.</p>`;
     return;
   }
-  const node = S.data?.nodes.find((n) => n.name === S.server);
-  const d = S.detail;
-  const body = d ? SERVER_TAB[S.serverTab](d, node) : S.detailError ? `<p class="empty">${esc(S.detailError)}</p>` : `<p class="empty">Loading this node's details.</p>`;
+  const node = cluster()?.nodes.find((n) => n.name === my.server);
+  const d = my.detail;
+  const body = d ? SERVER_TAB[my.serverTab](d, node) : my.detailError ? `<p class="empty">${esc(my.detailError)}</p>` : `<p class="empty">Loading this node's details.</p>`;
   const top = box.scrollTop;
   box.innerHTML = `
-    <div class="head"><div><h2>${esc(S.server)}</h2>
+    <div class="head"><div><h2>${esc(my.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
-      <div class="actions"><button class="btn" data-nodeconsole="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(S.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(S.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${S.moves?.down?.[S.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(S.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(S.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
-    ${downLine(S.server)}${leftOffLine(S.server)}
+      <div class="actions"><button class="btn" data-nodeconsole="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(my.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${knownMoves()?.down?.[my.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(my.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(my.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
+    ${downLine(my.server)}${leftOffLine(my.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],
       ["updates", d?.updates?.total ? `Updates (${d.updates.total})` : "Updates"],
       ["services", "Services"],
       ["activity", "Activity"],
     ]
-      .map(([k, l]) => `<button role="tab" aria-selected="${S.serverTab === k}" class="${S.serverTab === k ? "on" : ""}" data-servertab="${k}">${l}</button>`)
+      .map(([k, l]) => `<button role="tab" aria-selected="${my.serverTab === k}" class="${my.serverTab === k ? "on" : ""}" data-servertab="${k}">${l}</button>`)
       .join("")}</div>
     <div class="tabpane">${body}</div>`;
   box.scrollTop = top;
-  if (S.serverTab === "overview") loadUsage();
+  if (my.serverTab === "overview") loadUsage();
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
@@ -252,7 +255,7 @@ onClick("hcupdates", (d) => {
   if (d.hcupdates) {
     openWin("monitor");
     pickServer(d.hcupdates);
-    S.serverTab = "updates";
+    my.serverTab = "updates";
     return renderServerDetail();
   }
 });
@@ -286,13 +289,45 @@ onClick("updaterwin", (d, _t) => {
       `Open Proxmox's updater on ${server}?`,
       "It opens the node's own console, where you log in at its prompt and install by hand. It installs only: it doesn't move any guests off the node, and it doesn't restart it. Anything that needs a restart waits until you restart the node yourself.",
       `Open the updater for ${server}`,
-      () => openTerminal(server),
+      () => show("terminal", server),
     );
   }
 });
 onClick("servertab", (d) => {
   if (d.servertab) {
-    S.serverTab = d.servertab;
+    my.serverTab = d.servertab;
     return renderServerDetail();
   }
+});
+
+/* The window (ADR 0046). */
+registerApp("monitor", {
+  title: "Nodes",
+  color: "#7A5AC8",
+  w: 900,
+  h: 620,
+  glyph: '<path d="M4 17h6l3-9 5 16 3-7h7"/>',
+  ahead: true,
+  view: monView,
+  opened: renderServers,
+});
+onRefresh(renderServers);
+onAhead(10, async ({ first, current }) => {
+  if (!first && !isOpen("monitor")) return;
+  for (const n of cluster().nodes.filter((x) => x.online)) {
+    if (!current()) return;
+    await loadServer(n.name);
+  }
+});
+// A task, a terminal or a run may have changed the node on show.
+listen("node-changed", () => loadServer());
+listen("moves-changed", renderServerDetail);
+listen("usage-range", () => {
+  if (isOpen("monitor")) renderServerDetail();
+});
+onSignOut(() => {
+  my.server = null;
+  my.detail = null;
+  my.detailError = "";
+  my.details = {};
 });

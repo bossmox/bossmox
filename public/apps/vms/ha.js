@@ -1,13 +1,15 @@
 /* VMs and Containers: high availability. */
 import { esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
-import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog, setPending } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { refresh } from "../../core/live.js";
-import { drawHealthCheck, loadHealthCheck } from "../health/health.js";
+import { cluster, refresh } from "../../core/live.js";
 import { renderDetail } from "./detail.js";
 import { onClick } from "../../core/events.js";
+import { my } from "./state.js";
+
+import { emit } from "../../core/bus.js";
+import { HA_WORDS } from "../../features/forms.js";
 
 export function haRow(v) {
   const on = Boolean(v.ha);
@@ -17,7 +19,7 @@ export function haRow(v) {
 }
 
 export async function askHa(id) {
-  const v = S.data?.vms.find((x) => x.id === id);
+  const v = cluster()?.vms.find((x) => x.id === id);
   if (!v) return;
   if (v.ha) {
     return confirmAction(`Stop protecting ${v.name}?`, `HA won't restart ${v.name} on another node any more if ${v.node} fails. It keeps running where it is.`, "Stop protecting", () =>
@@ -41,7 +43,7 @@ export async function askHa(id) {
   const fencing = c.firstTime
     ? `<div class="advice hafence"><div><b>This turns on fencing for the whole cluster</b>From now on, a node that loses touch with the others for about a minute restarts itself, and HA starts its protected guests on another node. That's right when a node has really failed. It's wrong when the node was fine and only its heartbeat network was busy or had a hiccup: then guests that were running fine get restarted.${c.warnings.map((w) => `<span class="haline ${c.safe ? "ok" : ""}">${esc(w)}</span>`).join("")}</div></div>`
     : "";
-  S.pending = () => runAction("ha-protect", c.node, `Protecting ${c.name}`, { id }, () => refresh());
+  setPending(() => runAction("ha-protect", c.node, `Protecting ${c.name}`, { id }, () => refresh()));
   dialog(`<h3>Keep ${esc(c.name)} running?</h3>
     <p>If ${esc(c.node)} fails, HA starts ${esc(c.name)} on another node.${c.running ? "" : ` It's off now, so HA starts it as soon as it's protected.`}</p>
     ${fencing}
@@ -66,7 +68,7 @@ const LOCK_WORDS = {
 };
 
 export async function askHaRecover(id, node) {
-  const v = S.data?.vms.find((x) => x.id === id);
+  const v = cluster()?.vms.find((x) => x.id === id);
   const name = v?.name ?? `Guest ${id}`;
   // The lock seen here is the one confirmed: a different one by the time it's cleared is refused (ADR 0044).
   const lock = v?.lock ?? "";
@@ -76,10 +78,7 @@ export async function askHaRecover(id, node) {
   confirmAction(`Bring ${name} back under HA?`, `${held}it sets ${name} to disabled under HA and starts it again.`, "Bring it back", () =>
     runAction("ha-recover", node, `Bringing ${name} back`, { id, lock }, () => {
       // Read fresh, past the health cache, so the item that was fixed goes.
-      S.healthChecks = null;
-      S.healthAgain = true;
-      drawHealthCheck();
-      loadHealthCheck();
+      emit("health-changed", { drop: true, again: true, draw: true, load: true });
       refresh();
     }),
   );
@@ -91,8 +90,8 @@ onClick("harecover", (d) => askHaRecover(Number(d.harecover), d.hanode));
 onClick("haeject", (d) => {
   if (d.haeject) {
     closeDialog();
-    S.sel = Number(d.haeject);
-    S.tab = "settings";
+    my.sel = Number(d.haeject);
+    my.tab = "settings";
     return renderDetail();
   }
 });

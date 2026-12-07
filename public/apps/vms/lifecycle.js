@@ -2,19 +2,20 @@
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { leaveTask, runAction } from "../../core/tasks.js";
-import { refresh } from "../../core/live.js";
+import { cluster, refresh } from "../../core/live.js";
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
 import { onClick } from "../../core/events.js";
+import { my } from "./state.js";
+import { guestBody } from "../../features/forms.js";
 
 export async function askGuestDelete(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>A running guest can't be deleted. Shut it down from its Overview, then delete it.</p>${closeRow}`);
-  const clones = (S.data?.vms ?? []).filter((x) => x.id !== v.id && (x.refs ?? []).some((r) => r.includes(`base-${v.id}-disk-`))).map((x) => x.name);
+  const clones = (cluster()?.vms ?? []).filter((x) => x.id !== v.id && (x.refs ?? []).some((r) => r.includes(`base-${v.id}-disk-`))).map((x) => x.name);
   if (clones.length) {
     return dialog(
       `<h3>${esc(v.name)} can't be deleted yet</h3><p>${esc(clones.join(", "))} ${clones.length === 1 ? "was" : "were"} made from this template and still ${clones.length === 1 ? "needs" : "need"} it. Delete ${clones.length === 1 ? "that clone" : "those clones"} first.</p>${closeRow}`,
@@ -42,9 +43,9 @@ export async function askGuestDelete(id) {
 }
 
 export function guestDelete(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   runAction("guest-delete", v.node, `Deleting ${v.name}`, { ...guestBody(v), confirm: String(v.id) }, async () => {
-    S.sel = null;
+    my.sel = null;
     await refresh();
   });
 }
@@ -57,8 +58,8 @@ const POWER_WORDS = {
   stop: { title: "Force off", line: (v) => `This cuts the power to ${v.name}, like pulling the plug. Anything it hasn't saved is lost. Use it only if Shut down doesn't work.` },
 };
 
-export function askPower(power, id = S.sel) {
-  const v = S.data?.vms.find((g) => g.id === id);
+export function askPower(power, id = my.sel) {
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   const w = POWER_WORDS[power];
   const help =
@@ -81,12 +82,12 @@ export function askPower(power, id = S.sel) {
 /* Snapshots */
 /** Asked when the tab opens, so a person learns this before typing a name. */
 export async function checkSnapshots(v) {
-  if (S.snapSupport?.[v.id] !== undefined) return;
+  if (my.snapSupport?.[v.id] !== undefined) return;
   try {
     const { supported, fix } = await signal(`api/snapshot-support?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    S.snapSupport = { ...S.snapSupport, [v.id]: supported };
-    S.snapFix = { ...S.snapFix, [v.id]: fix ?? [] };
-    if (S.tab === "snapshots") renderDetail();
+    my.snapSupport = { ...my.snapSupport, [v.id]: supported };
+    my.snapFix = { ...my.snapFix, [v.id]: fix ?? [] };
+    if (my.tab === "snapshots") renderDetail();
   } catch {
     /* Proxmox still refuses in plain view if this check couldn't run. */
   }
@@ -151,7 +152,7 @@ export function askDeleteSnapshot(name) {
 
 /* Moving a VM or container */
 export async function startMove(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   const fail = (m) => dialog(`<h3>Can't move ${esc(v.name)}</h3><p class="loginerr">${esc(m)}</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`);
   let plan;
@@ -165,7 +166,7 @@ export async function startMove(id) {
     return fail(
       plan.blocked.length ? `No other node can take it. ${plan.blocked.map((b) => `${b.name} is missing ${b.storages.join(", ")}`).join(". ")}.` : "There's no other online node to move it to.",
     );
-  S.move = { v };
+  my.move = { v };
   const words = plan.interrupts
     ? `${v.name} will shut down, move, and start again on the new node, so it will be offline for a short time.`
     : v.running
@@ -186,7 +187,7 @@ onClick("guestdeletego", (d, t) => {
 });
 onClick("snapfix", (d, _t) => {
   if (d.snapfix) {
-    const v = S.data?.vms.find((g) => g.id === +d.snapfix);
+    const v = cluster()?.vms.find((g) => g.id === +d.snapfix);
     if (!v) return;
     return confirmAction(
       `Make snapshots work for ${v.name}?`,
@@ -194,7 +195,7 @@ onClick("snapfix", (d, _t) => {
       "Convert its disks",
       () =>
         runAction("snapshot-fix", v.node, `Converting ${v.name}'s disks`, { ...guestBody(v), confirm: String(v.id) }, async () => {
-          delete S.snapSupport[v.id];
+          delete my.snapSupport[v.id];
           await refresh();
           await checkSnapshots(v);
           renderDetail();
@@ -202,7 +203,7 @@ onClick("snapfix", (d, _t) => {
     );
   }
 });
-onClick("power", (d) => askPower(d.power, d.guest ? +d.guest : S.sel));
+onClick("power", (d) => askPower(d.power, d.guest ? +d.guest : my.sel));
 onClick("snaptake", () => askSnapshot());
 onClick("snapsave", () => saveSnapshot());
 onClick("snaprestore", (d) => askRestore(d.snaprestore));
@@ -216,9 +217,9 @@ onClick("snapdelete", (d) => askDeleteSnapshot(d.snapdelete));
 onClick("move", (d) => startMove(+d.move));
 onClick("movego", (d) => {
   if (d.movego) {
-    const { v } = S.move;
+    const { v } = my.move;
     const target = $("#mtarget").value;
-    S.move = null;
+    my.move = null;
     return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), name: v.name, type: v.type, target, confirm: String(v.id) }, () => refresh());
   }
 });

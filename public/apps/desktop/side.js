@@ -1,14 +1,17 @@
 /* The desktop's side panel: health summary and recent tasks. */
 import { $, esc } from "../../core/dom.js";
-import { ago, count, when } from "../../core/format.js";
-import { S } from "../../core/state.js";
+import { ago, count } from "../../core/format.js";
 import { runLine } from "../../features/run-view.js";
 import { noticeKey, proxmoxIssues, readNotices, saveNotices } from "../../features/notices.js";
-import { diskIssues } from "../storage/pools.js";
+
+import { cluster, liveFailed, onRefresh } from "../../core/live.js";
+import { listen } from "../../core/bus.js";
+import { overallBars } from "../../features/gauges.js";
+import { diskIssues } from "../../features/places.js";
 
 function renderTaskFeed() {
   const box = $("#taskfeed");
-  const feed = S.data?.tasks;
+  const feed = cluster()?.tasks;
   box.hidden = !feed;
   if (!feed) return;
   const dot = { running: "busy", ok: "running", warning: "warn", failed: "warn" };
@@ -23,13 +26,13 @@ function renderTaskFeed() {
 export function renderHealth() {
   renderTaskFeed();
   const h = $("#health");
-  if (!S.data) {
-    h.innerHTML = S.failed ? `<h1>Can't reach Proxmox</h1><p class="sub">${esc(S.failed)}</p><p class="meta">Trying again every 10 seconds.</p>` : `<h1>Connecting to Proxmox</h1>`;
+  if (!cluster()) {
+    h.innerHTML = liveFailed() ? `<h1>Can't reach Proxmox</h1><p class="sub">${esc(liveFailed())}</p><p class="meta">Trying again every 10 seconds.</p>` : `<h1>Connecting to Proxmox</h1>`;
     return;
   }
-  const { nodes, vms, storage } = S.data;
-  const avail = S.data.update?.available;
-  const issues = [...(avail ? [{ kind: "bossmox-update", title: `BossMox ${avail.version} is available`, detail: "" }] : []), ...proxmoxIssues(), ...S.data.issues, ...diskIssues()];
+  const { nodes, vms, storage } = cluster();
+  const avail = cluster().update?.available;
+  const issues = [...(avail ? [{ kind: "bossmox-update", title: `BossMox ${avail.version} is available`, detail: "" }] : []), ...proxmoxIssues(), ...cluster().issues, ...diskIssues()];
   const up = nodes.filter((n) => n.online).length;
   const guests = vms.filter((v) => !v.template);
   const run = guests.filter((v) => v.running).length;
@@ -52,7 +55,7 @@ export function renderHealth() {
   h.innerHTML = `
     <h1>${heading}</h1>
     <p class="sub">${up} of ${nodes.length} ${nodes.length === 1 ? "node" : "nodes"} online. ${run} of ${guests.length} ${guests.length === 1 ? "VM or container" : "VMs and containers"} running, and ${freeText} free.</p>
-    ${overallBars(S.data.cluster, nodes.length)}
+    ${overallBars(cluster().cluster, nodes.length)}
     ${runLine()}
     <div class="rack">${nodes
       .map((n) => {
@@ -65,3 +68,6 @@ export function renderHealth() {
     ${shown.length && !notes.collapsed ? `<div class="look-items">${shown.map((i) => `<div class="look-row"><button class="look-item" ${i.vmId ? `data-vm="${i.vmId}"` : i.kind === "bossmox-update" ? 'data-bmupdate="1"' : i.kind === "pve-ended" ? 'data-open="health"' : i.kind === "pve-updates" ? 'data-rolling="1"' : 'data-open="storage"'}><span class="dot warn"></span><span>${esc(i.title)}</span></button><button class="look-x" data-noticex="${esc(noticeKey(i))}" aria-label="Dismiss ${esc(i.title)}" title="Dismiss">&times;</button></div>`).join("")}</div>` : ""}
     ${controls ? `<div class="look-controls">${controls}</div>` : ""}`;
 }
+
+onRefresh(renderHealth);
+listen("desktop-changed", renderHealth);

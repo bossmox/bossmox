@@ -1,17 +1,17 @@
 /* VMs and Containers: the Settings tab. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog, failDialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { refresh } from "../../core/live.js";
-import { planFor } from "../../features/forms.js";
+import { cluster, refresh } from "../../core/live.js";
+import { guestBody, planFor } from "../../features/forms.js";
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
-import { guestBody } from "./lifecycle.js";
-import { openConsole } from "../console/console.js";
+
 import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
 import { after } from "./hardware.js";
+import { my } from "./state.js";
+import { show } from "../../core/windows.js";
 
 /**
  * Keeps every node and guest loaded ahead of time, so switching between them shows the page at once.
@@ -19,9 +19,9 @@ import { after } from "./hardware.js";
  * the window that shows them is open. The first run, at sign-in, covers windows that aren't open yet.
  */
 export async function loadCpuTypes(node) {
-  if (S.cpuTypes || !node) return;
+  if (my.cpuTypes || !node) return;
   try {
-    S.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
+    my.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
   } catch {
     /* the common types are still offered */
   }
@@ -116,8 +116,8 @@ export function settingsPane(v) {
   if (!s) return `<p class="meta">Proxmox didn't return this guest's settings.</p>`;
   // What the form shows. Refreshes update v.settings but don't redraw the form, so changes are counted against this copy:
   // otherwise a field nobody touched here would be saved back over a change made elsewhere meanwhile (#56).
-  S.setBase = { id: v.id, settings: { ...s } };
-  const cpu = [...CPU_COMMON, ...(S.cpuTypes ?? []).filter((c) => !CPU_COMMON.some(([k]) => k === c)).map((c) => [c, c])];
+  my.setBase = { id: v.id, settings: { ...s } };
+  const cpu = [...CPU_COMMON, ...(my.cpuTypes ?? []).filter((c) => !CPU_COMMON.some(([k]) => k === c)).map((c) => [c, c])];
   const common = `<h3 class="sethead">General</h3>
     ${setText("name", "Name", s.name, 'maxlength="63"')}
     <label class="field"><span>Notes</span><textarea data-set="notes" rows="3" maxlength="8000">${esc(s.notes)}</textarea></label>
@@ -171,7 +171,7 @@ export function settingsPane(v) {
 
 function settingsChanges(v) {
   const out = {};
-  const shown = S.setBase?.id === v.id ? S.setBase.settings : v.settings;
+  const shown = my.setBase?.id === v.id ? my.setBase.settings : v.settings;
   document.querySelectorAll("#setform [data-set]").forEach((el) => {
     const key = el.dataset.set;
     const now = shown[key];
@@ -203,7 +203,7 @@ export function saveSettings() {
   const v = selected();
   const changes = settingsChanges(v);
   const name = changes.name;
-  const taken = name && S.data.vms.find((g) => g.id !== v.id && g.name.toLowerCase() === name.toLowerCase());
+  const taken = name && cluster().vms.find((g) => g.id !== v.id && g.name.toLowerCase() === name.toLowerCase());
   const go = () =>
     runAction("guest-settings", v.node, `Saving ${name ?? v.name}`, { ...guestBody(v), changes }, async () => {
       await refresh();
@@ -213,7 +213,7 @@ export function saveSettings() {
   if (taken) return dialog(`<h3>That name's taken</h3><p>${esc(taken.name)} already exists. Pick another name.</p>${closeRow}`);
   // Proxmox saves this happily, then refuses to start the guest, so it's said here instead.
   const wanted = (changes.cores ?? v.settings.cores) * (changes.sockets ?? v.settings.sockets ?? 1);
-  const has = S.data.nodes.find((n) => n.name === v.node)?.cores ?? 0;
+  const has = cluster().nodes.find((n) => n.name === v.node)?.cores ?? 0;
   if (has && wanted > has)
     return dialog(
       `<h3>That's more than ${esc(v.node)} has</h3><p>${wanted} processor cores were asked for, and ${esc(v.node)} has ${has}. Proxmox wouldn't be able to start ${esc(v.name)}.</p>${closeRow}`,
@@ -249,17 +249,17 @@ export async function loadWaiting(v) {
   if (v.type === "lxc" && !v.running) return;
   try {
     const { waiting } = await signal(`api/guest-waiting?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    const had = JSON.stringify(S.waiting?.[v.id] ?? []);
-    S.waiting = { ...S.waiting, [v.id]: waiting };
-    if (S.sel === v.id && had !== JSON.stringify(waiting) && S.tab !== "settings") renderDetail();
-    else if (S.sel === v.id) drawWaiting(v);
+    const had = JSON.stringify(my.waiting?.[v.id] ?? []);
+    my.waiting = { ...my.waiting, [v.id]: waiting };
+    if (my.sel === v.id && had !== JSON.stringify(waiting) && my.tab !== "settings") renderDetail();
+    else if (my.sel === v.id) drawWaiting(v);
   } catch {
     /* the next look asks again */
   }
 }
 
 export function waitingWords(v) {
-  const list = S.waiting?.[v.id] ?? [];
+  const list = my.waiting?.[v.id] ?? [];
   if (!list.length) return "";
   const said = [
     ...new Set(list.map((w) => (w.key === "memory" ? `Memory, ${Number(w.next) / 1024} GB` : w.key === "cores" ? `Processor cores, ${w.next}` : (WAIT_WORDS[w.key] ?? "A hardware change")))),
@@ -273,7 +273,7 @@ function drawWaiting(v) {
 }
 
 export function forceBios(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   if (!v.running) return startToBootMenu(id);
   confirmAction(
     `Restart ${v.name} into its boot menu?`,
@@ -298,7 +298,7 @@ export function forceBios(id) {
 
 /** Goes straight to the console, because the menu is why they pressed the button. */
 async function startToBootMenu(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   dialog(`<h3>Starting ${esc(v.name)}</h3><p>BossMox is getting it to the boot menu, then opens the console.</p>`);
   try {
     const res = await post("api/action/guest-boot-menu", { server: v.node, ...guestBody(v), confirm: String(v.id) });
@@ -307,7 +307,7 @@ async function startToBootMenu(id) {
     closeDialog();
     await refresh();
     renderDetail();
-    openConsole(v.id);
+    show("console", { guest: v.id });
   } catch (err) {
     failDialog(`${v.name} didn't start`, err);
   }
@@ -324,7 +324,7 @@ export function discSection(v) {
 
 export async function askGuestDisc(slot = "ide2") {
   const v = selected();
-  S.discSlot = slot;
+  my.discSlot = slot;
   const now = (v.discDrives ?? []).find((d) => d.slot === slot)?.disc ?? v.disc;
   let discs;
   try {
@@ -346,7 +346,7 @@ onClick("gdisc", (d) => askGuestDisc(d.gdisc === "1" ? "ide2" : d.gdisc));
 onClick("gdiscgo", (d) => {
   if (d.gdiscgo) {
     const v = selected();
-    return runAction("guest-disc", v.node, `Changing the disc in ${v.name}`, { ...guestBody(v), slot: S.discSlot ?? "ide2", disc: $("#gdisc").value }, after);
+    return runAction("guest-disc", v.node, `Changing the disc in ${v.name}`, { ...guestBody(v), slot: my.discSlot ?? "ide2", disc: $("#gdisc").value }, after);
   }
 });
 onChange((e) => {

@@ -1,26 +1,28 @@
 /* Settings: heartbeat link and tie-breaker. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { loadSettings } from "./settings.js";
-import { HA_WORDS } from "../vms/ha.js";
-import { openNodeConsole } from "../console/console.js";
+
 import { onClick } from "../../core/events.js";
-import { runAction } from "../../core/tasks.js";
+import { runAction, setAfterTask, setTaskRunning } from "../../core/tasks.js";
+import { my } from "./state.js";
+import { show } from "../../core/windows.js";
+import { emit } from "../../core/bus.js";
+import { HA_WORDS } from "../../features/forms.js";
 
 /* Redundancy (ADR 0035): a backup network for the cluster heartbeat, set up here when every node has a second port. */
 const HB_WHY =
   "The nodes check on each other over one network. If it has trouble, they lose touch, and HA can restart a node to protect its guests. A second network on its own port keeps them in touch.";
 
 export function redundancySection() {
-  const v = S.heartbeat?.view;
+  const v = my.heartbeat?.view;
   if (!v || v.state === "single") return "";
-  const guests = S.haList ?? [];
+  const guests = my.haList ?? [];
   const haRows = `<div class="setrow"><div class="hctext"><b>Guests HA keeps running</b><small>${guests.length ? "If a node fails, HA starts these on another node. Turn it on for a guest from its page." : "None yet. Turn it on for a guest from its page, under Keep this guest running."}</small>${guests.map((g) => `<div class="snap"><div>${esc(g.name)}<small>On ${esc(g.node)}. ${esc(HA_WORDS[g.state] ?? g.state)}</small></div><div class="actions"><button class="btn" data-haoff="${g.id}">Stop protecting</button></div></div>`).join("")}</div></div>`;
-  const job = S.heartbeat.job;
+  const job = my.heartbeat.job;
   let detail = "";
   let action = "";
   if (job?.running) {
@@ -42,7 +44,7 @@ const TB_WHY =
   "With two nodes there are two votes, so when one is down the other has half, not a majority: guests keep running, but nothing can be started, stopped or changed until it's back, and HA can't help. A small third machine outside the cluster gives the deciding vote.";
 
 function tieBreakerRow() {
-  const t = S.tieBreaker;
+  const t = my.tieBreaker;
   const v = t?.view;
   if (!v || v.state === "single") return "";
   const j = t.job;
@@ -75,7 +77,7 @@ function tieBreakerRow() {
 }
 
 export function openTieBreakerSetup() {
-  const v = S.tieBreaker?.view;
+  const v = my.tieBreaker?.view;
   if (v?.state !== "offer") return;
   const lines = v.lines.join("\n");
   dialog(`<h3>Set up a tie-breaker vote?</h3>
@@ -93,7 +95,7 @@ export function openTieBreakerSetup() {
 }
 
 export async function startTieBreaker() {
-  const v = S.tieBreaker?.view;
+  const v = my.tieBreaker?.view;
   if (v?.state !== "offer") return;
   const address = $("#tbaddr").value.trim();
   const confirm = $("#tbname").value.trim();
@@ -111,27 +113,27 @@ export async function startTieBreaker() {
 }
 
 export async function watchTieBreaker() {
-  S.taskRunning = true;
-  S.tbWatch = (S.tbWatch ?? 0) + 1;
-  const me = S.tbWatch;
+  setTaskRunning(true);
+  my.tbWatch = (my.tbWatch ?? 0) + 1;
+  const me = my.tbWatch;
   for (;;) {
     let t;
     try {
       t = await signal("api/tiebreaker");
     } catch (err) {
-      S.taskRunning = false;
+      setTaskRunning(false);
       if (err.message === "signed out") return;
       return dialog(`<h3>Lost sight of it</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
     }
-    if (me !== S.tbWatch) return;
+    if (me !== my.tbWatch) return;
     const j = t.job;
     const steps = (j?.steps ?? [])
       .map((s) => `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`)
       .join("");
     const done = j && !j.running;
-    S.tieBreaker = t;
+    my.tieBreaker = t;
     if (done && j.result === "ready") {
-      S.taskRunning = false;
+      setTaskRunning(false);
       return dialog(`<h3>The nodes are ready</h3><div class="hbsteps">${steps}</div>
         <p><b>3. In ${esc(j.node)}'s console</b>, the command <code>pvecm qdevice setup ${esc(j.address)}</code> is typed in for you. Press Enter, type <b>yes</b> if it asks about the vote machine's key, then type the vote machine's root password. When it finishes, come back to Settings and press Check the vote.</p>
         <div class="row-end"><button class="btn" data-dlg="cancel">Later</button><button class="btn primary" data-tbconsole="1">Open the console</button></div>`);
@@ -140,7 +142,7 @@ export async function watchTieBreaker() {
       `<h3>${done ? "It stopped" : "Preparing the tie-breaker"}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${done && j.error ? `<p class="loginerr">${esc(j.error)}</p>` : ""}${done ? closeRow : ""}`,
     );
     if (done) {
-      S.taskRunning = false;
+      setTaskRunning(false);
       return;
     }
     await new Promise((r) => setTimeout(r, 1500));
@@ -148,28 +150,28 @@ export async function watchTieBreaker() {
 }
 
 export function openTieBreakerConsole() {
-  const j = S.tieBreaker?.job;
+  const j = my.tieBreaker?.job;
   if (!j) return;
   closeDialog();
-  openNodeConsole(
-    j.node,
-    `pvecm qdevice setup ${j.address}`,
-    `The tie-breaker setup is typed in. Press Enter, type yes if it asks about the vote machine's key, then the vote machine's root password. Then close this and press Check the vote in Settings.`,
-    `Tie-breaker: ${j.node}`,
-  );
+  show("console", {
+    node: j.node,
+    typed: `pvecm qdevice setup ${j.address}`,
+    help: `The tie-breaker setup is typed in. Press Enter, type yes if it asks about the vote machine's key, then the vote machine's root password. Then close this and press Check the vote in Settings.`,
+    title: `Tie-breaker: ${j.node}`,
+  });
 }
 
 export async function verifyTieBreaker() {
   dialog(`<h3>Checking the vote</h3><p>Reading the cluster's votes on a node.</p>`);
   try {
     const r = await signal("api/tiebreaker?verify=1");
-    const after = S.tieBreaker?.view?.after;
+    const after = my.tieBreaker?.view?.after;
     dialog(
       r.voting
         ? `<h3>The tie-breaker is voting</h3><p>The cluster has ${r.total} votes, so it keeps its majority when one node is down.</p>${after ? `<p class="meta">Password sign-in for root on the vote machine can go again. As root there, run:</p><pre class="tblines">${esc(after)}</pre>` : ""}${closeRow}`
         : `<h3>Not voting yet</h3><p class="loginerr">The cluster has ${r.total ?? "?"} votes and no tie-breaker vote. If the setup in the console didn't finish, run it again there; if it did, give it a minute and check again.</p>${closeRow}`,
     );
-    S.afterTask = () => loadSettings();
+    setAfterTask(() => loadSettings());
   } catch (err) {
     if (err.message === "signed out") return;
     dialog(`<h3>Couldn't check</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
@@ -177,7 +179,7 @@ export async function verifyTieBreaker() {
 }
 
 export function openHeartbeatSetup() {
-  const v = S.heartbeat?.view;
+  const v = my.heartbeat?.view;
   if (v?.state !== "offer") return;
   const lines = Object.entries(v.addresses)
     .map(([node, a]) => `<li>${esc(node)} gets ${esc(a)} as its backup heartbeat address</li>`)
@@ -194,7 +196,7 @@ export function openHeartbeatSetup() {
 }
 
 export async function startHeartbeat() {
-  const v = S.heartbeat?.view;
+  const v = my.heartbeat?.view;
   if (v?.state !== "offer") return;
   const confirm = $("#hbname").value.trim();
   if (confirm !== v.clusterName) return formError(`Type ${v.clusterName} to confirm.`);
@@ -211,21 +213,21 @@ export async function startHeartbeat() {
 
 /** Follows the setup: one line per step, until it ends. */
 export async function watchHeartbeat() {
-  S.taskRunning = true;
-  S.hbWatch = (S.hbWatch ?? 0) + 1;
-  const me = S.hbWatch;
+  setTaskRunning(true);
+  my.hbWatch = (my.hbWatch ?? 0) + 1;
+  const me = my.hbWatch;
   for (;;) {
     let h;
     try {
       h = await signal("api/heartbeat");
     } catch (err) {
-      S.taskRunning = false;
+      setTaskRunning(false);
       if (err.message === "signed out") return;
       return dialog(
         `<h3>Lost sight of it</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")} The change carries on; open Settings again to see how it ended.</p>${closeRow}`,
       );
     }
-    if (me !== S.hbWatch) return;
+    if (me !== my.hbWatch) return;
     const j = h.job;
     const steps = (j?.steps ?? [])
       .map((s) => `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`)
@@ -242,12 +244,12 @@ export async function watchHeartbeat() {
       `<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${done && j.error && j.result !== "restored" ? `<p class="loginerr">${esc(j.error)}</p>` : ""}${done ? closeRow : ""}`,
     );
     if (done) {
-      S.taskRunning = false;
-      S.heartbeat = h;
-      S.afterTask = () => {
-        S.healthChecks = null;
+      setTaskRunning(false);
+      my.heartbeat = h;
+      setAfterTask(() => {
+        emit("health-changed", { drop: true });
         loadSettings();
-      };
+      });
       return;
     }
     await new Promise((r) => setTimeout(r, 1500));
@@ -257,7 +259,7 @@ export async function watchHeartbeat() {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("haoff", (d, _t) => {
   if (d.haoff) {
-    const g = (S.haList ?? []).find((x) => x.id === Number(d.haoff));
+    const g = (my.haList ?? []).find((x) => x.id === Number(d.haoff));
     if (!g) return;
     return confirmAction(`Stop protecting ${g.name}?`, `HA won't restart ${g.name} on another node any more if ${g.node} fails. It keeps running where it is.`, "Stop protecting", () =>
       runAction("ha-unprotect", g.node, `Stop protecting ${g.name}`, { id: g.id }, () => loadSettings()),
@@ -271,7 +273,7 @@ onClick("tbconsole", () => openTieBreakerConsole());
 onClick("tbverify", () => verifyTieBreaker());
 onClick("tbcopy", (d, _t, e) => {
   if (d.tbcopy) {
-    const text = (S.tieBreaker?.view?.lines ?? []).join("\n");
+    const text = (my.tieBreaker?.view?.lines ?? []).join("\n");
     navigator.clipboard?.writeText(text).then(
       () => {
         e.target.textContent = "Copied";

@@ -1,10 +1,11 @@
 /* Usage charts for a node or a guest. */
 import { esc } from "../core/dom.js";
-import { S, wins } from "../core/state.js";
 import { showLogin } from "../core/session.js";
 import { onClick } from "../core/events.js";
-import { renderServerDetail } from "../apps/nodes/nodes.js";
-import { renderDetail } from "../apps/vms/detail.js";
+import { emit } from "../core/bus.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
 
 /*
  * Usage graphs (ADR 0022): Proxmox's own history for a node or guest, one small chart per measure, one scale each.
@@ -16,16 +17,16 @@ const USAGE_RANGES = [
   ["week", "Last week"],
 ];
 
-S.usage = {};
+my.usage = {};
 
-S.usageRange = "hour";
+my.usageRange = "hour";
 
-const usageKey = (key) => `${key}|${S.usageRange}`;
+const usageKey = (key) => `${key}|${my.usageRange}`;
 
 export function usagePane(key) {
   return `<section class="usage" data-usage="${esc(key)}">
-    <div class="uhead"><h3>Usage</h3><div class="seg" role="group" aria-label="Time range">${USAGE_RANGES.map(([k, l]) => `<button class="${S.usageRange === k ? "on" : ""}" data-urange="${k}" aria-pressed="${S.usageRange === k}">${l}</button>`).join("")}</div></div>
-    <div class="ubody">${usageCharts(S.usage[usageKey(key)])}</div></section>`;
+    <div class="uhead"><h3>Usage</h3><div class="seg" role="group" aria-label="Time range">${USAGE_RANGES.map(([k, l]) => `<button class="${my.usageRange === k ? "on" : ""}" data-urange="${k}" aria-pressed="${my.usageRange === k}">${l}</button>`).join("")}</div></div>
+    <div class="ubody">${usageCharts(my.usage[usageKey(key)])}</div></section>`;
 }
 
 export async function loadUsage() {
@@ -33,21 +34,21 @@ export async function loadUsage() {
   if (!el) return;
   const key = el.dataset.usage;
   const k = usageKey(key);
-  const hit = S.usage[k];
+  const hit = my.usage[k];
   if (hit && (hit.loading || Date.now() - hit.at < 60000)) return;
-  S.usage[k] = { ...hit, loading: true, at: hit?.at ?? 0 };
+  my.usage[k] = { ...hit, loading: true, at: hit?.at ?? 0 };
   const [kind, node, type, id] = key.split(":");
-  const q = new URLSearchParams({ server: node, range: S.usageRange, ...(kind === "guest" ? { type, vmid: id } : {}) });
+  const q = new URLSearchParams({ server: node, range: my.usageRange, ...(kind === "guest" ? { type, vmid: id } : {}) });
   try {
     const res = await fetch(`api/usage?${q}`);
     const body = await res.json();
     if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
-    S.usage[k] = res.ok ? { at: Date.now(), data: body } : { at: Date.now(), error: body.error || "Proxmox didn't return this history." };
+    my.usage[k] = res.ok ? { at: Date.now(), data: body } : { at: Date.now(), error: body.error || "Proxmox didn't return this history." };
   } catch {
-    S.usage[k] = { at: Date.now(), error: "BossMox lost contact with Proxmox." };
+    my.usage[k] = { at: Date.now(), error: "BossMox lost contact with Proxmox." };
   }
   const now = document.querySelector(`[data-usage="${CSS.escape(key)}"] .ubody`);
-  if (now && usageKey(key) === k) now.innerHTML = usageCharts(S.usage[k]);
+  if (now && usageKey(key) === k) now.innerHTML = usageCharts(my.usage[k]);
 }
 
 const fmt = (v, unit) => (v === null || v === undefined ? "no data" : `${v >= 100 || unit === "%" ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2)}${unit === "%" ? "%" : ` ${unit}`}`);
@@ -152,9 +153,8 @@ document.addEventListener("pointermove", (e) => {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("urange", (d) => {
   if (d.urange) {
-    S.usageRange = d.urange;
-    if (wins.vms) renderDetail();
-    if (wins.monitor) renderServerDetail();
+    my.usageRange = d.urange;
+    emit("usage-range");
     return;
   }
 });

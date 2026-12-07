@@ -21,6 +21,12 @@ export function registerApp(name, spec) {
 }
 /** The apps with a desktop icon, in the order they registered. */
 export const desktopApps = () => [...apps].filter(([, a]) => !a.noIcon);
+/** An app's registration: its title, colour, glyph and so on. */
+export const appInfo = (app) => apps.get(app);
+/** A window whose title says what it shows (Console: web01). Takes effect when the window next opens. */
+export const setTitle = (app, title) => {
+  apps.get(app).title = title;
+};
 export const isOpen = (app) => Boolean(wins[app]);
 export const windowOf = (app) => wins[app] ?? null;
 export function closeWindow(app) {

@@ -1,13 +1,15 @@
 /* Proxmox upgrades: the check, its fixes and the upgrade itself. */
 import { $, esc } from "../core/dom.js";
 import { post, signal } from "../core/api.js";
-import { S } from "../core/state.js";
 import { closeRow, dialog } from "../core/dialog.js";
 import { showLogin } from "../core/session.js";
-import { onlineNodes } from "../core/live.js";
+import { currentRun, onlineNodes } from "../core/live.js";
 import { upSteps } from "./run-view.js";
-import { helpBox, helpButton } from "./help-buttons.js";
+import { helpBox, helpButton, helpIsOpen } from "./help-buttons.js";
 import { onClick } from "../core/events.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
 
 /*
  * Getting ready to upgrade Proxmox (ADR 0042): Proxmox's own checker on every node, read and explained, beside
@@ -26,13 +28,13 @@ export const upgrading = (u) => Object.values(u?.upgrades ?? {}).some((j) => !j.
 function nowOn(n, up, checkedAt) {
   // Only an upgrade that ended after the check is newer than what the check read: an old run's record stays on disk.
   const since = (at) => (at ?? Number.POSITIVE_INFINITY) > (checkedAt ?? 0);
-  const ran = since(S.run?.finishedAt) && S.run?.nodes?.find((x) => x.name === n.node && x.phase === "done" && x.upgrade?.version);
+  const ran = since(currentRun()?.finishedAt) && currentRun()?.nodes?.find((x) => x.name === n.node && x.phase === "done" && x.upgrade?.version);
   return (up?.phase === "done" && since(up.finishedAt) && up.version) || ran?.upgrade?.version || n.version;
 }
 
 /** Upgrade this node (ADR 0044): offered when the cluster is ready, nothing else runs, and this node isn't on the new version. */
 function canUpgradeOne(u, n, up, src) {
-  if (!u.ready || u.running || upgrading(u) || S.run?.running || src?.backup) return false;
+  if (!u.ready || u.running || upgrading(u) || currentRun()?.running || src?.backup) return false;
   const major = Number.parseInt(nowOn(n, up, u.checkedAt) ?? "", 10);
   return Number.isFinite(major) && major < Number(u.to);
 }
@@ -51,7 +53,7 @@ export function upgradeBody(u) {
       .map((i, idx) => {
         const [tone, words] = UP_HANDLING[i.handling] ?? UP_HANDLING.advice;
         const at = `${n.node}:${idx}`;
-        return `<div class="snap"><div><span class="dot ${tone}"></span><b>${esc(i.title)}</b> <span class="rec${tone === "ok" ? " ok" : ""}">${esc(words)}</span>${helpButton(i.help, at, i.title)}${i.detail ? `<small>${esc(i.detail)}</small>` : ""}${S.helpOpen === at ? helpBox(i.help) : ""}${i.fixId === "lvm-autoactivation" ? `<div class="actions"><button class="btn" data-upfix="lvm">Turn it off</button></div>` : ""}${i.original && i.original !== i.title ? `<details class="hbdetails"><summary>Proxmox's words</summary><pre class="meta">${esc(i.original)}</pre></details>` : ""}</div></div>`;
+        return `<div class="snap"><div><span class="dot ${tone}"></span><b>${esc(i.title)}</b> <span class="rec${tone === "ok" ? " ok" : ""}">${esc(words)}</span>${helpButton(i.help, at, i.title)}${i.detail ? `<small>${esc(i.detail)}</small>` : ""}${helpIsOpen(at) ? helpBox(i.help) : ""}${i.fixId === "lvm-autoactivation" ? `<div class="actions"><button class="btn" data-upfix="lvm">Turn it off</button></div>` : ""}${i.original && i.original !== i.title ? `<details class="hbdetails"><summary>Proxmox's words</summary><pre class="meta">${esc(i.original)}</pre></details>` : ""}</div></div>`;
       })
       .join("");
     const pin = u.fixes?.pins?.[n.node];
@@ -82,7 +84,7 @@ export function upgradeBody(u) {
           : src?.error
             ? `<p class="loginerr">${esc(src.error)}</p>`
             : "";
-    return `<div class="restartlist"><div class="snap"><div><b>${esc(n.node)}</b><small>${nowOn(n, up, u.checkedAt) ? `Proxmox VE ${esc(nowOn(n, up, u.checkedAt))}` : "Version unknown"}${counts ? `. Checker: ${esc(counts)}` : ""}</small><small>${esc(pinWords)}${helpButton("upgrade-port-names", `${n.node}:pin`, "Pinning the port names")}</small></div>${!pin?.ok || canUpgradeOne(u, n, up, src) ? `<div class="actions">${canUpgradeOne(u, n, up, src) ? `<button class="btn" data-runupgradeone="${esc(n.node)}">Upgrade this node</button>` : ""}${!pin?.ok ? `<button class="btn" data-uppin="${esc(n.node)}">Pin port names now</button>` : ""}</div>` : ""}</div>${S.helpOpen === `${n.node}:pin` ? helpBox("upgrade-port-names") : ""}${n.error ? `<p class="loginerr">${esc(n.error)}</p>` : ""}${srcWords}${items || (n.error ? "" : `<p class="meta">Nothing to look at on this node.</p>`)}</div>`;
+    return `<div class="restartlist"><div class="snap"><div><b>${esc(n.node)}</b><small>${nowOn(n, up, u.checkedAt) ? `Proxmox VE ${esc(nowOn(n, up, u.checkedAt))}` : "Version unknown"}${counts ? `. Checker: ${esc(counts)}` : ""}</small><small>${esc(pinWords)}${helpButton("upgrade-port-names", `${n.node}:pin`, "Pinning the port names")}</small></div>${!pin?.ok || canUpgradeOne(u, n, up, src) ? `<div class="actions">${canUpgradeOne(u, n, up, src) ? `<button class="btn" data-runupgradeone="${esc(n.node)}">Upgrade this node</button>` : ""}${!pin?.ok ? `<button class="btn" data-uppin="${esc(n.node)}">Pin port names now</button>` : ""}</div>` : ""}</div>${helpIsOpen(`${n.node}:pin`) ? helpBox("upgrade-port-names") : ""}${n.error ? `<p class="loginerr">${esc(n.error)}</p>` : ""}${srcWords}${items || (n.error ? "" : `<p class="meta">Nothing to look at on this node.</p>`)}</div>`;
   };
   const lvm = u.fixes?.lvm;
   const lvmWords = lvm
@@ -104,10 +106,10 @@ export async function openUpgrade() {
 }
 
 function drawUpgrade(u) {
-  S.upgradeView = u;
+  my.upgradeView = u;
   dialog(`<h3>Get ready to upgrade${u.to ? ` to Proxmox VE ${esc(String(u.to))}` : " Proxmox"}</h3>
     <div id="upbody">${upgradeBody(u)}</div>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn${u.ready ? "" : " primary"}" data-upgradecheck="1" ${u.running ? "disabled" : ""}>${u.checkedAt ? "Check again" : "Run the checker"}</button>${u.ready && !u.running && !S.run?.running ? `<button class="btn primary" data-runupgrade="1">Upgrade all nodes</button>` : ""}</div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn${u.ready ? "" : " primary"}" data-upgradecheck="1" ${u.running ? "disabled" : ""}>${u.checkedAt ? "Check again" : "Run the checker"}</button>${u.ready && !u.running && !currentRun()?.running ? `<button class="btn primary" data-runupgrade="1">Upgrade all nodes</button>` : ""}</div>`);
 }
 
 export async function startUpgradeCheck() {
@@ -188,3 +190,6 @@ onClick("upsrcback", (d) => askSourcesBack(d.upsrcback));
 onClick("upsrcbackgo", (d) => runUpgradeFix("upgrade-sources-undo", d.upsrcbackgo, { confirm: $("#rname").value.trim() }, `Putting the old sources back on ${d.upsrcbackgo}`, false));
 onClick("uplvmgo", () => runUpgradeFix("upgrade-fix-lvm", onlineNodes()[0], { confirm: $("#rname").value.trim() }, "Turning off autoactivation on every node", true));
 onClick("uppingo", (d) => runUpgradeFix("upgrade-pin", d.uppingo, { confirm: $("#rname").value.trim() }, `Pinning port names on ${d.uppingo}`, false));
+
+/** The upgrade check the dialog shows, so a ? can draw it again. */
+export const upgradeShown = () => my.upgradeView;

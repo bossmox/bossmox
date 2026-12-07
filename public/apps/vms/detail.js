@@ -2,25 +2,26 @@
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { loadUsage, usagePane } from "../../features/usage.js";
 import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
-import { checkSnapshots, guestBody } from "./lifecycle.js";
+import { checkSnapshots } from "./lifecycle.js";
 import { discSection, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
-import { refresh } from "../../core/live.js";
+import { cluster, refresh } from "../../core/live.js";
 import { onClick } from "../../core/events.js";
 import { confirmAction } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
+import { my } from "./state.js";
+import { guestBody } from "../../features/forms.js";
 
 export function renderDetail() {
   const box = $("#vmdetail");
   if (!box) return;
   const v = selected();
   if (!v) {
-    box.innerHTML = `<p class="empty">${S.data?.vms.length ? "Pick a VM or container to see its details." : "There are no VMs or containers yet."}</p>`;
+    box.innerHTML = `<p class="empty">${cluster()?.vms.length ? "Pick a VM or container to see its details." : "There are no VMs or containers yet."}</p>`;
     return;
   }
   box.innerHTML = `
@@ -33,15 +34,15 @@ export function renderDetail() {
           : v.running
             ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button><button class="btn" data-power="stop">Force off</button>`
             : `<button class="btn primary" data-power="start">Start</button>`
-      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(S.data?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : ""}><button class="btn" ${v.running ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
+      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : ""}><button class="btn" ${v.running ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
-    <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" class="${S.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
-    <div class="tabpane">${TAB[S.tab](v)}</div>`;
-  if (S.tab === "snapshots") checkSnapshots(v);
-  if (S.tab === "overview" && v.running) loadAddress(v);
-  if (S.tab === "overview") loadUsage();
-  if (S.tab === "settings") {
-    if (!S.cpuTypes) loadCpuTypes(v.node);
+    <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${my.tab === k}" class="${my.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
+    <div class="tabpane">${TAB[my.tab](v)}</div>`;
+  if (my.tab === "snapshots") checkSnapshots(v);
+  if (my.tab === "overview" && v.running) loadAddress(v);
+  if (my.tab === "overview") loadUsage();
+  if (my.tab === "settings") {
+    if (!my.cpuTypes) loadCpuTypes(v.node);
     loadWaiting(v);
   }
 }
@@ -63,7 +64,7 @@ const TAB = {
       <dt>Starts at boot</dt><dd>${v.startsAtBoot ? "Yes" : "No"}</dd>
       <dt>Snapshots</dt><dd>${v.snapshots.length || "None"}</dd>
     </dl>
-    ${v.template || (S.data?.nodes.length ?? 0) < 2 ? "" : haRow(v)}
+    ${v.template || (cluster()?.nodes.length ?? 0) < 2 ? "" : haRow(v)}
     ${v.template ? "" : usagePane(`guest:${v.node}:${v.type}:${v.id}`)}`,
   hardware: (v) => {
     const lock = v.template ? "" : "1";
@@ -80,8 +81,8 @@ const TAB = {
   snapshots: (
     v,
   ) => `<div class="head"><p class="meta" style="margin-top:0">A snapshot saves ${esc(v.name)} as it is now, so you can go back to it later. It isn't a backup: it lives on the same disk.</p>
-      ${S.snapSupport?.[v.id] === false ? "" : `<div class="actions"><button class="btn primary" data-snaptake="1">Take a snapshot</button></div>`}</div>
-    ${S.snapSupport?.[v.id] === false ? snapshotAdvice(v) : ""}
+      ${my.snapSupport?.[v.id] === false ? "" : `<div class="actions"><button class="btn primary" data-snaptake="1">Take a snapshot</button></div>`}</div>
+    ${my.snapSupport?.[v.id] === false ? snapshotAdvice(v) : ""}
     ${
       v.snapshots.length
         ? v.snapshots
@@ -90,7 +91,7 @@ const TAB = {
                 `<div class="snap"><div>${esc(s.name)}<small>${esc(s.description ? `${s.description}, ${when(s.takenAt)}` : when(s.takenAt))}</small></div><div class="actions"><button class="btn" data-snaprestore="${esc(s.name)}">Go back to this</button><button class="btn" data-snapdelete="${esc(s.name)}">Delete</button></div></div>`,
             )
             .join("")
-        : S.snapSupport?.[v.id] === false
+        : my.snapSupport?.[v.id] === false
           ? ""
           : `<p class="empty">This ${v.type === "lxc" ? "container" : "VM"} has no snapshots yet.</p>`
     }`,
@@ -108,20 +109,20 @@ function drawAgentHelp(v) {
 }
 
 function agentHelp(v) {
-  const a = S.addresses?.[v.id];
+  const a = my.addresses?.[v.id];
   if (!a || a.known) return "";
   return `<details class="agentmore"><summary>How to set that up</summary><small>The guest agent is a small program inside the VM that tells Proxmox its address and lets it shut down cleanly. To install it: on Debian or Ubuntu, <code>apt install qemu-guest-agent</code>; on Windows, the guest tools on the virtio-win disc. ${v.agent ? "Its setting is already on here, so once it's installed it should show up within a minute." : `Its setting is off here too. Turning it on takes effect after ${esc(v.name)} is shut down and started again.`}</small>${v.agent ? "" : `<button class="linkbtn" data-agenton="${v.id}">Turn on the guest agent setting</button>`}</details>`;
 }
 
 function snapshotAdvice(v) {
-  const fix = S.snapFix?.[v.id] ?? [];
+  const fix = my.snapFix?.[v.id] ?? [];
   if (!fix.length) return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.</div></div>`;
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
 }
 
 /* A guest's address, asked for only while its Overview is showing */
 function addressWords(v) {
-  const a = S.addresses?.[v.id];
+  const a = my.addresses?.[v.id];
   if (!a) return "Checking";
   if (a.list.length) return a.list.join(", ");
   if (v.type === "qemu" && !a.known) return "Unknown until the guest agent is running inside it";
@@ -129,20 +130,20 @@ function addressWords(v) {
 }
 
 export async function loadAddress(v) {
-  const got = S.addresses?.[v.id];
+  const got = my.addresses?.[v.id];
   if (got && Date.now() - got.at < 20000) return;
-  S.addresses = { ...S.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, at: Date.now() } };
+  my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, at: Date.now() } };
   if (v.type === "qemu" && !v.agent) {
-    S.addresses[v.id].known = false;
-    if (S.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
-    if (S.sel === v.id) drawAgentHelp(v);
+    my.addresses[v.id].known = false;
+    if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
+    if (my.sel === v.id) drawAgentHelp(v);
     return;
   }
   try {
     const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    S.addresses[v.id] = { list: r.addresses, known: r.known, at: Date.now() };
-    if (S.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
-    if (S.sel === v.id) drawAgentHelp(v);
+    my.addresses[v.id] = { list: r.addresses, known: r.known, at: Date.now() };
+    if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
+    if (my.sel === v.id) drawAgentHelp(v);
   } catch {
     /* the next look asks again */
   }
@@ -151,7 +152,7 @@ export async function loadAddress(v) {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("agenton", (d) => {
   if (d.agenton) {
-    const v = S.data?.vms.find((g) => g.id === +d.agenton);
+    const v = cluster()?.vms.find((g) => g.id === +d.agenton);
     if (!v) return;
     return confirmAction(
       `Turn on the guest agent setting for ${v.name}?`,
@@ -163,7 +164,7 @@ onClick("agenton", (d) => {
 });
 onClick("tab", (d) => {
   if (d.tab) {
-    S.tab = d.tab;
+    my.tab = d.tab;
     return renderDetail();
   }
 });

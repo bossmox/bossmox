@@ -1,17 +1,17 @@
 /* Installer discs and container templates. */
 import { $, esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeRow, dialog, failDialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { noPlaceFor } from "../../features/forms.js";
 import { loadCreate } from "./create.js";
 import { onClick } from "../../core/events.js";
 import { askUpload } from "../../features/discs.js";
+import { my } from "./state.js";
 
 export async function askDownloadTemplate() {
-  const { server } = S.createFor;
-  const stores = S.createPlan?.mediaStorages ?? [];
+  const { server } = my.createFor;
+  const stores = my.createPlan?.mediaStorages ?? [];
   let list;
   try {
     list = (await signal(`api/templates?server=${encodeURIComponent(server)}`)).templates;
@@ -27,14 +27,14 @@ export async function askDownloadTemplate() {
 }
 
 export function downloadTemplate() {
-  const { server, kind } = S.createFor;
+  const { server, kind } = my.createFor;
   runAction("template-download", server, "Downloading the template", { storage: $("#tmplstore").value, template: $("#tmplname").value }, () => loadCreate(server, kind));
 }
 
 /* Getting an installer disc onto a server from a web address */
 export function askDisc() {
   const server = $("#cserver").value;
-  const stores = S.createPlan?.mediaStorages ?? [];
+  const stores = my.createPlan?.mediaStorages ?? [];
   if (!stores.length) return noPlaceFor("Nowhere to keep a disc", server, "iso");
   dialog(`<h3>Add an installer disc</h3><p>${esc(server)} downloads it directly, so this doesn't use your own connection. Paste the address of an .iso file.</p>
     <p class="loginerr" id="discerr" hidden></p>
@@ -60,6 +60,6 @@ export function downloadDisc() {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("discadd", () => askDisc());
 onClick("discgo", () => downloadDisc());
-onClick("discupload", () => askUpload(S.createFor.server, S.createPlan?.mediaStorages ?? [], () => loadCreate(S.createFor.server, S.createFor.kind)));
+onClick("discupload", () => askUpload(my.createFor.server, my.createPlan?.mediaStorages ?? [], () => loadCreate(my.createFor.server, my.createFor.kind)));
 onClick("tmpladd", () => askDownloadTemplate());
 onClick("tmplgo", () => downloadTemplate());

@@ -4,7 +4,7 @@ import { wait } from "./format.js";
 import { post, signal } from "./api.js";
 import { closeDialog, dialog } from "./dialog.js";
 import { showLogin } from "./session.js";
-import { emit } from "./bus.js";
+import { emit, onSignOut } from "./bus.js";
 import { onClick } from "./events.js";
 import { refresh } from "./live.js";
 

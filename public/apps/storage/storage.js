@@ -1,13 +1,18 @@
 /* The Storage window: disks and pools. */
 import { $, esc } from "../../core/dom.js";
 import { sizeWords } from "../../core/format.js";
-import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { guestName } from "../../core/live.js";
-import { afterStorage, askAddShare, loadDisks, loadStorageMap } from "./pools.js";
+import { cluster, guestName, onRefresh, onlineNodes } from "../../core/live.js";
+import { afterStorage, askAddShare, drawStore, loadDisks, loadStorage, loadStorageMap } from "./pools.js";
 import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
-import { openWin } from "../../core/windows.js";
+import { isOpen, openWin, registerApp } from "../../core/windows.js";
+import { my } from "./state.js";
+import { disksOf, storeList, storeMap } from "../../features/places.js";
+import { onAhead } from "../../core/ahead.js";
+
+import { USE_WORDS } from "../../features/forms.js";
+import { onSignOut } from "../../core/bus.js";
 
 export function storeView() {
   return `<div id="stbox" class="stbox"></div>`;
@@ -15,7 +20,7 @@ export function storeView() {
 
 export function diskLine(d) {
   const facts = [d.kind, sizeWords(d.sizeGb)];
-  const known = S.diskData?.[S.storeNode]?.find((x) => x.path === d.path);
+  const known = disksOf(my.storeNode)?.find((x) => x.path === d.path);
   const wipe = known?.canWipe;
   // The server's reason, when it gives one, for not offering a drive.
   const blocked = d.blocked || known?.blocked || "";
@@ -27,7 +32,7 @@ export function diskLine(d) {
 
 export function poolBlock(p, onSystem = false) {
   const pct = p.totalGb ? Math.min(100, Math.round((p.usedGb / p.totalGb) * 100)) : 0;
-  const who = (g) => (S.data?.vms.some((v) => v.id === g.vmid) ? guestName(g.vmid) : `Left over from guest ${g.vmid}`);
+  const who = (g) => (cluster()?.vms.some((v) => v.id === g.vmid) ? guestName(g.vmid) : `Left over from guest ${g.vmid}`);
   const guest = (g) =>
     g.usedGb !== null && g.usedGb < g.gb
       ? g.usedGb < 0.1
@@ -45,8 +50,8 @@ export function poolBlock(p, onSystem = false) {
     p.otherNodes,
   ].filter(Boolean);
   const holds = p.uses.map((u) => USE_WORDS[u]).filter(Boolean);
-  const listed = S.storeList?.some((s) => s.id === p.id);
-  const open = S.openPools?.has(`${S.storeNode}/${p.id}`);
+  const listed = storeList()?.some((s) => s.id === p.id);
+  const open = my.openPools?.has(`${my.storeNode}/${p.id}`);
   return `<div class="stpool ${p.overGivenGb ? "warnpool" : ""}">
     <div class="sthead"><div><b>${esc(p.id)}</b> <span class="inl">${esc(p.title)}</span></div>
       ${listed ? `<div class="actions"><button class="btn" data-stedit="${esc(p.id)}">Change use</button>${p.shared || !p.disks.length ? `<button class="btn" data-stremove="${esc(p.id)}">Remove</button>` : onSystem ? "" : `<button class="btn" data-pooldel="${esc(p.id)}">Delete</button>`}</div>` : ""}</div>
@@ -97,15 +102,15 @@ const PURPOSES = [
 export const POOL_NAMES = { vms: "vmpool", files: "backups", both: "storage" };
 
 export function askSetup() {
-  S.setup = { where: "", devices: new Set(), purpose: "vms", name: POOL_NAMES.vms, named: false };
+  my.setup = { where: "", devices: new Set(), purpose: "vms", name: POOL_NAMES.vms, named: false };
   drawSetup();
 }
 
 export function drawSetup(problem = "") {
-  const st = S.setup;
-  const node = S.storeNode;
-  const drives = (S.diskData?.[node] ?? []).filter((d) => d.free || d.canWipe);
-  const blocked = (S.diskData?.[node] ?? []).find((d) => d.blocked)?.blocked ?? "";
+  const st = my.setup;
+  const node = my.storeNode;
+  const drives = (disksOf(node) ?? []).filter((d) => d.free || d.canWipe);
+  const blocked = (disksOf(node) ?? []).find((d) => d.blocked)?.blocked ?? "";
   const choice = (key, value, title, line, on, disabled = false) =>
     `<button class="choice ${on ? "on" : ""}" role="radio" aria-checked="${on}" data-setup="${key}" data-setupval="${value}" ${disabled ? "disabled" : ""}><b>${esc(title)}</b><small>${esc(line)}</small></button>`;
   const where = `<p class="stq">Where is it?</p><div class="choices" role="radiogroup" aria-label="Where is it">
@@ -126,16 +131,16 @@ export function drawSetup(problem = "") {
     <p class="stq">Which ${drives.length > 1 ? "drives" : "drive"}?</p><fieldset class="uses"><legend class="sr">Drives</legend>${drives.map((d) => `<label class="createcheck"><input type="checkbox" data-setupdisk="${esc(d.path)}" ${st.devices.has(d.path) ? "checked" : ""}> ${esc(d.model || d.path)}, ${sizeWords(d.sizeGb)}${d.model ? ` <small class="inl">${esc(d.path)}</small>` : ""} <small class="inl">${d.free ? "empty" : `has old data (${esc(d.used)})`}</small></label>`).join("")}</fieldset>
     <p class="stq">What's it for?</p><div class="choices" role="radiogroup" aria-label="What it's for" style="grid-template-columns:1fr">${PURPOSES.map(([k, t, l]) => choice("purpose", k, t, l, st.purpose === k)).join("")}</div>
     <label class="field restartname"><span>Name</span><input id="setupname" maxlength="31" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(st.name)}"></label>
-    ${(S.diskData?.[node] ?? []).some((d) => d.free) ? `<p class="meta"><button class="linkbtn" data-diskmake="1">Choose the type myself</button></p>` : ""}`;
+    ${(disksOf(node) ?? []).some((d) => d.free) ? `<p class="meta"><button class="linkbtn" data-diskmake="1">Choose the type myself</button></p>` : ""}`;
   dialog(`<h3>Add storage to ${esc(node)}</h3>${problem ? `<p class="loginerr">${esc(problem)}</p>` : ""}${where}${nasPart}${drivePart}
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button>${st.where === "drive" ? `<button class="btn primary" data-setupnext="1">Continue</button>` : ""}</div>`);
 }
 
 export async function setupSummary() {
-  const st = S.setup;
+  const st = my.setup;
   st.name = $("#setupname")?.value.trim() ?? st.name;
   if (!st.devices.size) return drawSetup("Pick a drive.");
-  const node = S.storeNode;
+  const node = my.storeNode;
   const q = new URLSearchParams({ server: node, devices: [...st.devices].join(","), purpose: st.purpose, name: st.name });
   const res = await fetch(`api/setup-plan?${q}`);
   const plan = await res.json().catch(() => ({}));
@@ -146,8 +151,8 @@ export async function setupSummary() {
 }
 
 export function setupGo() {
-  const st = S.setup;
-  const node = S.storeNode;
+  const st = my.setup;
+  const node = my.storeNode;
   runAction("storage-setup", node, `Making ${st.name} on ${node}. This can take a minute.`, { devices: [...st.devices], purpose: st.purpose, name: st.name, confirm: "erase" }, async () => {
     await loadDisks(node);
     await afterStorage();
@@ -156,12 +161,12 @@ export function setupGo() {
 
 /* Deleting a pool on a local drive: explained when it can't be done, typed name when it can. */
 export function askPoolDelete(id) {
-  const m = S.storeMaps?.[S.storeNode];
+  const m = storeMap(my.storeNode);
   const g = m?.groups.find((x) => x.pools.some((p) => p.id === id));
   const p = g?.pools.find((x) => x.id === id);
   if (!p) return;
-  const node = S.storeNode;
-  const users = (S.data?.vms ?? []).filter((v) => v.usesStorage.includes(id)).map((v) => v.name);
+  const node = my.storeNode;
+  const users = (cluster()?.vms ?? []).filter((v) => v.usesStorage.includes(id)).map((v) => v.name);
   const why = g.disks.some((d) => d.system)
     ? `${id} is on the system disk, alongside Proxmox itself, so BossMox won't delete it. A fresh install splits the system disk into a folder (local) and a pool for guests (local-lvm). That's normal, and both are useful.`
     : users.length
@@ -171,21 +176,19 @@ export function askPoolDelete(id) {
         : "";
   if (why) return dialog(`<h3>${esc(id)} can't be deleted${g.disks.some((d) => d.system) ? "" : " yet"}</h3><p>${esc(why)}</p>${closeRow}`);
   const drives = g.disks.map((d) => (d.model ? `${d.model} (${d.path})` : d.path)).join(" and ");
-  S.poolDelete = id;
+  my.poolDelete = id;
   dialog(`<h3>Delete ${esc(id)}?</h3><p>This erases ${esc(id)} from ${esc(drives)}. The ${g.disks.length === 1 ? "drive becomes" : "drives become"} empty, ready to use for something else. It can't be undone.</p>
     <label class="field restartname"><span>Type ${esc(id)} to go ahead</span><input id="pooldelconfirm" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="pooldelgo" data-pooldelgo="1" disabled>Delete ${esc(id)}</button></div>`);
-  S.poolDeleteNode = node;
+  my.poolDeleteNode = node;
 }
 
 export function askItemDelete(pool, volid) {
   const i =
-    S.storeMaps?.[S.storeNode] &&
-    [...S.storeMaps[S.storeNode].groups.flatMap((g) => g.pools), ...S.storeMaps[S.storeNode].unplaced, ...S.storeMaps[S.storeNode].network]
-      .find((p) => p.id === pool)
-      ?.items.find((x) => x.volid === volid);
+    storeMap(my.storeNode) &&
+    [...storeMap(my.storeNode).groups.flatMap((g) => g.pools), ...storeMap(my.storeNode).unplaced, ...storeMap(my.storeNode).network].find((p) => p.id === pool)?.items.find((x) => x.volid === volid);
   if (!i) return;
-  const node = S.storeNode;
+  const node = my.storeNode;
   const line = i.leftover
     ? `This disk is left over from guest ${i.vmid}, which no longer exists, and nothing uses it. Deleting it frees ${sizeWords(i.usedGb ?? i.gb)} on ${pool}. It can't be undone.`
     : `This deletes ${i.name} from ${pool}, freeing ${sizeWords(i.gb)}. It can't be undone.`;
@@ -209,11 +212,11 @@ onClick("setupstart", () => askSetup());
 onClick("setup", (d) => {
   if (d.setup) {
     if (d.setup === "share") return askAddShare(d.setupval);
-    if (d.setup === "where") S.setup.where = d.setupval;
+    if (d.setup === "where") my.setup.where = d.setupval;
     if (d.setup === "purpose") {
-      S.setup.name = $("#setupname")?.value.trim() || S.setup.name;
-      if (!S.setup.named || Object.values(POOL_NAMES).includes(S.setup.name)) S.setup.name = POOL_NAMES[d.setupval];
-      S.setup.purpose = d.setupval;
+      my.setup.name = $("#setupname")?.value.trim() || my.setup.name;
+      if (!my.setup.named || Object.values(POOL_NAMES).includes(my.setup.name)) my.setup.name = POOL_NAMES[d.setupval];
+      my.setup.purpose = d.setupval;
     }
     return drawSetup();
   }
@@ -224,8 +227,8 @@ onClick("setupgo", () => setupGo());
 onClick("pooldel", (d) => askPoolDelete(d.pooldel));
 onClick("pooldelgo", (d) => {
   if (d.pooldelgo) {
-    const id = S.poolDelete;
-    const node = S.poolDeleteNode;
+    const id = my.poolDelete;
+    const node = my.poolDeleteNode;
     return runAction("pool-delete", node, `Deleting ${id}`, { storage: id, confirm: id }, async () => {
       await loadDisks(node);
       await afterStorage();
@@ -244,20 +247,57 @@ onInput((e) => {
   return NEXT;
 });
 onInput((e) => {
-  if (e.target.id === "pooldelconfirm") $("#pooldelgo").disabled = e.target.value.trim() !== S.poolDelete;
+  if (e.target.id === "pooldelconfirm") $("#pooldelgo").disabled = e.target.value.trim() !== my.poolDelete;
   return NEXT;
 });
 onInput((e) => {
-  if (e.target.id === "setupname" && S.setup) {
-    S.setup.name = e.target.value.trim();
-    S.setup.named = true;
+  if (e.target.id === "setupname" && my.setup) {
+    my.setup.name = e.target.value.trim();
+    my.setup.named = true;
   }
   return NEXT;
 });
 onChange((e) => {
-  if (e.target.dataset?.setupdisk && S.setup) {
-    if (e.target.checked) S.setup.devices.add(e.target.dataset.setupdisk);
-    else S.setup.devices.delete(e.target.dataset.setupdisk);
+  if (e.target.dataset?.setupdisk && my.setup) {
+    if (e.target.checked) my.setup.devices.add(e.target.dataset.setupdisk);
+    else my.setup.devices.delete(e.target.dataset.setupdisk);
   }
   return NEXT;
+});
+
+/* The window (ADR 0046). */
+registerApp("storage", {
+  title: "Storage",
+  color: "#B9680A",
+  w: 760,
+  h: 610,
+  glyph: '<ellipse cx="16" cy="8" rx="11" ry="4"/><path d="M5 8v16c0 2 5 4 11 4s11-2 11-4V8M5 16c0 2 5 4 11 4s11-2 11-4"/>',
+  ahead: true,
+  view: storeView,
+  opened: () => {
+    drawStore();
+    loadStorage();
+  },
+});
+onRefresh(drawStore);
+onAhead(50, async ({ first }) => {
+  if (first || isOpen("storage")) await loadStorage();
+});
+onAhead(60, async ({ first, rounds, current }) => {
+  if (!first && rounds % 10 !== 0) return;
+  for (const node of onlineNodes()) {
+    if (!current()) return;
+    if (!isOpen("storage") || node !== my.storeNode) await loadStorageMap(node);
+  }
+});
+// Disks answer slowly and rarely change, but a failing one should still reach the desktop.
+onAhead(70, async ({ first, rounds, current }) => {
+  if (!first && !isOpen("storage") && rounds % 10 !== 0) return;
+  for (const node of onlineNodes()) {
+    if (!current()) return;
+    await loadDisks(node);
+  }
+});
+onSignOut(() => {
+  my.scan = null;
 });

@@ -1,13 +1,11 @@
 /* The update terminal. */
 import { $, esc } from "../../core/dom.js";
 import { post } from "../../core/api.js";
-import { APPS } from "../../core/apps.js";
-import { wins } from "../../core/state.js";
-import { onClose, openWin, renderTasks } from "../../core/windows.js";
+import { closeWindow, isOpen, openWin, registerApp, renderTasks, setTitle, windowOf } from "../../core/windows.js";
 import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
-import { loadServer } from "../nodes/nodes.js";
 import { drawConsoleActions } from "../console/console.js";
+import { emit, onSignOut } from "../../core/bus.js";
 
 /* Update terminal */
 export let term = null;
@@ -22,12 +20,11 @@ export function dropTerminal() {
 
 export function closeTerminal() {
   dropTerminal();
-  if (wins.terminal) {
-    wins.terminal.remove();
-    delete wins.terminal;
+  if (isOpen("terminal")) {
+    closeWindow("terminal");
   }
   renderTasks();
-  loadServer();
+  emit("node-changed");
 }
 
 export async function openTerminal(server) {
@@ -49,10 +46,10 @@ export async function openTerminal(server) {
 export function showTerminal(server, id, title, help, guest = null, typed = null) {
   const isConsole = guest !== null;
   const buttons = typeof guest === "number" ? `<div class="actions conacts" data-guest="${guest}"></div>` : "";
-  APPS.terminal.title = title;
+  setTitle("terminal", title);
   {
     openWin("terminal");
-    $(".wbody", wins.terminal).innerHTML =
+    $(".wbody", windowOf("terminal")).innerHTML =
       `<div class="termwrap">${isConsole ? `<div class="vnctools"><span>${help}</span>${buttons}</div>` : `<p class="termhelp">${help}</p>`}<div id="termbox"></div></div>`;
     const dark = { background: "#07161C", foreground: "#CFE6DF" };
     const xterm = new Terminal({ cursorBlink: true, fontFamily: "ui-monospace,Consolas,monospace", fontSize: 14, theme: dark, scrollback: 10000 });
@@ -79,7 +76,7 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
       setTimeout(() => {
         if (!waiting || term?.socket !== socket) return;
         waiting = null;
-        const h = $(".vnctools span", wins.terminal);
+        const h = $(".vnctools span", windowOf("terminal"));
         if (h) h.textContent = "The prompt didn't appear, so nothing was typed. Paste the command from the update window and press Enter.";
       }, 20000);
     socket.onmessage = (e) => {
@@ -123,8 +120,20 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
 const TERMINAL_CODES = [/\x1b\[[0-9;?]*[ -/]*[@-~]/g, /\x1b\][^\x07]*\x07/g];
 
 const atPrompt = (text) => /[#$] ?$/.test(text.replace(TERMINAL_CODES[0], "").replace(TERMINAL_CODES[1], "").replace(/\r/g, ""));
-onClose("terminal", () => {
-  if (term && !term.done) confirmAction("Close this window?", "If updates are installing, closing may interrupt them. Close it only if the install has finished.", "Close anyway", closeTerminal);
-  else closeTerminal();
-  return true;
+
+/* The window (ADR 0046). Other pieces open it with show("terminal", node). */
+registerApp("terminal", {
+  title: "Install updates",
+  color: "#20262A",
+  w: 860,
+  h: 560,
+  noIcon: true,
+  view: () => "",
+  close: () => {
+    if (term && !term.done) confirmAction("Close this window?", "If updates are installing, closing may interrupt them. Close it only if the install has finished.", "Close anyway", closeTerminal);
+    else closeTerminal();
+    return true;
+  },
+  show: (server) => openTerminal(server),
 });
+onSignOut(dropTerminal);

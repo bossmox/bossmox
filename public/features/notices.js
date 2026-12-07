@@ -1,8 +1,8 @@
 /* Notices on the desktop and in the header. */
 import { $, esc } from "../core/dom.js";
-import { S } from "../core/state.js";
 import { onClick } from "../core/events.js";
-import { renderHealth } from "../apps/desktop/side.js";
+import { cluster, onRefresh } from "../core/live.js";
+import { emit } from "../core/bus.js";
 
 /* Notices are one person's view, so this lives in the browser. The problem itself stays on the guest's own page. */
 const NOTICES_KEY = "bossmox-notices";
@@ -35,7 +35,7 @@ export function saveNotices(value) {
 const updatesText = (u) => `Updates on ${u.nodes.length === 1 ? u.nodes[0] : `${u.nodes.length} nodes`}`;
 
 export function proxmoxIssues() {
-  const p = S.data?.proxmox;
+  const p = cluster()?.proxmox;
   if (!p) return [];
   return [
     ...(p.ended ? [{ kind: "pve-ended", title: `${p.ended.text}${p.ended.newer ? `: upgrade to Proxmox VE ${p.ended.newer}` : ""}`, detail: "" }] : []),
@@ -45,7 +45,7 @@ export function proxmoxIssues() {
 
 export function renderProxmoxNotice() {
   const el = $("#pvenote");
-  const p = S.data?.proxmox;
+  const p = cluster()?.proxmox;
   const parts = p ? [...(p.ended ? [`Proxmox VE ${p.ended.major} has ended`] : []), ...(p.updates ? [updatesText(p.updates)] : [])] : [];
   el.hidden = !parts.length;
   $("#bar").classList.toggle("noticed", parts.length > 0);
@@ -62,19 +62,21 @@ onClick("noticex", (d) => {
   if (d.noticex) {
     const n = readNotices();
     saveNotices({ ...n, dismissed: [...n.dismissed, d.noticex] });
-    return renderHealth();
+    return emit("desktop-changed");
   }
 });
 onClick("noticetoggle", (d) => {
   if (d.noticetoggle) {
     const n = readNotices();
     saveNotices({ ...n, collapsed: !n.collapsed });
-    return renderHealth();
+    return emit("desktop-changed");
   }
 });
 onClick("noticerestore", (d) => {
   if (d.noticerestore) {
     saveNotices({ ...readNotices(), dismissed: [], collapsed: false });
-    return renderHealth();
+    return emit("desktop-changed");
   }
 });
+
+onRefresh(renderProxmoxNotice);

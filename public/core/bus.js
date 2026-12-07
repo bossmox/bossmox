@@ -9,6 +9,15 @@ export function listen(topic, fn) {
   if (!heard.has(topic)) heard.set(topic, []);
   heard.get(topic).push(fn);
 }
+/** Tells every listener; the promise settles when they all have (await it to wait for a reload). */
 export function emit(topic, ...args) {
-  for (const fn of heard.get(topic) ?? []) fn(...args);
+  return Promise.all((heard.get(topic) ?? []).map((fn) => fn(...args)));
+}
+
+/**
+ * What each piece forgets at sign-out. Here, in the one module that imports nothing, so a piece can add its step while
+ * the page's other modules are still loading.
+ */
+export function onSignOut(fn) {
+  listen("signed-out", fn);
 }

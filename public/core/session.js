@@ -3,11 +3,9 @@ import { $, esc } from "./dom.js";
 import { post } from "./api.js";
 import { closeAll, renderTasks } from "./windows.js";
 import { forgetLive, refresh, startPolling, stopPolling } from "./live.js";
+import { emit } from "./bus.js";
 
 let challenge = null;
-const signOuts = [];
-/** What each piece forgets at sign-out (ADR 0046). */
-export const onSignOut = (fn) => signOuts.push(fn);
 
 function showError(text) {
   const e = $("#loginerr");
@@ -29,7 +27,7 @@ function setStep(two) {
 export async function showLogin(message) {
   stopPolling();
   forgetLive();
-  for (const fn of signOuts) fn();
+  emit("signed-out");
   $("#scrim").classList.remove("on");
   closeAll();
   renderTasks();

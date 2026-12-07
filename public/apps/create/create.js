@@ -1,16 +1,17 @@
 /* The Create window. */
 import { $, esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
-import { S, wins } from "../../core/state.js";
-import { openWin, render } from "../../core/windows.js";
+import { closeWindow, isOpen, registerApp, show } from "../../core/windows.js";
 import { runAction } from "../../core/tasks.js";
-import { refresh } from "../../core/live.js";
+import { cluster, refresh } from "../../core/live.js";
 import { bridgeOptions, poolOption } from "../../features/forms.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
+import { my } from "./state.js";
+import "./discs.js";
 
 /* Creating and deleting VMs and containers */
 export function startCreate() {
-  const server = S.data?.nodes.find((n) => n.online)?.name;
+  const server = cluster()?.nodes.find((n) => n.online)?.name;
   if (!server) {
     $("#newbox").innerHTML = `<p class="empty">Waiting for a node to come online.</p>`;
     return;
@@ -23,16 +24,16 @@ export async function loadCreate(server, kind) {
   if (!box) return;
   const kept = { name: $("#cname")?.value ?? "", cores: $("#ccores")?.value ?? "2", memory: $("#cmemory")?.value ?? "2", disk: $("#cdisk")?.value ?? "32" };
   try {
-    S.createPlan = await signal(`api/create-plan?server=${encodeURIComponent(server)}&kind=${kind}`);
-    S.createFor = { server, kind };
+    my.createPlan = await signal(`api/create-plan?server=${encodeURIComponent(server)}&kind=${kind}`);
+    my.createFor = { server, kind };
   } catch (err) {
     if (err.message !== "signed out") box.innerHTML = `<p class="empty">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>`;
     return;
   }
-  const p = S.createPlan;
+  const p = my.createPlan;
   const vm = kind === "qemu";
   const field = (label, html) => `<label class="field"><span>${label}</span>${html}</label>`;
-  const nodes = S.data.nodes.filter((n) => n.online);
+  const nodes = cluster().nodes.filter((n) => n.online);
   box.innerHTML = `<p class="meta" style="margin-top:0">${vm ? "A virtual machine is a full computer with its own operating system." : "A container shares this node's Linux, so it's lighter and starts in seconds."}</p>
     <p class="loginerr" id="cerr" hidden></p>
     ${field("What to create", `<select id="ckind"><option value="qemu" ${vm ? "selected" : ""}>Virtual machine</option><option value="lxc" ${vm ? "" : "selected"}>Container</option></select>`)}
@@ -66,7 +67,7 @@ export function createGuest() {
   const server = $("#cserver").value;
   const name = $("#cname").value.trim();
   const memoryMb = Math.round(Number($("#cmemory").value) * 1024);
-  const taken = S.data.vms.find((v) => v.name.toLowerCase() === name.toLowerCase());
+  const taken = cluster().vms.find((v) => v.name.toLowerCase() === name.toLowerCase());
   if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(name)) return fail("A name uses letters, numbers, dots and dashes, and starts and ends with a letter or number.");
   if (taken) return fail(`${taken.name} already exists. Pick another name.`);
   if (!$("#cstorage").value || !$("#cbridge").value) return fail("This node needs a storage and a network first.");
@@ -74,7 +75,7 @@ export function createGuest() {
   if (kind === "lxc" && $("#cpassword").value.length < 8) return fail("Give it a password of at least 8 characters.");
   const body = {
     kind,
-    id: S.createPlan.nextId,
+    id: my.createPlan.nextId,
     name,
     cores: Number($("#ccores").value),
     memoryMb,
@@ -89,18 +90,10 @@ export function createGuest() {
   const id = Number(body.id);
   runAction("guest-create", server, `Creating ${name}`, body, async () => {
     await refresh();
-    if (S.data?.vms.some((v) => v.id === id)) {
-      S.sel = id;
-      S.tab = "overview";
-      S.filter = "all";
-      S.vmNode = "";
-      S.vmType = "all";
-      S.q = "";
-      wins.create?.remove();
-      delete wins.create;
-      openWin("vms");
-      render("vms");
-    } else if (wins.create) loadCreate(server, kind);
+    if (cluster()?.vms.some((v) => v.id === id)) {
+      closeWindow("create");
+      show("vms", id);
+    } else if (isOpen("create")) loadCreate(server, kind);
   });
 }
 
@@ -109,4 +102,16 @@ onClick("createnew", () => createGuest());
 onChange((e) => {
   if (e.target.id === "ckind" || e.target.id === "cserver") loadCreate($("#cserver").value, $("#ckind").value);
   return NEXT;
+});
+
+/* The window (ADR 0046). */
+registerApp("create", {
+  title: "Create",
+  label: "Create a VM or container",
+  color: "#178A5F",
+  w: 560,
+  h: 640,
+  glyph: '<path d="M16 6v20M6 16h20"/>',
+  view: () => `<div id="newbox" class="bkbox"></div>`,
+  opened: startCreate,
 });

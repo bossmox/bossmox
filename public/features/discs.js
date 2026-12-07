@@ -1,15 +1,17 @@
 /* Getting an installer disc or a container template onto a node: upload from this computer (Create and Storage both offer it). */
-import { S } from "../core/state.js";
 import { $, esc } from "../core/dom.js";
 import { closeDialog, closeRow, dialog, formError } from "../core/dialog.js";
 import { showLogin } from "../core/session.js";
-import { followTask } from "../core/tasks.js";
+import { followTask, setAfterTask, setTaskRunning } from "../core/tasks.js";
 import { noPlaceFor, poolOption } from "./forms.js";
 import { onClick } from "../core/events.js";
 
+/** What this module remembers while the page is open. */
+const my = {};
+
 /* Installer discs from this computer, and container templates */
 export function askUpload(server, stores, after) {
-  S.uploadTo = { server, after };
+  my.uploadTo = { server, after };
   if (!stores.length) return noPlaceFor("Nowhere to keep a disc", server, "iso");
   dialog(`<h3>Upload an installer disc</h3><p>The file goes straight to ${esc(server)}. Keep this page open until it finishes.</p>
     <p class="loginerr" id="formerr" hidden></p>
@@ -22,22 +24,22 @@ export function startUpload() {
   const file = $("#uploadfile").files[0];
   if (!file) return formError("Choose a file first.");
   if (!/^[\w.-]+\.(iso|img)$/i.test(file.name)) return formError("That has to be an .iso or .img file, with no spaces in its name.");
-  const { server, after } = S.uploadTo;
+  const { server, after } = my.uploadTo;
   const storage = $("#uploadstore").value;
   const xhr = new XMLHttpRequest();
-  S.taskRunning = true;
-  const show = (line) => dialog(`<h3>Uploading ${esc(file.name)}</h3><p>${esc(line)}</p><div class="meter"><i style="width:${S.uploadPct ?? 0}%"></i></div>`);
-  S.uploadPct = 0;
+  setTaskRunning(true);
+  const show = (line) => dialog(`<h3>Uploading ${esc(file.name)}</h3><p>${esc(line)}</p><div class="meter"><i style="width:${my.uploadPct ?? 0}%"></i></div>`);
+  my.uploadPct = 0;
   show("Starting.");
   xhr.upload.onprogress = (e) => {
-    S.uploadPct = Math.round((e.loaded / e.total) * 100);
-    show(S.uploadPct < 100 ? `${S.uploadPct}% sent.` : "Sent. Proxmox is saving it.");
+    my.uploadPct = Math.round((e.loaded / e.total) * 100);
+    show(my.uploadPct < 100 ? `${my.uploadPct}% sent.` : "Sent. Proxmox is saving it.");
   };
   const done = (title, line, bad) => {
-    S.taskRunning = false;
+    setTaskRunning(false);
     dialog(`<h3>${esc(title)}</h3><p class="${bad ? "loginerr" : ""}">${esc(line)}</p>${closeRow}`);
     // The step after an upload is for one that worked; a failed one only closes (#74).
-    S.afterTask = bad ? null : after;
+    setAfterTask(bad ? null : after);
   };
   xhr.onload = () => {
     let body = {};
@@ -47,7 +49,7 @@ export function startUpload() {
       /* the status still says what happened */
     }
     if (xhr.status === 401) {
-      S.taskRunning = false;
+      setTaskRunning(false);
       closeDialog();
       return showLogin("You've been signed out. Sign in again to continue.");
     }
@@ -63,8 +65,8 @@ export function startUpload() {
       (err) => {
         // Signed out: the sign-in screen, not a window over it with a step that would run signed out (#74).
         if (err.message !== "signed out") return done("Not sure it saved", `${file.name} arrived, but BossMox lost sight of Proxmox saving it. Check Storage to see if it's there.`, true);
-        S.taskRunning = false;
-        S.afterTask = null;
+        setTaskRunning(false);
+        setAfterTask(null);
         closeDialog();
         showLogin(`You were signed out while Proxmox was saving ${file.name}. Sign in again and check Storage to see if it's there.`);
       },

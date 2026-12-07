@@ -1,20 +1,20 @@
 /* VMs and Containers: disks, network cards, address, clone and template. */
 import { $, esc } from "../../core/dom.js";
-import { S } from "../../core/state.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { refresh } from "../../core/live.js";
-import { bridgeOptions, planFor, storageOptions } from "../../features/forms.js";
+import { cluster, refresh } from "../../core/live.js";
+import { bridgeOptions, guestBody, planFor, storageOptions } from "../../features/forms.js";
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
-import { guestBody } from "./lifecycle.js";
+
 import { NEXT, onChange, onClick } from "../../core/events.js";
+import { my } from "./state.js";
 
 export const after = () => refresh().then(renderDetail);
 
 export function askGrow(slot) {
   const v = selected();
-  S.editDisk = slot;
+  my.editDisk = slot;
   dialog(`<h3>Grow this disk</h3><p>It's ${v.disks.find((d) => d.slot === slot)?.sizeGb} GB now. A disk can only grow, and the system inside ${esc(v.name)} may need telling about the new space.</p>
     <p class="loginerr" id="formerr" hidden></p>
     <label class="field restartname"><span>GB to add</span><input id="growby" type="number" min="1" value="8"></label>
@@ -26,7 +26,7 @@ export function growDisk() {
   const v = selected();
   const addGb = Number($("#growby").value);
   if (!Number.isInteger(addGb) || addGb < 1) return formError("Enter a whole number of GB.");
-  runAction("disk-grow", v.node, `Growing a disk on ${v.name}`, { ...guestBody(v), disk: S.editDisk, addGb }, after);
+  runAction("disk-grow", v.node, `Growing a disk on ${v.name}`, { ...guestBody(v), disk: my.editDisk, addGb }, after);
 }
 
 export async function askAddDisk() {
@@ -126,7 +126,7 @@ export function askRemoveNic(slot) {
 }
 
 export async function askClone(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   if (v.type === "lxc" && v.running) return dialog(`<h3>Shut down ${esc(v.name)} first</h3><p>Proxmox can only copy a container while it's shut down.</p>${closeRow}`);
   let plan;
@@ -144,15 +144,15 @@ export async function askClone(id) {
 }
 
 export function cloneGuest(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   const name = $("#clonename").value.trim();
   if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(name)) return formError("A name uses letters, numbers, dots and dashes, and starts and ends with a letter or number.");
-  if (S.data.vms.some((g) => g.name.toLowerCase() === name.toLowerCase())) return formError(`${name} already exists. Pick another name.`);
+  if (cluster().vms.some((g) => g.name.toLowerCase() === name.toLowerCase())) return formError(`${name} already exists. Pick another name.`);
   runAction("guest-clone", v.node, `Making ${name}`, { ...guestBody(v), name, storage: $("#clonestore").value }, after);
 }
 
 export function askTemplate(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>A running guest can't become a template. Shut it down from its Overview, then make it a template.</p>${closeRow}`);
   dialog(`<h3>Make ${esc(v.name)} a template?</h3><p>A template is a master copy for making new guests. ${esc(v.name)} can't be started again after this, and that can't be undone. Clone it first if you want to keep using it.</p>
@@ -162,7 +162,7 @@ export function askTemplate(id) {
 }
 
 export function makeTemplate(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   runAction("guest-template", v.node, `Making ${v.name} a template`, { ...guestBody(v), confirm: "template" }, after);
 }
 

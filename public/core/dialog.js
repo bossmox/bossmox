@@ -2,6 +2,9 @@
 import { $, esc } from "./dom.js";
 import { NEXT, onClick, onInput } from "./events.js";
 
+import { isTaskRunning, takeAfterTask } from "./tasks.js";
+import { onSignOut } from "./bus.js";
+
 /* Confirmations and following a task */
 export const dialog = (html) => {
   $("#dialog").innerHTML = html;

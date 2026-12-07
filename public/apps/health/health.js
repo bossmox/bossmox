@@ -1,12 +1,16 @@
 /* The Health check window. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S, wins } from "../../core/state.js";
-import { overallBars } from "../desktop/side.js";
+
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { onClick } from "../../core/events.js";
 import { runAction } from "../../core/tasks.js";
-import { onlineNodes, refresh } from "../../core/live.js";
+import { cluster, generation, onRefresh, onlineNodes, refresh } from "../../core/live.js";
+import { my } from "./state.js";
+import { listen } from "../../core/bus.js";
+import { isOpen, registerApp } from "../../core/windows.js";
+import "./fixes.js";
+import { overallBars } from "../../features/gauges.js";
 
 /* Health check (ADR 0017): every check, the passes included, each problem with its fix. */
 const HC_ORDER = { bad: 0, warn: 1, tip: 2, ok: 3, off: 4 };
@@ -63,7 +67,7 @@ function healthFix(f) {
     case "bossmox-update":
       return b(`data-bmupdate="1"`);
     case "update-check":
-      return b(`data-updatecheck="${S.data?.update?.on === false ? "on" : "off"}"`);
+      return b(`data-updatecheck="${cluster()?.update?.on === false ? "on" : "off"}"`);
     case "check-now":
       return b(`data-checknow="1"`);
     case "settings":
@@ -88,9 +92,9 @@ function healthFix(f) {
 export function drawHealthCheck() {
   const box = $("#hcbox");
   if (!box) return;
-  const checks = S.healthChecks;
+  const checks = my.healthChecks;
   if (!checks) {
-    box.innerHTML = `<p class="empty">${esc(S.healthError || "Checking everything. This takes a few seconds.")}</p>`;
+    box.innerHTML = `<p class="empty">${esc(my.healthError || "Checking everything. This takes a few seconds.")}</p>`;
     return;
   }
   const bad = checks.filter((c) => c.status === "bad").length;
@@ -106,7 +110,7 @@ export function drawHealthCheck() {
     .map((g) => [g, shown.filter((c) => c.group === g).sort((a, b) => HC_ORDER[a.status] - HC_ORDER[b.status])])
     .filter(([, l]) => l.length);
   box.innerHTML = `<div class="sttop"><div><h2 class="hchead">${esc(head)}</h2><p class="meta" style="margin:2px 0 0">${checks.length} checks, ${checks.filter((c) => c.status === "ok").length} passed${checks.some((c) => c.status === "off") ? `, ${checks.filter((c) => c.status === "off").length} turned off` : ""}.${hidden.length ? ` <button class="linkbtn" data-hcback="1">Bring back ${hidden.length} dismissed</button>` : ""}</p></div><div class="actions"><button class="btn" data-hcagain="1">Check again</button></div></div>
-    ${S.data?.cluster ? overallBars(S.data.cluster, S.data.nodes.length) : ""}
+    ${cluster()?.cluster ? overallBars(cluster().cluster, cluster().nodes.length) : ""}
     ${groups
       .map(
         ([g, list]) =>
@@ -121,16 +125,16 @@ export function drawHealthCheck() {
 }
 
 export async function loadHealthCheck() {
-  const run = S.loadRun;
+  const run = generation();
   try {
-    const { checks } = await signal(`api/health${S.healthAgain ? "?again=1" : ""}`);
-    S.healthAgain = false;
-    if (run !== S.loadRun) return;
-    S.healthChecks = checks;
-    S.healthError = "";
+    const { checks } = await signal(`api/health${my.healthAgain ? "?again=1" : ""}`);
+    my.healthAgain = false;
+    if (run !== generation()) return;
+    my.healthChecks = checks;
+    my.healthError = "";
   } catch (err) {
-    if (err.message === "signed out" || run !== S.loadRun) return;
-    S.healthError = err.message || "BossMox lost contact with Proxmox.";
+    if (err.message === "signed out" || run !== generation()) return;
+    my.healthError = err.message || "BossMox lost contact with Proxmox.";
   }
   drawHealthCheck();
 }
@@ -143,14 +147,14 @@ onClick("checknow", (d, t) => {
       const res = await post("api/action/update-check-now", { server: onlineNodes()[0] });
       if (!res.ok) throw new Error((await res.json()).error);
       await refresh();
-      S.healthAgain = true;
-      if (wins.health) await loadHealthCheck();
-      const avail = S.data?.update?.available;
+      my.healthAgain = true;
+      if (isOpen("health")) await loadHealthCheck();
+      const avail = cluster()?.update?.available;
       if (avail)
         return dialog(
           `<h3>BossMox ${esc(avail.version)} is available</h3><p>Updating keeps your settings and doesn't touch your guests.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn primary" data-bmupdate="1">How to update</button></div>`,
         );
-      if (wins.health) return;
+      if (isOpen("health")) return;
       dialog(`<h3>BossMox is up to date</h3>${closeRow}`);
     })().catch((err) => dialog(`<h3>BossMox couldn't check</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`));
   }
@@ -163,8 +167,8 @@ onClick("hapolicy", (d, _t) => {
       "Turn it on",
       () =>
         runAction("recommended-set", onlineNodes()[0], "Saving", { id: "ha-shutdown", on: true, choice: "" }, async () => {
-          S.healthChecks = null;
-          S.healthAgain = true;
+          my.healthChecks = null;
+          my.healthAgain = true;
           await loadHealthCheck();
         }),
     );
@@ -184,8 +188,8 @@ onClick("hcback", (d) => {
 });
 onClick("hcagain", (d) => {
   if (d.hcagain) {
-    S.healthChecks = null;
-    S.healthAgain = true;
+    my.healthChecks = null;
+    my.healthAgain = true;
     drawHealthCheck();
     return loadHealthCheck();
   }
@@ -193,7 +197,7 @@ onClick("hcagain", (d) => {
 onClick("hcboot", (d) => {
   if (d.hcboot) {
     const ids = d.hcboot.split(",").map(Number);
-    const names = ids.map((id) => S.data?.vms.find((v) => v.id === id)?.name).filter(Boolean);
+    const names = ids.map((id) => cluster()?.vms.find((v) => v.id === id)?.name).filter(Boolean);
     return confirmAction(
       `Start ${names.length === 1 ? names[0] : `${names.length} guests`} at boot?`,
       `${names.join(", ")} will start by themselves whenever ${names.length === 1 ? "its node" : "their nodes"} start, after a power cut or an update restart. Nothing changes while ${names.length === 1 ? "it's" : "they're"} running now.`,
@@ -205,4 +209,34 @@ onClick("hcboot", (d) => {
         }),
     );
   }
+});
+
+/* The window (ADR 0046). */
+registerApp("health", {
+  title: "Health check",
+  color: "#178A5F",
+  w: 760,
+  h: 640,
+  glyph: '<path d="M16 27s-10-6-10-13a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 7-10 13-10 13z"/><path d="M9 16h4l2-4 3 7 2-3h3"/>',
+  view: () => `<div id="hcbox" class="bkbox"></div>`,
+  opened: () => {
+    drawHealthCheck();
+    loadHealthCheck();
+  },
+});
+// The window's gauges follow the live numbers; the rest of it changes only on Check again.
+onRefresh(() => {
+  const gauges = $("#hcbox .overall");
+  const c = cluster();
+  if (gauges && c?.cluster) gauges.outerHTML = overallBars(c.cluster, c.nodes.length);
+});
+/**
+ * Something elsewhere changed what the check finds: drop the last result (drop), read past the server's cache next
+ * time (again), draw the window again (draw), and load it now (load).
+ */
+listen("health-changed", async ({ drop = false, again = false, draw = false, load = false } = {}) => {
+  if (drop) my.healthChecks = null;
+  if (again) my.healthAgain = true;
+  if (draw) drawHealthCheck();
+  if (load) await loadHealthCheck();
 });

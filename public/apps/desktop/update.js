@@ -1,16 +1,15 @@
 /* Buttons and fields this module answers (ADR 0046). */
 import { $, esc } from "../../core/dom.js";
-import { onlineNodes } from "../../core/live.js";
+import { cluster, onlineNodes } from "../../core/live.js";
 import { closeDialog, dialog } from "../../core/dialog.js";
-import { S } from "../../core/state.js";
 import { onClick } from "../../core/events.js";
-import { openNodeConsole } from "../console/console.js";
+import { show } from "../../core/windows.js";
 onClick("bmupdate", (d, _t) => {
   if (d.bmupdate) {
-    const u = S.data?.update;
+    const u = cluster()?.update;
     if (!u?.available) return;
     // The update script looks for the BossMox VM on the node it runs on, so it has to run where that VM is.
-    const home = S.data.vms.filter((v) => v.name === "bossmox");
+    const home = cluster().vms.filter((v) => v.name === "bossmox");
     const first = home.length === 1 && onlineNodes().includes(home[0].node) ? home[0].node : null;
     const where = first ? `on ${esc(first)}, the node that holds the BossMox VM` : "on the node that holds the BossMox VM";
     return dialog(`<h3>Update to BossMox ${esc(u.available.version)}</h3>
@@ -23,15 +22,15 @@ onClick("bmupdate", (d, _t) => {
 });
 onClick("updnow", (d) => {
   if (d.updnow) {
-    const cmd = S.data?.update?.command;
+    const cmd = cluster()?.update?.command;
     if (!cmd) return;
     closeDialog();
-    return openNodeConsole(d.updnow, cmd);
+    return show("console", { node: d.updnow, typed: cmd });
   }
 });
 onClick("copyupdate", (d, t) => {
   if (d.copyupdate) {
-    const cmd = S.data?.update?.command ?? "";
+    const cmd = cluster()?.update?.command ?? "";
     // The clipboard needs a secure page and permission; when it says no, the command is selected for Ctrl+C.
     const select = () => {
       const r = document.createRange();

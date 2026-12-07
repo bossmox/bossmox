@@ -2,12 +2,14 @@
 import { $, esc } from "../core/dom.js";
 import { wait } from "../core/format.js";
 import { post, signal } from "../core/api.js";
-import { S } from "../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js";
-import { refresh } from "../core/live.js";
-import { loadServer, renderServerDetail } from "../apps/nodes/nodes.js";
+import { cluster, currentRun, refresh } from "../core/live.js";
 import { onClick } from "../core/events.js";
 import { runAction } from "../core/tasks.js";
+import { emit } from "../core/bus.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
 
 /*
  * Guests moved off a node (ADR 0025). The record and the moves live on the BossMox server, so every browser sees
@@ -15,15 +17,15 @@ import { runAction } from "../core/tasks.js";
  */
 export async function loadMoves() {
   try {
-    S.moves = await signal("api/moves");
+    my.moves = await signal("api/moves");
   } catch (err) {
     if (err.message === "signed out") throw err;
   }
-  return S.moves;
+  return my.moves;
 }
 
 export function movedGuests(server) {
-  const a = S.moves?.away?.[server];
+  const a = my.moves?.away?.[server];
   return a?.guests?.length ? a : null;
 }
 
@@ -44,7 +46,7 @@ function stayedWords(job) {
   return `${stayed.map((g) => g.name).join(", ")} stayed where ${stayed.length === 1 ? "it is" : "they are"}: ${job.node} doesn't have room while keeping ${keepFree()}% free. ${stayed.length === 1 ? "It's" : "They're"} running, and Move everything back on ${job.node}'s Overview tries again later.`;
 }
 
-export const keepFree = () => S.data?.preferences?.keepFreePct ?? 10;
+export const keepFree = () => cluster()?.preferences?.keepFreePct ?? 10;
 
 const KEEP_CHOICES = [5, 10, 15, 20, 25, 30];
 
@@ -92,7 +94,7 @@ export async function followMoves(id, title) {
       );
       if (!job.running) {
         await refresh();
-        renderServerDetail();
+        emit("moves-changed");
         return;
       }
     }
@@ -106,7 +108,7 @@ export async function followMoves(id, title) {
  */
 /** Guests a restart or shutdown of this node left off (review 0.3.3 G M5), with Start. */
 export function leftOffLine(server) {
-  const l = S.moves?.leftOff?.[server];
+  const l = my.moves?.leftOff?.[server];
   if (!l?.guests?.length) return "";
   const n = l.guests.length;
   return `<div class="advice"><div><b>${n === 1 ? "1 guest" : `${n} guests`} left off when ${esc(server)} ${l.why === "restart" ? "restarted" : "shut down"}</b>${esc(l.guests.map((g) => g.name).join(", "))}: ${n === 1 ? "it doesn't" : "they don't"} start by ${n === 1 ? "itself" : "themselves"}.</div><button class="btn" data-startleft="${esc(server)}">Start ${n === 1 ? "it" : "them"}</button></div>`;
@@ -127,7 +129,7 @@ export async function confirmRestartNow(server) {
 
 /** A node down on purpose (ADR 0045): what it is, since when, and by whom when this person may see that. */
 export function downLine(server) {
-  const d = S.moves?.down?.[server];
+  const d = my.moves?.down?.[server];
   if (!d) return "";
   const who = d.by ? ` by ${esc(d.by)}` : "";
   const when = d.at ? `, ${esc(new Date(d.at).toLocaleString())}` : "";
@@ -250,11 +252,11 @@ export function moveMeter(g) {
 }
 
 /** The move job's entry for a guest of the run while it's the one moving. */
-export const runMoving = (id) => (S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null);
+export const runMoving = (id) => (my.moves?.job?.running ? my.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null);
 
 /** A guest's move percent from the move job, when it's the one moving (ADR 0044). */
 function movingPercent(id) {
-  const g = S.moves?.job?.running ? S.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null;
+  const g = my.moves?.job?.running ? my.moves.job.guests.find((x) => x.id === id && x.state === "moving") : null;
   return Number.isFinite(g?.percent) ? `, ${g.percent}%` : "";
 }
 
@@ -265,7 +267,7 @@ export function vmWords(v, running = true) {
       moving: `Moving${movingPercent(v.id)}`,
       moved: `On ${v.on ?? "another node"}`,
       stopping: "Shutting down",
-      off: S.run?.kind === "shutdown" ? "Off" : "Off for the restart",
+      off: currentRun()?.kind === "shutdown" ? "Off" : "Off for the restart",
       starting: "Starting",
       started: "Running again",
       home: "Back home",
@@ -297,7 +299,7 @@ onClick("maintgo", (d) => {
     const server = d.maintgo.slice(d.maintgo.indexOf(":") + 1);
     const confirm = $("#rname")?.value ?? "";
     return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () =>
-      loadMoves().then(() => loadServer()),
+      loadMoves().then(() => emit("node-changed")),
     );
   }
 });
@@ -325,7 +327,7 @@ onClick("rebootgo", (d) => runAction("restart-now", d.rebootgo, `Restarting ${d.
 onClick("startleft", (d) => {
   if (d.startleft) {
     const server = d.startleft;
-    const l = S.moves?.leftOff?.[server];
+    const l = my.moves?.leftOff?.[server];
     if (!l) return;
     return confirmAction(
       `Start ${l.guests.length === 1 ? l.guests[0].name : `these ${l.guests.length} guests`}?`,
@@ -335,3 +337,6 @@ onClick("startleft", (d) => {
     );
   }
 });
+
+/** The moves as last loaded. */
+export const knownMoves = () => my.moves;

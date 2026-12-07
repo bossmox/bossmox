@@ -1,16 +1,21 @@
 /* Desktop icons: placed, dragged and remembered per browser (ADR 0021). */
 import { $ } from "../../core/dom.js";
-import { APPS, GLYPHS } from "../../core/apps.js";
 import { onClick } from "../../core/events.js";
+import { appInfo } from "../../core/windows.js";
 
-/* Desktop */
-$("#icons").innerHTML = Object.entries(APPS)
-  .filter(([, a]) => !a.noIcon)
-  .map(
-    ([k, a]) => `
-  <button class="icon" data-open="${k}"><span class="tile" style="background:${a.color}"><svg viewBox="0 0 32 32">${GLYPHS[k]}</svg></span>${a.title}</button>`,
-  )
-  .join("");
+let order = [];
+
+/** Puts an icon on the desktop for each app, in this order (main.js gives it). */
+export function drawIcons(apps) {
+  order = apps.filter((k) => !appInfo(k).noIcon);
+  $("#icons").innerHTML = order
+    .map((k) => appInfo(k))
+    .map(
+      (a, i) => `
+  <button class="icon" data-open="${order[i]}"><span class="tile" style="background:${a.color}"><svg viewBox="0 0 32 32">${a.glyph}</svg></span>${a.title}</button>`,
+    )
+    .join("");
+}
 
 /*
  * Icons can be dragged to any spot on the desktop (ADR 0021). They snap to a grid, a drop on another icon swaps
@@ -24,7 +29,7 @@ const CELL_W = 110,
   EDGE = 26;
 
 /** The fixed app order: the default layout, never the order the icons happen to sit in the page. */
-const iconApps = () => Object.keys(APPS).filter((k) => !APPS[k].noIcon);
+const iconApps = () => order;
 
 const freeIcons = () => !matchMedia("(max-width:760px)").matches;
 

@@ -1,13 +1,14 @@
 /* Settings: alerts and email. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { loadSettings } from "./settings.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
-import { runAction } from "../../core/tasks.js";
+import { runAction, setAfterTask } from "../../core/tasks.js";
+import { my } from "./state.js";
+import { emit } from "../../core/bus.js";
 
 /* Alerts (ADR 0038): Proxmox's own notifications, sent to a phone or a chat. Secrets go to Proxmox and are kept nowhere here. */
 const AL_NAMES = { ntfy: "ntfy (phone push)", email: "Email (Outlook)", discord: "Discord", slack: "Slack", teams: "Microsoft Teams", gotify: "Gotify" };
@@ -23,7 +24,7 @@ const AL_HELP = {
 };
 
 export function alertsSection() {
-  const a = S.alerts;
+  const a = my.alerts;
   if (!a) return "";
   let detail;
   let tag;
@@ -32,7 +33,7 @@ export function alertsSection() {
     tag = a.confirmed ? `<span class="rec ok">Set up</span>` : `<span class="rec">Not checked yet</span>`;
     const what = ["failures and warnings", ...(a.updates ? ["new updates"] : []), ...(a.allBackups ? ["every backup"] : [])];
     const said = what.length > 1 ? `${what.slice(0, -1).join(", ")} and ${what.at(-1)}` : what[0];
-    const to = a.kind === "email" && S.email?.account ? `${S.email.to.join(", ")}, from ${S.email.account}` : `${AL_NAMES[a.kind]}${a.where ? ` (${a.where})` : ""}`;
+    const to = a.kind === "email" && my.email?.account ? `${my.email.to.join(", ")}, from ${my.email.account}` : `${AL_NAMES[a.kind]}${a.where ? ` (${a.where})` : ""}`;
     detail = `${a.kind === "email" ? "BossMox emails" : "Proxmox sends"} ${said} to ${to}.${a.confirmed ? "" : " Send a test, and say whether it came."}`;
     if (a.canChange) action = `<button class="btn" data-altest="1">Send a test</button><button class="btn" data-alsetup="1">Change</button><button class="btn" data-aloff="1">Turn off</button>`;
   } else if (a.others.length) {
@@ -48,7 +49,7 @@ export function alertsSection() {
 }
 
 export function openAlertsSetup(kind = null) {
-  const a = S.alerts;
+  const a = my.alerts;
   if (!a) return;
   const k = kind ?? a.kind ?? "ntfy";
   const changing = a.kind === k;
@@ -93,9 +94,9 @@ export async function saveAlerts() {
     allBackups: $("#albackups").checked,
   };
   if (body.kind === "email") {
-    if (!S.email?.account) return formError("Connect an Outlook account first.");
+    if (!my.email?.account) return formError("Connect an Outlook account first.");
     const to = v("#alto");
-    if (to !== S.email.to.join(", ")) {
+    if (to !== my.email.to.join(", ")) {
       const r = await post("api/action/email-recipients", { server: body.server, to });
       if (!r.ok) return formError((await r.json()).error);
     }
@@ -124,9 +125,9 @@ export async function sendAlertTest() {
     if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
     if (!res.ok) throw new Error(out.error);
   } catch (err) {
-    S.afterTask = () => loadSettings();
+    setAfterTask(() => loadSettings());
     return dialog(
-      `<h3>The test didn't send</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p><p class="meta">${S.alerts?.kind === "email" ? "Check Health check for a node without BossMox's certificate, and that the Outlook account is still connected." : "Check the link or token, and that the node can reach the service."}</p>${closeRow}`,
+      `<h3>The test didn't send</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p><p class="meta">${my.alerts?.kind === "email" ? "Check Health check for a node without BossMox's certificate, and that the Outlook account is still connected." : "Check the link or token, and that the node can reach the service."}</p>${closeRow}`,
     );
   }
   dialog(`<h3>Did the test arrive?</h3><p>Proxmox sent a test alert. It should show up within a minute.</p>
@@ -135,9 +136,9 @@ export async function sendAlertTest() {
 
 export async function confirmAlerts(arrived) {
   if (!arrived) {
-    S.afterTask = () => loadSettings();
+    setAfterTask(() => loadSettings());
     return dialog(
-      `<h3>It didn't arrive</h3><p>${S.alerts?.kind === "email" ? "Look in the junk folder first: a first email from a new sender often lands there. Then check the addresses under Change." : "Usual causes: a typo in the link, topic or token; the ntfy app subscribed to a different topic; or the nodes can't reach the service (a firewall, or no internet). Change fixes the first two."}</p>${closeRow}`,
+      `<h3>It didn't arrive</h3><p>${my.alerts?.kind === "email" ? "Look in the junk folder first: a first email from a new sender often lands there. Then check the addresses under Change." : "Usual causes: a typo in the link, topic or token; the ntfy app subscribed to a different topic; or the nodes can't reach the service (a firewall, or no internet). Change fixes the first two."}</p>${closeRow}`,
     );
   }
   try {
@@ -146,15 +147,14 @@ export async function confirmAlerts(arrived) {
   } catch (err) {
     return dialog(`<h3>That wasn't saved</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
   }
-  S.healthChecks = null;
-  S.healthAgain = true;
+  emit("health-changed", { drop: true, again: true });
   closeDialog();
   loadSettings();
 }
 
 /* Email through Outlook (ADR 0040): connect by code, then the addresses alerts go to. */
 function emailFields() {
-  const m = S.email;
+  const m = my.email;
   if (!m?.ready) return `<p class="loginerr">This BossMox install needs updating before it can send email.</p>`;
   if (!m.account) return `<p>No account is connected yet.</p><div class="actions"><button class="btn primary" data-emconnect="1">Connect an Outlook account</button></div>`;
   return `<p class="meta">Sends from <b>${esc(m.account)}</b>. <button class="btn" data-emconnect="1">Use another account</button></p>
@@ -170,23 +170,23 @@ export async function connectOutlook() {
     if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
     if (!res.ok) throw new Error(out.error);
   } catch (err) {
-    S.afterTask = () => loadSettings();
+    setAfterTask(() => loadSettings());
     return dialog(`<h3>Microsoft didn't start the sign-in</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Microsoft.")}</p>${closeRow}`);
   }
   waitForOutlook();
 }
 
 async function waitForOutlook() {
-  S.emailWait = (S.emailWait ?? 0) + 1;
-  const run = S.emailWait;
+  my.emailWait = (my.emailWait ?? 0) + 1;
+  const run = my.emailWait;
   for (;;) {
     const m = await signal("api/email").catch(() => null);
-    if (run !== S.emailWait) return;
-    if (m) S.email = m;
+    if (run !== my.emailWait) return;
+    if (m) my.email = m;
     const s = m?.signIn;
     if (m?.account && !s) return openAlertsSetup("email");
     if (s?.error) {
-      S.afterTask = () => loadSettings();
+      setAfterTask(() => loadSettings());
       return dialog(`<h3>The sign-in didn't finish</h3><p class="loginerr">${esc(s.error)}</p>${closeRow}`);
     }
     if (s?.code && !$("#emcode"))
@@ -196,12 +196,12 @@ async function waitForOutlook() {
         <p class="meta">Sign in with the account alerts should come from, and approve BossMox. It asks to send mail as you and to stay signed in; it can't read your mail. This window moves on by itself.</p>
         <div class="row-end"><button class="btn" data-emcancel="1">Cancel</button></div>`);
     await new Promise((r) => setTimeout(r, 3000));
-    if (run !== S.emailWait || !$("#emcode")) return;
+    if (run !== my.emailWait || !$("#emcode")) return;
   }
 }
 
 export async function cancelOutlook() {
-  S.emailWait = (S.emailWait ?? 0) + 1;
+  my.emailWait = (my.emailWait ?? 0) + 1;
   await post("api/action/email-cancel", { server: onlineNodes()[0] }).catch(() => null);
   closeDialog();
   loadSettings();
@@ -219,7 +219,7 @@ onClick("aloff", (d) => {
   if (d.aloff)
     return confirmAction(
       "Turn off alerts?",
-      `BossMox removes the alert target and rule it added in Proxmox. Anything set up outside BossMox stays.${S.email?.account ? ` BossMox also forgets the Outlook sign-in for ${S.email.account}.` : ""}`,
+      `BossMox removes the alert target and rule it added in Proxmox. Anything set up outside BossMox stays.${my.email?.account ? ` BossMox also forgets the Outlook sign-in for ${my.email.account}.` : ""}`,
       "Turn off",
       () => runAction("alerts-remove", onlineNodes()[0], "Turning off alerts", {}, () => loadSettings()),
     );

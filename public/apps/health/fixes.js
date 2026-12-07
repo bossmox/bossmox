@@ -1,34 +1,35 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S, wins } from "../../core/state.js";
 import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "./health.js";
-import { drawSettings } from "../settings/settings.js";
 import { runAction } from "../../core/tasks.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
+import { my } from "./state.js";
+import { isOpen } from "../../core/windows.js";
+import { emit } from "../../core/bus.js";
 
 /*
  * Fix this, for moves on the heartbeat's only network (ADR 0030). One screen: which network moves should use, and a
  * speed limit when that network also carries storage. It says exactly what changes before anything does.
  */
 export async function moveFix() {
-  S.moveFix = { loading: true };
+  my.moveFix = { loading: true };
   drawMoveFix();
   try {
     const { settings } = await signal("api/recommended");
-    S.recommended = settings;
+    my.recommended = settings;
   } catch (err) {
     if (err.message === "signed out") return;
-    S.moveFix = { error: err.message || "BossMox lost contact with Proxmox." };
+    my.moveFix = { error: err.message || "BossMox lost contact with Proxmox." };
     return drawMoveFix();
   }
-  const net = S.recommended.find((x) => x.id === "move-network");
-  const limit = S.recommended.find((x) => x.id === "move-limit");
+  const net = my.recommended.find((x) => x.id === "move-network");
+  const limit = my.recommended.find((x) => x.id === "move-limit");
   const pick = net?.choices?.[0];
-  S.moveFix = {
+  my.moveFix = {
     net: net?.on ? null : (net?.choice ?? null),
     limitOn: !!(limit?.on || pick?.storage || !net?.choices?.length),
     speed: limit?.on ? limit.choice : pick?.storage ? "250" : (limit?.choice ?? "50"),
@@ -37,14 +38,14 @@ export async function moveFix() {
 }
 
 export function drawMoveFix() {
-  const f = S.moveFix;
+  const f = my.moveFix;
   const close = (label = "Cancel") => `<div class="row-end"><button class="btn" data-dlg="cancel">${label}</button></div>`;
   const head = "<h3>Give moves their own network</h3>";
   if (f.loading) return dialog(`${head}<p>Reading the cluster's networks.</p>${close()}`);
   if (f.error) return dialog(`${head}<p class="loginerr">${esc(f.error)}</p>${close("Close")}`);
   if (f.done) return dialog(`<h3>Done</h3><p>${esc(f.done)}</p>${close("Close")}`);
-  const net = S.recommended.find((x) => x.id === "move-network");
-  const limit = S.recommended.find((x) => x.id === "move-limit");
+  const net = my.recommended.find((x) => x.id === "move-network");
+  const limit = my.recommended.find((x) => x.id === "move-limit");
   if (!net || net.on) return dialog(`${head}<p>Moves already have a network of their own, so there's nothing to fix.</p>${close("Close")}`);
   if (!limit?.can && limit?.why) return dialog(`${head}<p>${esc(limit.why)}</p>${close("Close")}`);
   const speeds = (limit?.choices ?? []).map((c) => `<option value="${esc(c.value)}" ${c.value === f.speed ? "selected" : ""}>${esc(c.label)}</option>`).join("");
@@ -70,14 +71,14 @@ export function drawMoveFix() {
 }
 
 export async function applyMoveFix() {
-  const f = S.moveFix;
-  const net = S.recommended.find((x) => x.id === "move-network");
-  const limit = S.recommended.find((x) => x.id === "move-limit");
+  const f = my.moveFix;
+  const net = my.recommended.find((x) => x.id === "move-network");
+  const limit = my.recommended.find((x) => x.id === "move-limit");
   const steps = [];
   if (net?.choices?.length && !net.on) steps.push({ id: "move-network", on: true, choice: f.net ?? net.choices[0].value });
   if (f.limitOn && (!limit?.on || limit.choice !== f.speed)) steps.push({ id: "move-limit", on: true, choice: f.speed });
   if (!f.limitOn && limit?.on && net?.choices?.length) steps.push({ id: "move-limit", on: false, choice: "" });
-  S.moveFix = { loading: true };
+  my.moveFix = { loading: true };
   dialog(`<h3>Saving</h3><p>Changing Proxmox's settings.</p>`);
   try {
     for (const step of steps) {
@@ -88,19 +89,19 @@ export async function applyMoveFix() {
     }
     // Read back from Proxmox, so the result says what is set, not what was asked.
     const { settings } = await signal("api/recommended");
-    S.recommended = settings;
+    my.recommended = settings;
     const n = settings.find((x) => x.id === "move-network");
     const l = settings.find((x) => x.id === "move-limit");
-    S.moveFix = {
+    my.moveFix = {
       done: `${n?.on ? `Moves now run on ${n.choice}, apart from the heartbeat, up to 3 at a time.` : "Moves still share the heartbeat's network."} ${l?.on ? `They're limited to ${l.choice} MB/s.` : "There's no speed limit."} Settings shows these and can change them.`,
     };
   } catch (err) {
-    S.moveFix = { error: `${err.message || "BossMox lost contact with Proxmox."} Anything before that step was saved, and Settings shows what's set now.` };
+    my.moveFix = { error: `${err.message || "BossMox lost contact with Proxmox."} Anything before that step was saved, and Settings shows what's set now.` };
   }
   drawMoveFix();
-  S.healthChecks = null;
-  if (wins.health) loadHealthCheck();
-  if (wins.settings) drawSettings();
+  my.healthChecks = null;
+  if (isOpen("health")) loadHealthCheck();
+  emit("settings-changed");
 }
 
 /*
@@ -108,10 +109,10 @@ export async function applyMoveFix() {
  * deletes the disk file for good, so the button is red and says how many.
  */
 export function drawLeftover() {
-  const disks = S.healthChecks?.find((c) => c.id === "leftover")?.fix?.disks ?? [];
+  const disks = my.healthChecks?.find((c) => c.id === "leftover")?.fix?.disks ?? [];
   // Removal works from this list, not the health check's latest: a disk found after the window opened is never removed unseen (#59).
-  S.leftoverShown = [...disks];
-  const keep = S.leftoverKeep ?? new Set();
+  my.leftoverShown = [...disks];
+  const keep = my.leftoverKeep ?? new Set();
   const picked = disks.filter((d) => !keep.has(d.volume));
   dialog(`<h3>Remove leftover disks?</h3><p>These disks are detached from their guests and nothing uses them. Removing one deletes its file from storage for good. The guests themselves aren't touched.</p>
     <div class="lolist">${disks.map((d) => `<label class="mfline"><input type="checkbox" data-lokeep="${esc(d.volume)}" ${keep.has(d.volume) ? "" : "checked"}> <span><b>${esc(d.guest)}</b>: ${esc(d.volume)}${d.sizeGb !== null ? ` (${Math.round(d.sizeGb)} GB)` : ""}</span></label>`).join("")}</div>
@@ -119,7 +120,7 @@ export function drawLeftover() {
 }
 
 export async function removeLeftover() {
-  const disks = (S.leftoverShown ?? []).filter((d) => !(S.leftoverKeep ?? new Set()).has(d.volume));
+  const disks = (my.leftoverShown ?? []).filter((d) => !(my.leftoverKeep ?? new Set()).has(d.volume));
   const done = [];
   dialog(`<h3>Removing</h3><p>Removing ${disks.length === 1 ? "1 disk" : `${disks.length} disks`}.</p>`);
   let problem = "";
@@ -139,9 +140,9 @@ export async function removeLeftover() {
   dialog(
     `<h3>${problem ? "Stopped" : "Done"}</h3><p>${esc(`${done.length === 1 ? "1 disk" : `${done.length} disks`} removed${freed ? `, ${freed} GB freed` : ""}.`)}</p>${problem ? `<p class="loginerr">${esc(problem)}</p>` : ""}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`,
   );
-  S.leftoverKeep = new Set();
-  S.healthChecks = null;
-  S.healthAgain = true;
+  my.leftoverKeep = new Set();
+  my.healthChecks = null;
+  my.healthAgain = true;
   drawHealthCheck();
   loadHealthCheck();
 }
@@ -161,8 +162,8 @@ export async function confirmKeepAddress() {
     "Keep this address",
     () =>
       runAction("keep-address", onlineNodes()[0], "Saving", { confirm: String(a.vm.id) }, async () => {
-        S.healthChecks = null;
-        S.healthAgain = true;
+        my.healthChecks = null;
+        my.healthAgain = true;
         await loadHealthCheck();
       }),
   );
@@ -173,34 +174,34 @@ onClick("movefix", () => moveFix());
 onClick("keepaddr", () => confirmKeepAddress());
 onClick("leftover", (d) => {
   if (d.leftover) {
-    S.leftoverKeep = new Set();
+    my.leftoverKeep = new Set();
     return drawLeftover();
   }
 });
 onClick("logo", () => removeLeftover());
 onClick("mfnet", (d) => {
   if (d.mfnet) {
-    S.moveFix.net = d.mfnet;
-    const c = S.recommended?.find((x) => x.id === "move-network")?.choices?.find((x) => x.value === d.mfnet);
+    my.moveFix.net = d.mfnet;
+    const c = my.recommended?.find((x) => x.id === "move-network")?.choices?.find((x) => x.value === d.mfnet);
     // A network that also carries storage starts with the limit on.
-    if (c?.storage) Object.assign(S.moveFix, { limitOn: true, speed: S.moveFix.speed === "50" ? "250" : S.moveFix.speed });
+    if (c?.storage) Object.assign(my.moveFix, { limitOn: true, speed: my.moveFix.speed === "50" ? "250" : my.moveFix.speed });
     return drawMoveFix();
   }
 });
 onClick("mfgo", () => applyMoveFix());
 onChange((e) => {
   if (e.target.dataset?.lokeep !== undefined) {
-    S.leftoverKeep ??= new Set();
-    if (e.target.checked) S.leftoverKeep.delete(e.target.dataset.lokeep);
-    else S.leftoverKeep.add(e.target.dataset.lokeep);
+    my.leftoverKeep ??= new Set();
+    if (e.target.checked) my.leftoverKeep.delete(e.target.dataset.lokeep);
+    else my.leftoverKeep.add(e.target.dataset.lokeep);
     return drawLeftover();
   }
   return NEXT;
 });
 onChange((e) => {
   if (e.target.id === "mflimit" || e.target.id === "mfspeed") {
-    if (e.target.id === "mflimit") S.moveFix.limitOn = e.target.checked;
-    else S.moveFix.speed = e.target.value;
+    if (e.target.id === "mflimit") my.moveFix.limitOn = e.target.checked;
+    else my.moveFix.speed = e.target.value;
     return drawMoveFix();
   }
   return NEXT;

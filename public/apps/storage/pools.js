@@ -1,26 +1,28 @@
 /* Storage: the storage map, shares, making and removing storage. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeRow, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { onlineNodes, refresh } from "../../core/live.js";
-import { renderHealth } from "../desktop/side.js";
+import { generation, onlineNodes, refresh } from "../../core/live.js";
 import { USE_WORDS, diskLine, poolBlock } from "./storage.js";
 import { askUpload } from "../../features/discs.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
 import { openWin } from "../../core/windows.js";
+import { my } from "./state.js";
+import { offeredPlace } from "../../features/forms.js";
+import { disksOf, setDisks, setStoreList, setStoreMap, storeList, storeMap } from "../../features/places.js";
+import { emit } from "../../core/bus.js";
 
 function mapPane() {
   const nodes = onlineNodes();
-  S.storeNode = nodes.includes(S.storeNode) ? S.storeNode : nodes[0];
-  const m = S.storeMaps?.[S.storeNode];
+  my.storeNode = nodes.includes(my.storeNode) ? my.storeNode : nodes[0];
+  const m = storeMap(my.storeNode);
   const pick =
     nodes.length > 1
-      ? `<label class="field stnode"><span>Node</span><select id="stnode">${nodes.map((n) => `<option ${n === S.storeNode ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>`
+      ? `<label class="field stnode"><span>Node</span><select id="stnode">${nodes.map((n) => `<option ${n === my.storeNode ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>`
       : `<div></div>`;
   const top = `<div class="sttop">${pick}<div class="actions"><button class="btn primary" data-setupstart="1">Add storage</button></div></div>`;
-  if (!m) return `${top}<p class="empty">${esc(S.mapError || "Looking at this node's disks and storage.")}</p>`;
+  if (!m) return `${top}<p class="empty">${esc(my.mapError || "Looking at this node's disks and storage.")}</p>`;
   const section = (heading, body) => `<h3 class="sthd">${heading}</h3>${body}`;
   return `${top}
     ${m.groups
@@ -44,15 +46,15 @@ function mapPane() {
 
 export async function loadStorageMap(node) {
   if (!node) return;
-  const run = S.loadRun;
+  const run = generation();
   try {
     const { map } = await signal(`api/storage-map?server=${encodeURIComponent(node)}`);
-    if (run !== S.loadRun) return;
-    S.storeMaps = { ...S.storeMaps, [node]: map };
-    S.mapError = "";
+    if (run !== generation()) return;
+    setStoreMap(node, map);
+    my.mapError = "";
   } catch (err) {
-    if (err.message === "signed out" || run !== S.loadRun) return;
-    S.mapError = err.message || "BossMox lost contact with Proxmox.";
+    if (err.message === "signed out" || run !== generation()) return;
+    my.mapError = err.message || "BossMox lost contact with Proxmox.";
   }
   drawStore();
 }
@@ -67,28 +69,28 @@ export function drawStore() {
 }
 
 export async function loadStorage() {
-  const run = S.loadRun;
+  const run = generation();
   try {
     const { list } = await signal("api/storage-list");
-    if (run !== S.loadRun) return;
-    S.storeList = list;
-    S.storeError = "";
+    if (run !== generation()) return;
+    setStoreList(list);
+    my.storeError = "";
   } catch (err) {
-    if (err.message === "signed out" || run !== S.loadRun) return;
-    S.storeError = err.message || "BossMox lost contact with Proxmox.";
+    if (err.message === "signed out" || run !== generation()) return;
+    my.storeError = err.message || "BossMox lost contact with Proxmox.";
   }
   drawStore();
-  if ($("#stbox")) await loadStorageMap(S.storeNode ?? onlineNodes()[0]);
+  if ($("#stbox")) await loadStorageMap(my.storeNode ?? onlineNodes()[0]);
 }
 
 export async function loadDisks(node) {
-  const run = S.loadRun;
+  const run = generation();
   try {
     const { disks } = await signal(`api/disks?server=${encodeURIComponent(node)}`);
-    if (run !== S.loadRun) return;
-    S.diskData = { ...S.diskData, [node]: disks };
+    if (run !== generation()) return;
+    setDisks(node, disks);
     drawStore();
-    renderHealth();
+    emit("desktop-changed");
   } catch {
     /* the next pass asks again, and the tab says it's still looking */
   }
@@ -100,7 +102,7 @@ export const afterStorage = async () => {
 };
 
 export function askAddShare(kind = "") {
-  S.scan = null;
+  my.scan = null;
   dialog(`<h3>Add ${kind === "smb" ? "an SMB share" : kind === "nfs" ? "an NFS share" : "network storage"}</h3><p>BossMox looks at what the NAS shares, so you can pick from a list.</p>
     <p class="loginerr" id="formerr" hidden></p>
     <label class="field restartname" ${kind ? "hidden" : ""}><span>Type</span><select id="sharekind"><option value="nfs" ${kind === "smb" ? "" : "selected"}>NFS</option><option value="smb" ${kind === "smb" ? "selected" : ""}>SMB (Windows sharing)</option></select></label>
@@ -128,7 +130,7 @@ export async function scanShares() {
     if (!res.ok) throw new Error(out.error);
     if (!out.shares) throw new Error(`${server} couldn't reach ${host}${kind === "smb" ? ", or that sign-in was refused" : ""}.`);
     if (!out.shares.length) throw new Error(`${host} isn't sharing anything with this node.`);
-    S.scan = { server, kind, host, username, password, shares: out.shares };
+    my.scan = { server, kind, host, username, password, shares: out.shares };
     const suggest = (out.shares[0].split("/").filter(Boolean).pop() ?? "nas").replace(/[^A-Za-z0-9-]/g, "-");
     dialog(`<h3>Add ${esc(host)}</h3><p class="loginerr" id="formerr" hidden></p>
       <label class="field restartname"><span>Shared folder</span><select id="sharepath">${out.shares.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
@@ -145,18 +147,18 @@ export async function scanShares() {
 const pickedUses = () => [...document.querySelectorAll(".uses input:checked")].map((c) => c.value);
 
 export function saveShare() {
-  const c = S.scan;
+  const c = my.scan;
   const id = $("#shareid").value.trim();
   const uses = pickedUses();
   if (!uses.length) return formError("Pick at least one thing to keep there.");
-  if (S.storeList?.some((s) => s.id.toLowerCase() === id.toLowerCase())) return formError(`${id} already exists. Pick another name.`);
+  if (storeList()?.some((s) => s.id.toLowerCase() === id.toLowerCase())) return formError(`${id} already exists. Pick another name.`);
   runAction("storage-add", c.server, `Testing and adding ${id}`, { kind: c.kind, id, host: c.host, path: $("#sharepath").value, username: c.username, password: c.password, uses }, afterStorage);
-  S.scan = null;
+  my.scan = null;
 }
 
 export function askEditStorage(id) {
-  const s = S.storeList.find((x) => x.id === id);
-  S.editStore = id;
+  const s = storeList().find((x) => x.id === id);
+  my.editStore = id;
   dialog(`<h3>What's ${esc(id)} for?</h3><p class="loginerr" id="formerr" hidden></p>
     <fieldset class="uses"><legend>Keep on it</legend>${s.usesAllowed.map((u) => `<label class="createcheck"><input type="checkbox" value="${u}" ${s.uses.includes(u) ? "checked" : ""}> ${USE_WORDS[u]}</label>`).join("")}</fieldset>
     <p class="meta">Turning something off doesn't delete what's already there.</p>
@@ -166,7 +168,7 @@ export function askEditStorage(id) {
 export function saveUses() {
   const uses = pickedUses();
   if (!uses.length) return formError("Pick at least one thing to keep there.");
-  runAction("storage-edit", onlineNodes()[0], `Changing ${S.editStore}`, { id: S.editStore, uses }, afterStorage);
+  runAction("storage-edit", onlineNodes()[0], `Changing ${my.editStore}`, { id: my.editStore, uses }, afterStorage);
 }
 
 export function askRemoveStorage(id) {
@@ -177,8 +179,8 @@ export function askRemoveStorage(id) {
 }
 
 export async function showDiskHealth(path) {
-  const node = S.storeNode;
-  const d = S.diskData?.[node]?.find((x) => x.path === path);
+  const node = my.storeNode;
+  const d = disksOf(node)?.find((x) => x.path === path);
   dialog(`<h3>${esc(path)} on ${esc(node)}</h3><p>Asking the disk.</p>${closeRow}`);
   try {
     const r = await signal(`api/disk-smart?server=${encodeURIComponent(node)}&disk=${encodeURIComponent(path)}`);
@@ -192,9 +194,9 @@ export async function showDiskHealth(path) {
 }
 
 export function askWipe(path) {
-  const node = S.storeNode;
-  const d = S.diskData[node].find((x) => x.path === path);
-  S.editDisk = path;
+  const node = my.storeNode;
+  const d = disksOf(node).find((x) => x.path === path);
+  my.editDisk = path;
   dialog(`<h3>Wipe ${esc(path)} on ${esc(node)}?</h3><p>Everything on this ${Number(d.sizeGb)} GB disk is erased for good. It holds ${esc(d.used)} now.</p>
     <label class="field restartname"><span>Type erase to confirm</span><input id="rname" data-word="erase" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-diskwipego="1" disabled>Wipe disk</button></div>`);
@@ -202,8 +204,8 @@ export function askWipe(path) {
 }
 
 export function askMakeStorage() {
-  const free = S.diskData[S.storeNode].filter((d) => d.free);
-  dialog(`<h3>Make storage on ${esc(S.storeNode)}</h3><p class="loginerr" id="formerr" hidden></p>
+  const free = disksOf(my.storeNode).filter((d) => d.free);
+  dialog(`<h3>Make storage on ${esc(my.storeNode)}</h3><p class="loginerr" id="formerr" hidden></p>
     <label class="field restartname"><span>Type</span><select id="mkkind"><option value="zfs">ZFS: copies, checks and snapshots</option><option value="lvmthin">LVM-thin: simple, with snapshots</option><option value="directory">Folder: holds anything, including backups</option></select></label>
     <label class="field restartname"><span>Name</span><input id="mkname" maxlength="31" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="fast"></label>
     <fieldset class="uses" id="mkdisks"><legend>Disks</legend>${free.map((d) => `<label class="createcheck"><input type="checkbox" value="${esc(d.path)}"> ${esc(d.path)}, ${Number(d.sizeGb)} GB${d.model ? ` ${esc(d.model)}` : ""}</label>`).join("")}</fieldset>
@@ -241,7 +243,7 @@ export function makeStorage() {
   if (!name) return formError("Enter a name.");
   if (!devices.length) return formError("Pick a disk.");
   if (kind !== "zfs" && devices.length !== 1) return formError("This type uses one disk.");
-  const node = S.storeNode;
+  const node = my.storeNode;
   runAction("disk-storage", node, `Making ${name} on ${node}`, { kind, name, devices, raid: $("#mkraid")?.value ?? "", filesystem: $("#mkfs").value, confirm: "erase" }, async () => {
     await loadDisks(node);
     await afterStorage();
@@ -258,7 +260,7 @@ onClick(
   "hcstore",
   (d) => {
     if (d.hcstore !== undefined) {
-      if (d.hcstore) S.storeNode = d.hcstore;
+      if (d.hcstore) my.storeNode = d.hcstore;
       openWin("storage");
       return drawStore();
     }
@@ -267,22 +269,22 @@ onClick(
 );
 onClick("poolopen", (d) => {
   if (d.poolopen) {
-    S.openPools ??= new Set();
-    const key = `${S.storeNode}/${d.poolopen}`;
-    if (S.openPools.has(key)) S.openPools.delete(key);
-    else S.openPools.add(key);
+    my.openPools ??= new Set();
+    const key = `${my.storeNode}/${d.poolopen}`;
+    if (my.openPools.has(key)) my.openPools.delete(key);
+    else my.openPools.add(key);
     return drawStore();
   }
 });
 onClick("itemupload", (d) => {
   if (d.itemupload) {
-    const node = S.storeNode;
+    const node = my.storeNode;
     return askUpload(node, [d.itemupload], () => loadStorageMap(node));
   }
 });
 onClick("noplace", (d) => {
-  if (d.noplace && S.noPlace) {
-    const { id, uses } = S.noPlace;
+  if (d.noplace && offeredPlace()) {
+    const { id, uses } = offeredPlace();
     return runAction("storage-edit", onlineNodes()[0], `Letting ${id} hold more`, { id, uses }, afterStorage);
   }
 });
@@ -298,8 +300,8 @@ onClick("diskwipe", (d) => askWipe(d.diskwipe));
 onClick("diskwipego", (d, t) => {
   if (d.diskwipego) {
     t.disabled = true;
-    const node = S.storeNode;
-    return runAction("disk-wipe", node, `Wiping ${S.editDisk}`, { disk: S.editDisk, confirm: "erase" }, async () => {
+    const node = my.storeNode;
+    return runAction("disk-wipe", node, `Wiping ${my.editDisk}`, { disk: my.editDisk, confirm: "erase" }, async () => {
       await loadDisks(node);
       await loadStorageMap(node);
     });
@@ -309,10 +311,10 @@ onClick("diskmake", () => askMakeStorage());
 onClick("mkgo", () => makeStorage());
 onChange((e) => {
   if (e.target.id === "stnode") {
-    S.storeNode = e.target.value;
+    my.storeNode = e.target.value;
     drawStore();
-    loadDisks(S.storeNode);
-    loadStorageMap(S.storeNode);
+    loadDisks(my.storeNode);
+    loadStorageMap(my.storeNode);
   }
   return NEXT;
 });

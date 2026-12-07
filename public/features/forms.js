@@ -1,20 +1,23 @@
 /* Pickers used by several forms: storage pools, bridges, backup warnings. */
 import { esc } from "../core/dom.js";
 import { signal } from "../core/api.js";
-import { S } from "../core/state.js";
 import { dialog } from "../core/dialog.js";
-import { USE_WORDS } from "../apps/storage/storage.js";
 import { NEXT, onChange } from "../core/events.js";
+import { netOf, storeList, storeMap } from "./places.js";
 
 /**
  * Nothing on the node can hold this. Say so, and offer the fix instead of stopping (ADR 0014): a storage that
  * could hold it gets a button to start doing so, otherwise the way to add one.
  */
+let noPlace = null;
+/** The storage noPlaceFor last offered to open up for a use, or null. */
+export const offeredPlace = () => noPlace;
+
 export function noPlaceFor(title, server, use) {
   const words = USE_WORDS[use].toLowerCase().replace(/\bvm\b/g, "VM");
-  const could = (S.storeList ?? []).filter((x) => !x.disabled && x.usesAllowed.includes(use) && !x.uses.includes(use) && (!x.nodes.length || x.nodes.includes(server)));
+  const could = (storeList() ?? []).filter((x) => !x.disabled && x.usesAllowed.includes(use) && !x.uses.includes(use) && (!x.nodes.length || x.nodes.includes(server)));
   const pick = could[0];
-  S.noPlace = pick ? { id: pick.id, uses: [...pick.uses, use] } : null;
+  noPlace = pick ? { id: pick.id, uses: [...pick.uses, use] } : null;
   dialog(`<h3>${esc(title)}</h3><p>${esc(server)} has no storage set up for ${esc(words)}.${pick ? ` ${esc(pick.id)} can hold them too, without changing anything already on it.` : " Add a NAS, or make storage on an empty disk, and pick this as one of the things it's for."}</p>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button>${pick ? `<button class="btn primary" data-noplace="1">Let ${esc(pick.id)} hold ${esc(words)}</button>` : `<button class="btn primary" data-openstore="1">Open Storage</button>`}</div>`);
 }
@@ -24,7 +27,7 @@ export const planFor = (v) => signal(`api/create-plan?server=${encodeURIComponen
 
 /** Where a storage is and what it can't do, in a few words, from the storage map. Empty until the map has loaded. */
 function poolWords(node, id) {
-  const m = S.storeMaps?.[node];
+  const m = storeMap(node);
   if (!m) return "";
   for (const g of m.groups) {
     const p = g.pools.find((x) => x.id === id);
@@ -41,11 +44,11 @@ export const poolOption = (node, s, selected = false) => {
   return `<option value="${esc(s.name ?? s)}" ${selected ? "selected" : ""}>${esc(s.name ?? s)}${words ? `, ${esc(words)}` : ""}${free}</option>`;
 };
 
-export const storageOptions = (plan, node = plan.server ?? S.storeNode) => plan.storages.map((s) => poolOption(node, s)).join("");
+export const storageOptions = (plan, node = plan.server) => plan.storages.map((s) => poolOption(node, s)).join("");
 
 /** A backup on the same computer as the guests goes down with it. Said under every place a backup is saved. */
 export function backupWarning(node, id) {
-  const m = S.storeMaps?.[node];
+  const m = storeMap(node);
   if (!m || m.network.some((p) => p.id === id)) return "";
   const g = m.groups.find((x) => x.pools.some((p) => p.id === id));
   if (!g) return "";
@@ -58,7 +61,7 @@ export const backupWarnLine = (node, id) => `<p class="meta warnline" data-bkwar
 
 /** A network as a person sees it: the node's own network, a port it's plugged into, or guests only. */
 function bridgeWords(node, name) {
-  const i = S.nets?.[node]?.interfaces?.find((x) => x.name === name);
+  const i = netOf(node)?.interfaces?.find((x) => x.name === name);
   if (!i) return name;
   if (i.gateway) return `${name}, the network the node itself is on`;
   if (i.ports?.length) return `${name}, connected to ${i.ports.join(" and ")}`;

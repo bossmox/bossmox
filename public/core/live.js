@@ -24,6 +24,9 @@ export const generation = () => generationNo;
 export const liveFailed = () => failed;
 /** The run going on the server, in this browser or another, as of the last answer. */
 export const currentRun = () => run;
+export const setCurrentRun = (r) => {
+  run = r;
+};
 /** After each new answer, before anything is drawn: fn({ wasRunning }). */
 export const onNewData = (fn) => fresh.push(fn);
 /** After every refresh, answered or not: each app redraws what follows the live numbers. */

@@ -1,14 +1,18 @@
 /* A guest's or node's console. */
 import { $, esc } from "../../core/dom.js";
 import { post } from "../../core/api.js";
-import { APPS } from "../../core/apps.js";
-import { S, wins } from "../../core/state.js";
-import { onClose, openWin } from "../../core/windows.js";
+import { closeWindow, openWin, registerApp, setTitle, windowOf } from "../../core/windows.js";
 import { closeRow, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
-import { guestBody } from "../vms/lifecycle.js";
+
 import { closeTerminal, showTerminal, term } from "./terminal.js";
 import { onClick } from "../../core/events.js";
+import { cluster, onRefresh } from "../../core/live.js";
+import { guestBody } from "../../features/forms.js";
+import { onSignOut } from "../../core/bus.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
 
 /* Console: a container gets a terminal, and a VM shows its screen */
 export let vnc = null;
@@ -16,7 +20,7 @@ export let vnc = null;
 export function closeVnc() {
   const old = vnc;
   vnc = null;
-  S.vncUp = null;
+  my.vncUp = null;
   old?.disconnect();
 }
 
@@ -24,10 +28,10 @@ export function closeVnc() {
 export function drawConsoleActions() {
   document.querySelectorAll(".conacts").forEach((el) => {
     const id = Number(el.dataset.guest);
-    const v = S.data?.vms.find((g) => g.id === id);
+    const v = cluster()?.vms.find((g) => g.id === id);
     if (!v) return;
     const screen = el.closest(".vncwrap") !== null;
-    const up = screen ? S.vncUp === id : term?.socket?.readyState === 1;
+    const up = screen ? my.vncUp === id : term?.socket?.readyState === 1;
     const button = (power, label) => `<button class="btn" data-power="${power}" data-guest="${id}">${label}</button>`;
     const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}">Reconnect</button>`}
       ${v.running ? button("shutdown", "Shut down") + button("reboot", "Restart") + button("stop", "Force off") : button("start", "Start")}
@@ -71,7 +75,7 @@ export async function openNodeConsole(server, typed = null, helpText = null, tit
 }
 
 export async function openConsole(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   if (v.type === "lxc" && term) {
     if (term.guest !== id) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
@@ -85,13 +89,10 @@ export async function openConsole(id) {
     if (body.terminal) return showTerminal(v.node, body.terminal, `Console: ${v.name}`, `Console for ${esc(v.name)}. Log in with its own account.`, v.id);
     await loadNoVnc();
     closeVnc();
-    if (wins.console) {
-      wins.console.remove();
-      delete wins.console;
-    }
-    APPS.console.title = `Console: ${v.name}`;
+    closeWindow("console");
+    setTitle("console", `Console: ${v.name}`);
     openWin("console");
-    $(".conacts", wins.console).dataset.guest = v.id;
+    $(".conacts", windowOf("console")).dataset.guest = v.id;
     drawConsoleActions();
     const state = (t) => {
       if ($("#vncstate")) $("#vncstate").textContent = t;
@@ -101,14 +102,14 @@ export async function openConsole(id) {
     rfb.scaleViewport = true;
     rfb.addEventListener("connect", () => {
       if (vnc !== rfb) return;
-      S.vncUp = v.id;
+      my.vncUp = v.id;
       state(`Connected to ${v.name}. Click the screen to type.`);
       drawConsoleActions();
       rfb.focus();
     });
     rfb.addEventListener("disconnect", () => {
       if (vnc !== rfb) return;
-      S.vncUp = null;
+      my.vncUp = null;
       state(`The console for ${v.name} has closed.`);
       drawConsoleActions();
     });
@@ -123,7 +124,20 @@ export async function openConsole(id) {
 onClick("console", (d) => openConsole(+d.console));
 onClick("nodeconsole", (d) => openNodeConsole(d.nodeconsole));
 onClick("vnccad", () => vnc?.sendCtrlAltDel());
-onClose("console", () => {
-  closeVnc();
-  return false;
+
+/* The window (ADR 0046). Other pieces open it with show("console", { guest }) or show("console", { node, typed, help, title }). */
+registerApp("console", {
+  title: "Console",
+  color: "#20262A",
+  w: 980,
+  h: 680,
+  noIcon: true,
+  view: () => `<div class="vncwrap"><div class="vnctools"><span id="vncstate">Connecting.</span><div class="actions conacts"></div></div><div id="vncbox"></div></div>`,
+  close: () => {
+    closeVnc();
+    return false;
+  },
+  show: (w) => (w.guest !== undefined ? openConsole(w.guest) : openNodeConsole(w.node, w.typed ?? null, w.help ?? null, w.title ?? null)),
 });
+onRefresh(drawConsoleActions);
+onSignOut(closeVnc);

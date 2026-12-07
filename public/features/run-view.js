@@ -2,19 +2,21 @@
 import { $, esc } from "../core/dom.js";
 import { wait } from "../core/format.js";
 import { post, signal } from "../core/api.js";
-import { S } from "../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js";
-import { followTask, runAction } from "../core/tasks.js";
-import { onlineNodes, refresh } from "../core/live.js";
-import { PHASE_WORDS, awayWords, keepFree, keepFreeField, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
+import { followTask, runAction, setTaskRunning } from "../core/tasks.js";
+import { cluster, currentRun, onNewData, onlineNodes, refresh, setCurrentRun } from "../core/live.js";
+import { PHASE_WORDS, awayWords, keepFree, keepFreeField, knownMoves, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
 import { backupWarnLine, poolOption } from "./forms.js";
-import { renderHealth } from "../apps/desktop/side.js";
 import { openWin } from "../core/windows.js";
 import { NEXT, onChange, onClick } from "../core/events.js";
+import { emit } from "../core/bus.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
 
 /** Opens the start window: what will happen to each running VM, with a choice for each. */
 export async function openRunStart(kind, server = "", only = "", keep = undefined) {
-  S.taskRunning = true;
+  setTaskRunning(true);
   try {
     if (kind === "update") {
       const names = only ? [only] : onlineNodes();
@@ -36,17 +38,17 @@ export async function openRunStart(kind, server = "", only = "", keep = undefine
       ),
       kind === "restart" || kind === "shutdown" ? signal(`api/reboot-plan?server=${encodeURIComponent(server)}`).catch(() => null) : null,
     ]);
-    S.taskRunning = false;
+    setTaskRunning(false);
     drawRunStart(kind, server, plan, reboot, only, keep);
   } catch (err) {
-    S.taskRunning = false;
+    setTaskRunning(false);
     if (err.message === "signed out") return closeDialog();
     dialog(`<h3>Couldn't prepare it</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
   }
 }
 
 function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
-  S.runStart = { kind, server, plan, reboot, only, keep };
+  my.runStart = { kind, server, plan, reboot, only, keep };
   const again = `run:${kind}:${server}:${only}`;
   const busy = reboot?.busy?.length ? [`Wait for this to finish first: ${reboot.busy.join(", ")}.`] : [];
   const blocked = [...plan.blocked, ...busy];
@@ -104,12 +106,12 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     }
     <label class="field restartname"><span>Type ${esc(only || word)} to start</span><input id="rname" data-word="${esc(word)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-runstart="1" disabled>${kind === "upgrade" ? "Start upgrading" : kind === "update" ? "Start updating" : kind === "shutdown" ? `Shut down ${esc(server)}` : `Restart ${esc(server)}`}</button></div>`);
-  S.restart = { server, guests: restarts.flatMap((n) => n.vms) };
+  my.restart = { server, guests: restarts.flatMap((n) => n.vms) };
   $("#rname").focus();
 }
 
 export async function startRun() {
-  const { kind, server, only, keep } = S.runStart ?? {};
+  const { kind, server, only, keep } = my.runStart ?? {};
   if (!kind) return;
   const choices = Object.fromEntries([...document.querySelectorAll("[data-vmchoice]")].map((s) => [s.dataset.vmchoice, s.value]));
   const confirm = $("#rname").value;
@@ -144,30 +146,30 @@ export async function startRun() {
 
 /** Follows the run in a window until it's closed. The run itself doesn't care whether anyone is watching. */
 export async function openRun() {
-  S.runView = (S.runView ?? 0) + 1;
-  const me = S.runView;
+  my.runView = (my.runView ?? 0) + 1;
+  const me = my.runView;
   // Once per window: the cluster's own move speed limit, if this account may read it (ADR 0045, A8).
-  S.moveLimit = await signal("api/move-limit")
+  my.moveLimit = await signal("api/move-limit")
     .then((r) => r.mb ?? null)
     .catch(() => null);
   for (;;) {
     try {
-      S.run = (await signal("api/run")).run;
+      setCurrentRun((await signal("api/run")).run);
       // An upgrade run's node under way: its steps and package count come from the upgrade's own view (ADR 0044).
-      S.upgradeLive = S.run?.kind === "upgrade" && S.run.running ? await signal("api/upgrade").catch(() => null) : null;
+      my.upgradeLive = currentRun()?.kind === "upgrade" && currentRun().running ? await signal("api/upgrade").catch(() => null) : null;
       // A guest moving in the run: its percent is on the move job.
-      if (S.run?.running && S.run.nodes.some((n) => n.vms.some((v) => v.state === "moving"))) await loadMoves().catch(() => null);
+      if (currentRun()?.running && currentRun().nodes.some((n) => n.vms.some((v) => v.state === "moving"))) await loadMoves().catch(() => null);
     } catch (err) {
       if (err.message === "signed out") return;
     }
-    if (me !== S.runView) return;
-    drawRun(S.run);
-    renderHealth();
-    if (!S.run?.running) {
+    if (me !== my.runView) return;
+    drawRun(currentRun());
+    emit("desktop-changed");
+    if (!currentRun()?.running) {
       await refresh();
       await loadMoves().catch(() => {});
       // Drawn again with the move record, so what's still away shows (ADR 0045, A7).
-      if (me === S.runView && S.run) drawRun(S.run);
+      if (me === my.runView && currentRun()) drawRun(currentRun());
       return;
     }
     await wait(3000);
@@ -249,13 +251,13 @@ function drawRun(run) {
     n,
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
-    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(S.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
+    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(my.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
     ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
-    ${run.running && S.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(S.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
+    ${run.running && my.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(my.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
     ${run.running && run.nodes.length > 1 ? `<p class="meta">${run.current < 0 ? "A node you can't see is being worked on." : `Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}.`} ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
     ${run.nodes.map(nodeBlock).join("")}
     ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
@@ -270,7 +272,7 @@ function drawRun(run) {
  * From the move record the server already cut to what this viewer may see.
  */
 function stillAwayBlocks() {
-  return Object.entries(S.moves?.away ?? {})
+  return Object.entries(knownMoves()?.away ?? {})
     .filter(([, a]) => a?.guests?.length)
     .map(([home, a]) => `<div class="advice"><div><b>Still away from ${esc(home)}</b>${esc(awayWords(a))}</div><button class="btn" data-moveback="${esc(home)}">Move everything back</button></div>`)
     .join("");
@@ -278,7 +280,7 @@ function stillAwayBlocks() {
 
 /** A line on the desktop while a run is going, for any browser. */
 export function runLine() {
-  const r = S.run;
+  const r = currentRun();
   if (!r?.running) return "";
   const n = r.nodes[r.current];
   return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
@@ -313,14 +315,14 @@ onClick("runagain", (d) => {
 onClick("runopen", () => openRun());
 onClick("runclose", (d) => {
   if (d.runclose) {
-    S.runView = (S.runView ?? 0) + 1;
+    my.runView = (my.runView ?? 0) + 1;
     return closeDialog();
   }
 });
 onClick("runsettings", (d) => {
   // The move speed limit lives in Settings: the run window closes first, the run carries on (ADR 0045, A8).
   if (d.runsettings) {
-    S.runView = (S.runView ?? 0) + 1;
+    my.runView = (my.runView ?? 0) + 1;
     closeDialog();
     return openWin("settings");
   }
@@ -329,7 +331,7 @@ onClick("runstop", (d, t) => {
   if (d.runstop) {
     t.disabled = true;
     // Any node's name will do: while every node restarts there may be no online one (design review M6).
-    return post("api/action/run-stop", { server: onlineNodes()[0] ?? S.data?.nodes?.[0]?.name ?? "" })
+    return post("api/action/run-stop", { server: onlineNodes()[0] ?? cluster()?.nodes?.[0]?.name ?? "" })
       .then(async (res) => (res.ok ? null : Promise.reject(new Error((await res.json()).error))))
       .catch((err) => dialog(`<h3>It didn't stop</h3><p class="loginerr">${esc(err.message)}</p>${closeRow}`));
   }
@@ -337,13 +339,13 @@ onClick("runstop", (d, t) => {
 onClick("backup", (d) => {
   if (d.backup) {
     const server = d.backup;
-    const ids = (S.restart?.guests ?? []).map((v) => v.id).join(",");
+    const ids = (my.restart?.guests ?? []).map((v) => v.id).join(",");
     const storage = $("#rstore").value;
     return confirmAction(
-      `Back up ${S.restart.guests.length} on ${server}?`,
+      `Back up ${my.restart.guests.length} on ${server}?`,
       `This saves a copy to ${storage}. They stay running, though they may feel slower while it runs.`,
       `Back up to ${storage}`,
-      () => runAction("back-up-guests", server, `Backing up ${server}`, { guests: ids, storage }, () => openRunStart(S.runStart?.kind === "shutdown" ? "shutdown" : "restart", server)),
+      () => runAction("back-up-guests", server, `Backing up ${server}`, { guests: ids, storage }, () => openRunStart(my.runStart?.kind === "shutdown" ? "shutdown" : "restart", server)),
     );
   }
 });
@@ -366,4 +368,12 @@ onChange((e) => {
     });
   }
   return NEXT;
+});
+
+// A run going on the server shows on the desktop, in this browser or any other. Not over a window someone is using:
+// it opens on the next refresh after that one closes (#57).
+onNewData(({ wasRunning }) => {
+  const run = currentRun();
+  if (run?.running && my.runView === undefined && !$("#scrim").classList.contains("on")) openRun();
+  else if (wasRunning && !run?.running && my.runView === undefined) emit("desktop-changed");
 });

@@ -2,35 +2,41 @@
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { onlineNodes, refresh } from "../../core/live.js";
+import { cluster, generation, onlineNodes, refresh } from "../../core/live.js";
 import { backupWarnLine, noPlaceFor, poolOption } from "../../features/forms.js";
 import { onClick } from "../../core/events.js";
 
+import { listen, onSignOut } from "../../core/bus.js";
+import { isOpen, registerApp } from "../../core/windows.js";
+import { onAhead } from "../../core/ahead.js";
+
+/** What this module remembers while the page is open. */
+const my = {};
+
 /* Backups */
 export async function loadBackups() {
-  const run = S.loadRun;
+  const run = generation();
   try {
     const list = await signal("api/backups");
-    if (run !== S.loadRun) return;
-    const changed = JSON.stringify(list) !== JSON.stringify(S.backups) || S.backupsError;
-    S.backups = list;
-    S.backupsError = "";
+    if (run !== generation()) return;
+    const changed = JSON.stringify(list) !== JSON.stringify(my.backups) || my.backupsError;
+    my.backups = list;
+    my.backupsError = "";
     if (changed) drawBackups();
   } catch (err) {
-    if (err.message === "signed out" || run !== S.loadRun) return;
-    S.backupsError = err.message || "BossMox lost contact with Proxmox.";
+    if (err.message === "signed out" || run !== generation()) return;
+    my.backupsError = err.message || "BossMox lost contact with Proxmox.";
     drawBackups();
   }
 }
 
-const findBackup = (volid) => S.backups?.groups.flatMap((g) => g.backups.map((b) => ({ ...b, group: g }))).find((b) => b.volid === volid);
+const findBackup = (volid) => my.backups?.groups.flatMap((g) => g.backups.map((b) => ({ ...b, group: g }))).find((b) => b.volid === volid);
 
 function backupsPane() {
-  const b = S.backups;
-  const live = S.data?.vms ?? [];
+  const b = my.backups;
+  const live = cluster()?.vms ?? [];
   const known = new Set(b.groups.map((g) => g.id));
   const missing = live.filter((v) => !known.has(v.id));
   const row = (x) =>
@@ -47,7 +53,7 @@ function backupsPane() {
 }
 
 /** A schedule that takes in every guest also takes in ones made later, which is why this is the one to have. */
-const everythingCovered = () => S.backups.schedules.some((j) => j.what === "Everything" && j.on);
+const everythingCovered = () => my.backups.schedules.some((j) => j.what === "Everything" && j.on);
 
 const protectBanner = () =>
   everythingCovered()
@@ -65,7 +71,7 @@ export async function askProtect() {
       );
       return;
     }
-    S.protectOn = server;
+    my.protectOn = server;
     const best = [...plan.backupStorages].sort((a, b) => Number(b.shared) - Number(a.shared))[0];
     const on = (x) => poolOption(server, x, x.name === best.name);
     dialog(`<h3>Protect everything</h3><p>Every guest gets backed up each night, including new ones you add later. Proxmox runs this itself, so BossMox doesn't need to be running.</p>
@@ -84,14 +90,14 @@ export function saveProtect() {
   const keep = Number($("#prkeep").value);
   if (!/^\d\d:\d\d$/.test(time)) return formError("Pick a time.");
   if (!Number.isInteger(keep) || keep < 1 || keep > 99) return formError("Keep between 1 and 99 nights.");
-  runAction("schedule-add", S.protectOn, "Setting up nightly backups", { schedule: time, guests: "all", storage: $("#prstore").value, keep }, () => {
-    S.bkTab = "schedules";
+  runAction("schedule-add", my.protectOn, "Setting up nightly backups", { schedule: time, guests: "all", storage: $("#prstore").value, keep }, () => {
+    my.bkTab = "schedules";
     return loadBackups();
   });
 }
 
 function schedulesPane() {
-  const list = S.backups.schedules;
+  const list = my.backups.schedules;
   return `<div class="row-end" style="margin:0 0 10px"><button class="btn primary" data-jobadd="1">Add a schedule</button></div>
     ${list.length ? list.map((j) => `<div class="snap"><div>${esc(j.when)}<small>${esc(j.what)} to ${esc(j.storage)}${j.keep ? `, keeps the last ${j.keep}` : ""}${j.on && j.nextRun ? `. Next run ${esc(when(j.nextRun))}` : j.on ? "" : ". Paused"}</small></div><div class="actions"><button class="btn" data-jobtoggle="${esc(j.id)}">${j.on ? "Pause" : "Resume"}</button><button class="btn" data-jobdelete="${esc(j.id)}">Delete</button></div></div>`).join("") : `<p class="empty">No schedules yet. Backups only happen when someone remembers to run them.</p>`}`;
 }
@@ -99,26 +105,26 @@ function schedulesPane() {
 export function drawBackups() {
   const box = $("#bkbox");
   if (!box) return;
-  if (!S.backups) {
-    box.innerHTML = `<p class="empty">${esc(S.backupsError || "Looking for backups on every node.")}</p>`;
+  if (!my.backups) {
+    box.innerHTML = `<p class="empty">${esc(my.backupsError || "Looking for backups on every node.")}</p>`;
     return;
   }
-  S.bkTab ??= "backups";
+  my.bkTab ??= "backups";
   const open = new Set([...box.querySelectorAll("details[open] summary")].map((e) => e.textContent));
   box.innerHTML = `<div class="tabs" role="tablist">${[
     ["backups", "Backups"],
     ["schedules", "Schedules"],
   ]
-    .map(([k, l]) => `<button role="tab" aria-selected="${S.bkTab === k}" class="${S.bkTab === k ? "on" : ""}" data-bktab="${k}">${l}</button>`)
+    .map(([k, l]) => `<button role="tab" aria-selected="${my.bkTab === k}" class="${my.bkTab === k ? "on" : ""}" data-bktab="${k}">${l}</button>`)
     .join("")}</div>
-    <div class="tabpane">${S.backupsError ? `<p class="loginerr">${esc(S.backupsError)}</p>` : ""}${S.bkTab === "backups" ? backupsPane() : schedulesPane()}</div>`;
+    <div class="tabpane">${my.backupsError ? `<p class="loginerr">${esc(my.backupsError)}</p>` : ""}${my.bkTab === "backups" ? backupsPane() : schedulesPane()}</div>`;
   box.querySelectorAll("details").forEach((e) => {
     if (open.has($("summary", e).textContent)) e.open = true;
   });
 }
 
 export async function askBackupNow(id) {
-  const v = S.data?.vms.find((g) => g.id === id);
+  const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
   try {
     const plan = await signal(`api/reboot-plan?server=${encodeURIComponent(v.node)}`);
@@ -132,7 +138,7 @@ export async function askBackupNow(id) {
 }
 
 export function backupNow(id) {
-  const v = S.data.vms.find((g) => g.id === id);
+  const v = cluster().vms.find((g) => g.id === id);
   runAction("back-up-guests", v.node, `Backing up ${v.name}`, { guests: String(id), storage: $("#bkstore").value }, loadBackups);
 }
 
@@ -142,7 +148,7 @@ export async function askBackupRestore(volid) {
   try {
     const plan = await signal(`api/restore-plan?server=${encodeURIComponent(x.node)}&type=${x.type}`);
     if (!plan.storages.length) return noPlaceFor("Nowhere to restore to", x.node, x.type === "lxc" ? "rootdir" : "images");
-    S.bkPlan = { x, plan };
+    my.bkPlan = { x, plan };
     dialog(`<h3>Restore ${esc(x.group.name)}?</h3><p>From ${esc(when(x.takenAt))}, on ${esc(x.node)}. A copy sits alongside the original, switched off, and nothing is lost.</p>
       <label class="field restartname"><span>Put its disks on</span><select id="bkdisk">${plan.storages.map((s) => poolOption(x.node, s)).join("")}</select></label>
       <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button>${x.group.exists ? `<button class="btn" data-bkreplace="1">Replace the original</button>` : ""}<button class="btn primary" data-bkcopy="1">${x.group.exists ? "Restore as a copy" : "Restore"}</button></div>`);
@@ -152,7 +158,7 @@ export async function askBackupRestore(volid) {
 }
 
 export function restoreCopy() {
-  const { x, plan } = S.bkPlan;
+  const { x, plan } = my.bkPlan;
   const name = x.group.exists ? `${x.group.name}-copy` : "";
   runAction("backup-restore", x.node, `Restoring ${x.group.name}`, { volid: x.volid, type: x.type, storage: $("#bkdisk").value, guest: String(plan.nextId), name }, async () => {
     await refresh();
@@ -161,13 +167,13 @@ export function restoreCopy() {
 }
 
 export function askBackupReplace() {
-  const { x } = S.bkPlan;
-  const v = S.data?.vms.find((g) => g.id === x.group.id);
+  const { x } = my.bkPlan;
+  const v = cluster()?.vms.find((g) => g.id === x.group.id);
   const storage = $("#bkdisk").value;
   if (v?.running)
     return dialog(`<h3>Shut down ${esc(v.name)} first</h3><p>BossMox won't replace a guest while it's running. Shut it down in VMs and Containers, then come back to this backup.</p>${closeRow}`);
-  S.bkPlan.storage = storage;
-  S.bkPlan.node = v?.node ?? x.node;
+  my.bkPlan.storage = storage;
+  my.bkPlan.node = v?.node ?? x.node;
   if (v && v.node !== x.node)
     return dialog(
       `<h3>This backup is on a different node</h3><p>${esc(v.name)} is on ${esc(v.node)}, and this backup is on ${esc(x.node)}. Move ${esc(v.name)} to ${esc(x.node)} first, or restore as a copy.</p>${closeRow}`,
@@ -179,7 +185,7 @@ export function askBackupReplace() {
 }
 
 export function restoreReplace() {
-  const { x, storage } = S.bkPlan;
+  const { x, storage } = my.bkPlan;
   runAction("backup-restore", x.node, `Replacing ${x.group.name}`, { volid: x.volid, type: x.type, storage, guest: String(x.group.id), replace: true, confirm: "replace" }, async () => {
     await refresh();
     loadBackups();
@@ -199,7 +205,7 @@ export function askBackupDelete(volid) {
 }
 
 export async function askSchedule() {
-  const server = S.data?.nodes.find((n) => n.online)?.name;
+  const server = cluster()?.nodes.find((n) => n.online)?.name;
   if (!server) return;
   try {
     const plan = await signal(`api/reboot-plan?server=${encodeURIComponent(server)}`);
@@ -216,7 +222,9 @@ export async function askSchedule() {
     ];
     dialog(`<h3>Add a backup schedule</h3>
       <p class="loginerr" id="joberr" hidden></p>
-      <label class="field restartname"><span>What to back up</span><select id="jobwhat"><option value="all">Everything</option>${S.data.vms.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join("")}</select></label>
+      <label class="field restartname"><span>What to back up</span><select id="jobwhat"><option value="all">Everything</option>${cluster()
+        .vms.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`)
+        .join("")}</select></label>
       <label class="field restartname"><span>Which days</span><select id="jobday">${days.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
       <label class="field restartname"><span>What time, on the node's clock</span><input id="jobtime" type="time" value="02:00"></label>
       <label class="field restartname"><span>Save to</span><select id="jobstore" data-bkwarn="${esc(server)}">${plan.backupStorages.map((s) => poolOption(server, s)).join("")}</select></label>${backupWarnLine(server, plan.backupStorages[0].name)}
@@ -237,16 +245,16 @@ export function saveSchedule() {
     return;
   }
   const day = $("#jobday").value;
-  const server = S.data.nodes.find((n) => n.online).name;
+  const server = cluster().nodes.find((n) => n.online).name;
   runAction("schedule-add", server, "Adding the schedule", { schedule: day ? `${day} ${time}` : time, guests: $("#jobwhat").value, storage: $("#jobstore").value, keep }, () => {
-    S.bkTab = "schedules";
+    my.bkTab = "schedules";
     loadBackups();
   });
 }
 
 export function toggleSchedule(id) {
-  const j = S.backups.schedules.find((x) => x.id === id);
-  const server = S.data?.nodes.find((n) => n.online)?.name;
+  const j = my.backups.schedules.find((x) => x.id === id);
+  const server = cluster()?.nodes.find((n) => n.online)?.name;
   if (!j || !server) return;
   const word = j.on ? "Pause" : "Resume";
   confirmAction(`${word} this schedule?`, `${j.when}, ${j.what} to ${j.storage}.`, `${word} schedule`, () =>
@@ -255,8 +263,8 @@ export function toggleSchedule(id) {
 }
 
 export function askScheduleDelete(id) {
-  const j = S.backups.schedules.find((x) => x.id === id);
-  const server = S.data?.nodes.find((n) => n.online)?.name;
+  const j = my.backups.schedules.find((x) => x.id === id);
+  const server = cluster()?.nodes.find((n) => n.online)?.name;
   if (!j || !server) return;
   confirmAction(
     "Delete this schedule?",
@@ -270,7 +278,7 @@ export function askScheduleDelete(id) {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("bktab", (d) => {
   if (d.bktab) {
-    S.bkTab = d.bktab;
+    my.bkTab = d.bktab;
     return drawBackups();
   }
 });
@@ -292,3 +300,27 @@ onClick("protectgo", () => saveProtect());
 onClick("jobsave", () => saveSchedule());
 onClick("jobtoggle", (d) => toggleSchedule(d.jobtoggle));
 onClick("jobdelete", (d) => askScheduleDelete(d.jobdelete));
+
+/* The window (ADR 0046). */
+registerApp("backups", {
+  title: "Backups",
+  color: "#C43838",
+  w: 860,
+  h: 610,
+  glyph: '<path d="M5 16a11 11 0 1 0 4-8.5L5 11V5"/><path d="M16 10v7l5 3"/>',
+  ahead: true,
+  view: () => `<div id="bkbox" class="bkbox"></div>`,
+  opened: () => {
+    drawBackups();
+    loadBackups();
+  },
+});
+// Backups mean asking every storage on every node, so this one runs a third as often.
+onAhead(80, async ({ first, rounds }) => {
+  if (first || (isOpen("backups") && rounds % 3 === 0)) await loadBackups();
+});
+listen("backups-changed", () => loadBackups());
+onSignOut(() => {
+  my.backups = null;
+  my.backupsError = "";
+});

@@ -2,7 +2,7 @@
  * What storage, disks and networks each node has, as last loaded (ADR 0046). Storage and Network load it; the desktop
  * and the forms that offer a place for a disk or a bridge read it.
  */
-import { onSignOut } from "../core/session.js";
+import { onSignOut } from "../core/bus.js";
 
 let list = null;
 let maps = {};

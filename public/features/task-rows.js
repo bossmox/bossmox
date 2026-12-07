@@ -1,4 +1,6 @@
 /* One Proxmox task as a row: in All tasks and on the desktop. */
+import { when } from "../core/format.js";
+import { esc } from "../core/dom.js";
 
 /* Every task on every node. The list arrives whole, so choosing a node or typing in the search box is instant. */
 export const taskRow = (t) => {

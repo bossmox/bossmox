@@ -1,15 +1,15 @@
 /* The Settings window. */
 import { $, esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
-import { S, wins } from "../../core/state.js";
 import { confirmAction } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { onlineNodes, refresh } from "../../core/live.js";
-import { loadHealthCheck } from "../health/health.js";
+import { cluster, generation, onlineNodes, refresh } from "../../core/live.js";
 import { alertsSection } from "./alerts.js";
 import { redundancySection } from "./cluster.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
-import { loadBackups } from "../backups/backups.js";
+import { my } from "./state.js";
+import { emit, listen } from "../../core/bus.js";
+import { isOpen, registerApp } from "../../core/windows.js";
 
 /*
  * Settings (ADR 0029). Recommended settings are Proxmox's own cluster options, read fresh each time, each a switch
@@ -18,9 +18,9 @@ import { loadBackups } from "../backups/backups.js";
 export function drawSettings() {
   const box = $("#setbox");
   if (!box) return;
-  const list = S.recommended;
+  const list = my.recommended;
   if (!list) {
-    box.innerHTML = `<p class="empty">${esc(S.recommendedError || "Reading the cluster's settings.")}</p>`;
+    box.innerHTML = `<p class="empty">${esc(my.recommendedError || "Reading the cluster's settings.")}</p>`;
     return;
   }
   const leaning = list.filter((s) => s.recommend !== null);
@@ -28,7 +28,7 @@ export function drawSettings() {
   const advice = (s) => (s.recommend === null ? "" : s.on === s.recommend ? `<span class="rec ok">As recommended</span>` : `<span class="rec">Recommended ${s.recommend ? "on" : "off"}</span>`);
   const pick = (s) =>
     s.choices?.length > 1 || (s.choices?.length && !s.on)
-      ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (S.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
+      ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (my.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
       : "";
   const locked = (s) => !s.can || (s.onlyOn && s.on);
   box.innerHTML = `<div class="sttop"><div><h2 class="hchead">Recommended settings</h2><p class="meta" style="margin:2px 0 0">${matching} of ${leaning.length} set the way BossMox recommends. These are Proxmox's own settings, so they apply however you manage the cluster.</p></div><div class="actions"><button class="btn" data-setagain="1">Read again</button></div></div>
@@ -50,7 +50,7 @@ function supportSection() {
 }
 
 export async function loadSettings() {
-  const run = S.loadRun;
+  const run = generation();
   try {
     const [{ settings }, heartbeat, ha, tb, alerts, email] = await Promise.all([
       signal("api/recommended"),
@@ -60,34 +60,37 @@ export async function loadSettings() {
       signal("api/alerts").catch(() => null),
       signal("api/email").catch(() => null),
     ]);
-    if (run !== S.loadRun) return;
-    S.recommended = settings;
-    S.heartbeat = heartbeat;
-    S.haList = ha?.guests ?? null;
-    S.tieBreaker = tb;
-    S.alerts = alerts;
-    S.email = email;
-    S.recommendedError = "";
+    if (run !== generation()) return;
+    my.recommended = settings;
+    my.heartbeat = heartbeat;
+    my.haList = ha?.guests ?? null;
+    my.tieBreaker = tb;
+    my.alerts = alerts;
+    my.email = email;
+    my.recommendedError = "";
   } catch (err) {
-    if (err.message === "signed out" || run !== S.loadRun) return;
-    S.recommendedError = err.message || "BossMox lost contact with Proxmox.";
+    if (err.message === "signed out" || run !== generation()) return;
+    my.recommendedError = err.message || "BossMox lost contact with Proxmox.";
   }
   drawSettings();
 }
 
 /** What flipping a switch (or changing its pick while on) will do, in words, before anything changes. */
 export function askSetting(id, on, choice) {
-  const s = S.recommended?.find((x) => x.id === id);
+  const s = my.recommended?.find((x) => x.id === id);
   if (!s) return;
   const after = async () => {
-    S.setChoice = {};
-    S.healthChecks = null;
+    my.setChoice = {};
+    emit("health-changed", { drop: true });
     await loadSettings();
-    if (wins.health) loadHealthCheck();
+    if (isOpen("health")) emit("health-changed", { load: true });
   };
   const save = (extra) => () => runAction(id === "boot" ? "boot-on" : "recommended-set", onlineNodes()[0], "Saving", extra, after);
   if (id === "boot") {
-    const names = S.data?.vms.filter((v) => s.guests.includes(v.id)).map((v) => v.name) ?? [];
+    const names =
+      cluster()
+        ?.vms.filter((v) => s.guests.includes(v.id))
+        .map((v) => v.name) ?? [];
     return confirmAction(
       `Start ${names.length === 1 ? names[0] : `${names.length} guests`} at boot?`,
       `${names.join(", ")} will start by themselves whenever ${names.length === 1 ? "its node" : "their nodes"} start. Nothing changes while ${names.length === 1 ? "it's" : "they're"} running now.`,
@@ -131,10 +134,7 @@ onClick("updatecheck", (d, _t) => {
     const on = d.updatecheck === "on";
     const after = async () => {
       await refresh();
-      if (wins.health) {
-        S.healthAgain = true;
-        await loadHealthCheck();
-      }
+      if (isOpen("health")) await emit("health-changed", { again: true, load: true });
     };
     return on
       ? confirmAction(
@@ -156,11 +156,8 @@ onClick("backupselsewhere", (d, _t) => {
     const on = d.backupselsewhere === "on";
     const after = async () => {
       await refresh();
-      if (wins.backups) await loadBackups();
-      if (wins.health) {
-        S.healthAgain = true;
-        await loadHealthCheck();
-      }
+      if (isOpen("backups")) await emit("backups-changed");
+      if (isOpen("health")) await emit("health-changed", { again: true, load: true });
     };
     return on
       ? confirmAction(
@@ -176,14 +173,14 @@ onClick("backupselsewhere", (d, _t) => {
 });
 onClick("setsw", (d) => {
   if (d.setsw) {
-    const s = S.recommended?.find((x) => x.id === d.setsw);
+    const s = my.recommended?.find((x) => x.id === d.setsw);
     if (!s) return;
-    return askSetting(s.id, !s.on, S.setChoice[s.id] ?? s.choice ?? "");
+    return askSetting(s.id, !s.on, my.setChoice[s.id] ?? s.choice ?? "");
   }
 });
 onClick("setagain", (d) => {
   if (d.setagain) {
-    S.recommended = null;
+    my.recommended = null;
     drawSettings();
     return loadSettings();
   }
@@ -191,10 +188,28 @@ onClick("setagain", (d) => {
 onChange((e) => {
   if (e.target.dataset?.setpick) {
     const id = e.target.dataset.setpick;
-    S.setChoice[id] = e.target.value;
+    my.setChoice[id] = e.target.value;
     // Already on: a new pick is a change of its own, so it asks too. Off: it's what the switch will use.
-    if (S.recommended?.find((x) => x.id === id)?.on) askSetting(id, true, e.target.value);
+    if (my.recommended?.find((x) => x.id === id)?.on) askSetting(id, true, e.target.value);
     return;
   }
   return NEXT;
+});
+
+/* The window (ADR 0046). */
+registerApp("settings", {
+  title: "Settings",
+  color: "#56636E",
+  w: 720,
+  h: 620,
+  glyph: '<path d="M5 9h4M15 9h12M5 16h12M23 16h4M5 23h2M13 23h14"/><circle cx="12" cy="9" r="3"/><circle cx="20" cy="16" r="3"/><circle cx="10" cy="23" r="3"/>',
+  view: () => `<div id="setbox" class="bkbox"></div>`,
+  opened: () => {
+    my.recommended = null;
+    drawSettings();
+    loadSettings();
+  },
+});
+listen("settings-changed", () => {
+  if (isOpen("settings")) drawSettings();
 });
