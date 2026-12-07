@@ -25,8 +25,8 @@ The server was already split by job: about 60 files, every write listed by name 
 
 ## Result (2026-12-07)
 
-- `public/app.js` (5,632 lines) became 50 modules; the largest is 369 lines. `src/server.ts` went from 1,184 to 926 lines; its loaders are in `src/loads/` by area, each made from a client passed in and tested against a fake Proxmox. The Health check loader stayed in `server.ts`.
+- `public/app.js` (5,632 lines) became 56 modules; the largest is 379 lines. `src/server.ts` went from 1,184 to 926 lines; its loaders are in `src/loads/` by area, each made from a client passed in and tested against a fake Proxmox. The Health check loader stayed in `server.ts`.
 - The walls test (`test/front-end-walls.test.ts`) found a wrong bus topic before the first commit: a finished task would have stopped refreshing Nodes.
-- The screen check found what lint and all 641 tests missed: one import named a function from the wrong module, and in the browser that stops every module loading, so the page was blank. Fixed, and the walls test now checks every imported name.
+- The screen check found what lint and all 641 tests missed: one import asked a module for a name it does not export, and in the browser that stops every module loading, so the page was blank. Fixed, and the walls test now checks every imported name.
 - Screen check, old (48f0738) against new: 575 steps across all 11 windows, one and two presses deep, all the same screen and the same API calls, no script errors. `compare.mjs` leaves out `<script>` tags (how the page loads is what this changes) and compares API calls as a set with counts, since pieces that load their own data may ask in another order. Two steps first differed on Copy the command, where the clipboard answered at another moment; rerun alone, the old page shows the same as the new.
 - A read-only click-through of the build on the lab cluster (every window, the guest tabs, a node, two live refreshes, sign out and in) showed no script errors.
