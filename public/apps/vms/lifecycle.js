@@ -57,8 +57,6 @@ const POWER_WORDS = {
   stop: { title: "Force off", line: (v) => `This cuts the power to ${v.name}, like pulling the plug. Anything it hasn't saved is lost. Use it only if Shut down doesn't work.` },
 };
 
-export const guestBody = (v) => ({ guest: String(v.id), type: v.type });
-
 export function askPower(power, id = S.sel) {
   const v = S.data?.vms.find((g) => g.id === id);
   if (!v) return;

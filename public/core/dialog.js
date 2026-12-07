@@ -1,6 +1,5 @@
 /* The one dialog: asking, confirming by name, closing. */
 import { $, esc } from "./dom.js";
-import { S } from "./state.js";
 import { NEXT, onClick, onInput } from "./events.js";
 
 /* Confirmations and following a task */
@@ -11,13 +10,19 @@ export const dialog = (html) => {
   last?.focus();
 };
 
+let pending = null;
+/** What the dialog's OK button does, for dialogs drawn without confirmAction. */
+export const setPending = (fn) => {
+  pending = fn;
+};
+
 export const closeDialog = () => {
-  if (S.taskRunning) return;
+  if (isTaskRunning()) return;
   $("#scrim").classList.remove("on");
 };
 
 export function confirmAction(title, line, label, run, danger = false) {
-  S.pending = run;
+  pending = run;
   dialog(
     `<h3>${esc(title)}</h3><p>${esc(line)}</p><div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-dlg="ok">${esc(label)}</button></div>`,
   );
@@ -35,10 +40,9 @@ export const failDialog = (title, err) => dialog(`<h3>${esc(title)}</h3><p class
 
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("dlg", (d) => {
-  const run = d.dlg === "ok" ? S.pending : null;
-  const after = S.taskRunning ? null : S.afterTask;
-  S.pending = null;
-  S.afterTask = null;
+  const run = d.dlg === "ok" ? pending : null;
+  const after = takeAfterTask();
+  pending = null;
   closeDialog();
   if (run) run();
   else if (after) after();
@@ -49,4 +53,8 @@ onInput((e) => {
     $("#rgo").disabled = e.target.value.trim().toLowerCase() !== (e.target.dataset.word ?? "reboot");
   }
   return NEXT;
+});
+
+onSignOut(() => {
+  pending = null;
 });

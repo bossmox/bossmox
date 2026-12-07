@@ -6,24 +6,6 @@ import { runLine } from "../../features/run-view.js";
 import { noticeKey, proxmoxIssues, readNotices, saveNotices } from "../../features/notices.js";
 import { diskIssues } from "../storage/pools.js";
 
-export function overallBars(c, nodeCount) {
-  // Whole numbers from 10 GB up, so the amount fits on one line under a gauge.
-  const size = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} TB` : n >= 10 ? `${Math.round(n)} GB` : `${Math.round(n * 10) / 10} GB`);
-  // A half-circle gauge each. The arc turns the look's warning colour from 80% and its alert colour from 95%.
-  const gauge = (label, value, pct) => {
-    const p = Math.max(0, Math.min(Math.round(pct), 100));
-    const level = p >= 95 ? "bad" : p >= 80 ? "warn" : "";
-    return `<div class="gauge ${level}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-label="${label}, ${p}%, ${value}">
-      <svg viewBox="0 0 100 56" aria-hidden="true"><path class="track" d="M8 50 A42 42 0 0 1 92 50" pathLength="100"/><path class="fill" d="M8 50 A42 42 0 0 1 92 50" pathLength="100" stroke-dasharray="${p} 100"/></svg>
-      <b>${p}%</b><span>${label}</span><small>${value}</small></div>`;
-  };
-  return `<div class="overall" aria-label="${nodeCount === 1 ? "This node" : "Whole cluster"}">
-    ${gauge("Processor", `${c.cores} cores`, c.cpuPct)}
-    ${gauge("Memory", `${size(c.memUsedGb)} of ${size(c.memTotalGb)}`, c.memPct)}
-    ${gauge("Storage", `${size(c.diskUsedGb)} of ${size(c.diskTotalGb)}`, c.diskPct)}
-  </div>`;
-}
-
 function renderTaskFeed() {
   const box = $("#taskfeed");
   const feed = S.data?.tasks;
@@ -37,13 +19,6 @@ function renderTaskFeed() {
     ${feed.items.length ? `<div class="taskrows">${feed.items.map(row).join("")}</div>` : `<p class="meta">Nothing has run recently.</p>`}
     <p class="seeall"><button class="linkbtn" data-tasklog="all">See all tasks</button></p>`;
 }
-
-/* Every task on every node. The list arrives whole, so choosing a node or typing in the search box is instant. */
-export const taskRow = (t) => {
-  const dot = { running: "busy", ok: "running", warning: "warn", failed: "warn" };
-  const word = { running: "Running", ok: "Finished", warning: "Finished with warnings", failed: "Failed" };
-  return `<button class="taskrow ${t.result === "failed" ? "bad" : ""}" data-taskview="${esc(t.upid)}" data-tasknode="${esc(t.node)}"><span class="dot ${dot[t.result]}"></span><span><b>${esc(t.what)}${t.target ? `: ${esc(t.target)}` : ""}</b><small>${esc(word[t.result])} on ${esc(t.node)}, ${esc(when(t.startedAt))}${t.who ? `, by ${esc(t.who)}` : ""}</small></span></button>`;
-};
 
 export function renderHealth() {
   renderTaskFeed();

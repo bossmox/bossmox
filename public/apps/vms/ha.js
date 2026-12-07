@@ -9,21 +9,6 @@ import { drawHealthCheck, loadHealthCheck } from "../health/health.js";
 import { renderDetail } from "./detail.js";
 import { onClick } from "../../core/events.js";
 
-/* Keep this guest running (ADR 0036): Proxmox HA for one guest. */
-export const HA_WORDS = {
-  started: "Protected and running",
-  stopped: "Protected, kept off",
-  error: "HA gave up on it: Health check has the fix",
-  fence: "Its node failed; HA is fencing it",
-  recovery: "HA is starting it on another node",
-  migrate: "HA is moving it",
-  relocate: "HA is moving it",
-  disabled: "Protected, but HA is set to leave it off",
-  freeze: "Paused while its node restarts",
-  request_stop: "HA is stopping it",
-  ignored: "HA is ignoring it for now",
-};
-
 export function haRow(v) {
   const on = Boolean(v.ha);
   const words = on ? (HA_WORDS[v.ha] ?? `HA state: ${v.ha}`) : "Off. Turn it on and HA starts it on another node if this one fails.";

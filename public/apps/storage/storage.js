@@ -13,8 +13,6 @@ export function storeView() {
   return `<div id="stbox" class="stbox"></div>`;
 }
 
-export const USE_WORDS = { images: "VM disks", rootdir: "Container disks", backup: "Backups", iso: "Installer discs", vztmpl: "Container templates" };
-
 export function diskLine(d) {
   const facts = [d.kind, sizeWords(d.sizeGb)];
   const known = S.diskData?.[S.storeNode]?.find((x) => x.path === d.path);

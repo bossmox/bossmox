@@ -1,13 +1,13 @@
 /* Signing in and out. */
 import { $, esc } from "./dom.js";
 import { post } from "./api.js";
-import { S, wins } from "./state.js";
-import { renderTasks } from "./windows.js";
-import { refresh, startPolling, stopPolling } from "./live.js";
-import { dropTerminal } from "../apps/console/terminal.js";
-import { closeVnc } from "../apps/console/console.js";
+import { closeAll, renderTasks } from "./windows.js";
+import { forgetLive, refresh, startPolling, stopPolling } from "./live.js";
 
 let challenge = null;
+const signOuts = [];
+/** What each piece forgets at sign-out (ADR 0046). */
+export const onSignOut = (fn) => signOuts.push(fn);
 
 function showError(text) {
   const e = $("#loginerr");
@@ -28,36 +28,10 @@ function setStep(two) {
 
 export async function showLogin(message) {
   stopPolling();
-  S.data = null;
-  S.sel = null;
-  S.server = null;
-  S.detail = null;
-  S.detailError = "";
-  S.details = {};
-  S.nets = {};
-  S.backups = null;
-  S.backupsError = "";
-  S.taskLog = null;
-  S.storeList = null;
-  S.diskData = {};
-  S.waiting = {};
-  S.scan = null;
-  S.addresses = {};
-  S.snapSupport = {};
-  S.loadRun += 1;
-  S.loadingAhead = false;
-  S.loadedAhead = false;
-  dropTerminal();
-  S.taskRunning = false;
-  S.watching = false;
-  S.taskToken = (S.taskToken ?? 0) + 1;
-  S.pending = S.afterTask = S.who = S.backups = S.snapSupport = null;
+  forgetLive();
+  for (const fn of signOuts) fn();
   $("#scrim").classList.remove("on");
-  closeVnc();
-  Object.keys(wins).forEach((k) => {
-    wins[k].remove();
-    delete wins[k];
-  });
+  closeAll();
   renderTasks();
   challenge = null;
   $("#desk").hidden = true;

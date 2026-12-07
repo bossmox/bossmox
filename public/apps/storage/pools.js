@@ -248,10 +248,6 @@ export function makeStorage() {
   });
 }
 
-export function diskIssues() {
-  return Object.entries(S.diskData ?? {}).flatMap(([node, disks]) => disks.filter((d) => d.failing).map((d) => ({ kind: "disk-health", title: `${d.path} on ${node} is failing`, detail: "" })));
-}
-
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("stadd", () => askAddShare());
 onClick("stscan", () => scanShares());
