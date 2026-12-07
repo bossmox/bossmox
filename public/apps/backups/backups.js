@@ -7,6 +7,7 @@ import { closeRow, confirmAction, dialog, failDialog, formError } from "../../co
 import { runAction } from "../../core/tasks.js";
 import { onlineNodes, refresh } from "../../core/live.js";
 import { backupWarnLine, noPlaceFor, poolOption } from "../../features/forms.js";
+import { onClick } from "../../core/events.js";
 
 /* Backups */
 export async function loadBackups() {
@@ -265,3 +266,29 @@ export function askScheduleDelete(id) {
     true,
   );
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("bktab", (d) => {
+  if (d.bktab) {
+    S.bkTab = d.bktab;
+    return drawBackups();
+  }
+});
+onClick("bknow", (d) => askBackupNow(+d.bknow));
+onClick("bkgo", (d) => backupNow(+d.bkgo));
+onClick("bkrestore", (d) => askBackupRestore(d.bkrestore));
+onClick("bkcopy", () => restoreCopy());
+onClick("bkreplace", () => askBackupReplace());
+onClick("bkreplacego", (d, t) => {
+  if (d.bkreplacego) {
+    t.disabled = true;
+    return restoreReplace();
+  }
+});
+onClick("bkdelete", (d) => askBackupDelete(d.bkdelete));
+onClick("jobadd", () => askSchedule());
+onClick("protect", () => askProtect());
+onClick("protectgo", () => saveProtect());
+onClick("jobsave", () => saveSchedule());
+onClick("jobtoggle", (d) => toggleSchedule(d.jobtoggle));
+onClick("jobdelete", (d) => askScheduleDelete(d.jobdelete));

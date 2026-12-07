@@ -8,6 +8,7 @@ import { bridgeOptions, planFor, storageOptions } from "../../features/forms.js"
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
 import { guestBody } from "./lifecycle.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
 
 export const after = () => refresh().then(renderDetail);
 
@@ -164,3 +165,34 @@ export function makeTemplate(id) {
   const v = S.data.vms.find((g) => g.id === id);
   runAction("guest-template", v.node, `Making ${v.name} a template`, { ...guestBody(v), confirm: "template" }, after);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onChange((e) => {
+  if (e.target.id === "addrmode") $("#addrfixed").hidden = e.target.value !== "fixed";
+  return NEXT;
+});
+onClick("diskgrow", (d) => askGrow(d.diskgrow));
+onClick("growgo", () => growDisk());
+onClick("diskadd", () => askAddDisk());
+onClick("diskaddgo", () => addDisk());
+onClick("diskremove", (d) => askRemoveDisk(d.diskremove));
+onClick("diskremovego", (d, t) => {
+  if (d.diskremovego) {
+    t.disabled = true;
+    return removeDisk(d.diskremovego);
+  }
+});
+onClick("nicadd", () => askAddNic());
+onClick("nicaddgo", () => addNic());
+onClick("nicremove", (d) => askRemoveNic(d.nicremove));
+onClick("addrchange", (d) => askAddress(d.addrchange));
+onClick("addrgo", (d) => changeAddress(d.addrgo));
+onClick("clone", (d) => askClone(+d.clone));
+onClick("clonego", (d) => cloneGuest(+d.clonego));
+onClick("maketemplate", (d) => askTemplate(+d.maketemplate));
+onClick("templatego", (d, t) => {
+  if (d.templatego) {
+    t.disabled = true;
+    return makeTemplate(+d.templatego);
+  }
+});

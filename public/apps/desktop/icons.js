@@ -1,6 +1,7 @@
 /* Desktop icons: placed, dragged and remembered per browser (ADR 0021). */
 import { $ } from "../../core/dom.js";
 import { APPS, GLYPHS } from "../../core/apps.js";
+import { onClick } from "../../core/events.js";
 
 /* Desktop */
 $("#icons").innerHTML = Object.entries(APPS)
@@ -212,3 +213,12 @@ document.addEventListener("keydown", (e) => {
 });
 
 new ResizeObserver(() => layoutIcons()).observe($("#desk"));
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("lineup", (d) => {
+  if (d.lineup) {
+    closeDeskMenu();
+    saveIconSpots({});
+    return layoutIcons();
+  }
+});

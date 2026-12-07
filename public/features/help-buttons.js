@@ -4,6 +4,7 @@ import { signal } from "../core/api.js";
 import { S } from "../core/state.js";
 import { upgradeBody } from "./upgrade.js";
 import { helpHtml } from "./help-text.js";
+import { onClick } from "../core/events.js";
 
 /*
  * Help (ADR 0044). The articles come from the server once per page load, all together; the page never asks for a
@@ -54,3 +55,8 @@ export async function toggleHelp(at) {
   }
   redraw();
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("help", (d) => {
+  if (d.help && d.helpat) return toggleHelp(d.helpat);
+});

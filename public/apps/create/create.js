@@ -6,6 +6,7 @@ import { openWin, render } from "../../core/windows.js";
 import { runAction } from "../../core/tasks.js";
 import { refresh } from "../../core/live.js";
 import { bridgeOptions, poolOption } from "../../features/forms.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
 
 /* Creating and deleting VMs and containers */
 export function startCreate() {
@@ -102,3 +103,10 @@ export function createGuest() {
     } else if (wins.create) loadCreate(server, kind);
   });
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("createnew", () => createGuest());
+onChange((e) => {
+  if (e.target.id === "ckind" || e.target.id === "cserver") loadCreate($("#cserver").value, $("#ckind").value);
+  return NEXT;
+});

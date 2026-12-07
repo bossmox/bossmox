@@ -1,6 +1,8 @@
 /* Notices on the desktop and in the header. */
 import { $, esc } from "../core/dom.js";
 import { S } from "../core/state.js";
+import { onClick } from "../core/events.js";
+import { renderHealth } from "../apps/desktop/side.js";
 
 /* Notices are one person's view, so this lives in the browser. The problem itself stays on the guest's own page. */
 const NOTICES_KEY = "bossmox-notices";
@@ -54,3 +56,25 @@ export function renderProxmoxNotice() {
   el.innerHTML = `<span class="pvedot" aria-hidden="true"></span><span class="pvetext">${esc(parts.join(" · "))}</span>`;
   el.setAttribute("aria-label", el.title);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("noticex", (d) => {
+  if (d.noticex) {
+    const n = readNotices();
+    saveNotices({ ...n, dismissed: [...n.dismissed, d.noticex] });
+    return renderHealth();
+  }
+});
+onClick("noticetoggle", (d) => {
+  if (d.noticetoggle) {
+    const n = readNotices();
+    saveNotices({ ...n, collapsed: !n.collapsed });
+    return renderHealth();
+  }
+});
+onClick("noticerestore", (d) => {
+  if (d.noticerestore) {
+    saveNotices({ ...readNotices(), dismissed: [], collapsed: false });
+    return renderHealth();
+  }
+});

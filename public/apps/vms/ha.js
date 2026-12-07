@@ -2,10 +2,12 @@
 import { esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
-import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { refresh } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "../health/health.js";
+import { renderDetail } from "./detail.js";
+import { onClick } from "../../core/events.js";
 
 /* Keep this guest running (ADR 0036): Proxmox HA for one guest. */
 export const HA_WORDS = {
@@ -97,3 +99,15 @@ export async function askHaRecover(id, node) {
     }),
   );
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("haswitch", (d) => askHa(Number(d.haswitch)));
+onClick("harecover", (d) => askHaRecover(Number(d.harecover), d.hanode));
+onClick("haeject", (d) => {
+  if (d.haeject) {
+    closeDialog();
+    S.sel = Number(d.haeject);
+    S.tab = "settings";
+    return renderDetail();
+  }
+});

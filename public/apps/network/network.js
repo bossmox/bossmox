@@ -2,6 +2,7 @@
 import { $, esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
+import { onClick } from "../../core/events.js";
 
 /* Network, read only for now: a wrong change here can cut off the server, so editing needs its own design. */
 export function drawNetwork(n) {
@@ -46,3 +47,11 @@ export async function loadNetwork() {
     if (err.message !== "signed out" && $("#netdetail")) $("#netdetail").innerHTML = `<p class="empty">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>`;
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("netserver", (d) => {
+  if (d.netserver) {
+    S.netServer = d.netserver;
+    return loadNetwork();
+  }
+});

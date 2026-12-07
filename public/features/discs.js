@@ -5,6 +5,7 @@ import { closeDialog, closeRow, dialog, formError } from "../core/dialog.js";
 import { showLogin } from "../core/session.js";
 import { followTask } from "../core/tasks.js";
 import { noPlaceFor, poolOption } from "./forms.js";
+import { onClick } from "../core/events.js";
 
 /* Installer discs from this computer, and container templates */
 export function askUpload(server, stores, after) {
@@ -75,3 +76,6 @@ export function startUpload() {
   xhr.setRequestHeader("Content-Type", "application/octet-stream");
   xhr.send(file);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("uploadgo", () => startUpload());

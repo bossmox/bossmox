@@ -8,6 +8,7 @@ import { onlineNodes } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "./health.js";
 import { drawSettings } from "../settings/settings.js";
 import { runAction } from "../../core/tasks.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
 
 /*
  * Fix this, for moves on the heartbeat's only network (ADR 0030). One screen: which network moves should use, and a
@@ -166,3 +167,41 @@ export async function confirmKeepAddress() {
       }),
   );
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("movefix", () => moveFix());
+onClick("keepaddr", () => confirmKeepAddress());
+onClick("leftover", (d) => {
+  if (d.leftover) {
+    S.leftoverKeep = new Set();
+    return drawLeftover();
+  }
+});
+onClick("logo", () => removeLeftover());
+onClick("mfnet", (d) => {
+  if (d.mfnet) {
+    S.moveFix.net = d.mfnet;
+    const c = S.recommended?.find((x) => x.id === "move-network")?.choices?.find((x) => x.value === d.mfnet);
+    // A network that also carries storage starts with the limit on.
+    if (c?.storage) Object.assign(S.moveFix, { limitOn: true, speed: S.moveFix.speed === "50" ? "250" : S.moveFix.speed });
+    return drawMoveFix();
+  }
+});
+onClick("mfgo", () => applyMoveFix());
+onChange((e) => {
+  if (e.target.dataset?.lokeep !== undefined) {
+    S.leftoverKeep ??= new Set();
+    if (e.target.checked) S.leftoverKeep.delete(e.target.dataset.lokeep);
+    else S.leftoverKeep.add(e.target.dataset.lokeep);
+    return drawLeftover();
+  }
+  return NEXT;
+});
+onChange((e) => {
+  if (e.target.id === "mflimit" || e.target.id === "mfspeed") {
+    if (e.target.id === "mflimit") S.moveFix.limitOn = e.target.checked;
+    else S.moveFix.speed = e.target.value;
+    return drawMoveFix();
+  }
+  return NEXT;
+});

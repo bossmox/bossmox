@@ -5,7 +5,9 @@ import { post, signal } from "../core/api.js";
 import { S } from "../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js";
 import { refresh } from "../core/live.js";
-import { renderServerDetail } from "../apps/nodes/nodes.js";
+import { loadServer, renderServerDetail } from "../apps/nodes/nodes.js";
+import { onClick } from "../core/events.js";
+import { runAction } from "../core/tasks.js";
 
 /*
  * Guests moved off a node (ADR 0025). The record and the moves live on the BossMox server, so every browser sees
@@ -274,3 +276,62 @@ export function vmWords(v, running = true) {
 }
 
 export const vmDot = (v) => (["home", "started", "moved"].includes(v.state) ? "running" : ["failed", "stayed"].includes(v.state) ? "warn" : v.state === "waiting" || v.state === "off" ? "" : "busy");
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("moveback", (d) => {
+  if (d.moveback) {
+    closeDialog();
+    return askMoveBack(d.moveback);
+  }
+});
+onClick("emptynode", (d) => openEmptyNode(d.emptynode));
+onClick("maint", (d) => {
+  if (d.maint) {
+    const [on, server] = [d.maint.slice(0, d.maint.indexOf(":")), d.maint.slice(d.maint.indexOf(":") + 1)];
+    return askMaintenance(server, on === "on");
+  }
+});
+onClick("maintgo", (d) => {
+  if (d.maintgo) {
+    const on = d.maintgo.startsWith("on:");
+    const server = d.maintgo.slice(d.maintgo.indexOf(":") + 1);
+    const confirm = $("#rname")?.value ?? "";
+    return runAction(on ? "maintenance-on" : "maintenance-off", server, on ? `Putting ${server} in maintenance` : `Ending maintenance on ${server}`, { confirm }, () =>
+      loadMoves().then(() => loadServer()),
+    );
+  }
+});
+onClick("emptygo", (d, t) => {
+  if (d.emptygo) {
+    t.disabled = true;
+    const server = d.emptygo;
+    return startMoves("move-off", server)
+      .then((id) => followMoves(id, `Emptying ${server}`))
+      .catch((err) => dialog(`<h3>Nothing moved</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`));
+  }
+});
+onClick("movestop", (d, t) => {
+  if (d.movestop) {
+    t.disabled = true;
+    return stopMoves(d.movestop).catch((err) => dialog(`<h3>The moves didn't stop</h3><p class="loginerr">${esc(err.message)}</p>${closeRow}`));
+  }
+});
+onClick("rebootnow", (d, _t) => {
+  // Proxmox's updater window, only where the run can't be used (Rocky 2026-12-03: "keep it for those two cases").
+  // The restart a one-node update left (ADR 0045): its own confirm, saying BossMox goes away with the node (R15).
+  if (d.rebootnow) return confirmRestartNow(d.rebootnow);
+});
+onClick("rebootgo", (d) => runAction("restart-now", d.rebootgo, `Restarting ${d.rebootgo}`, { confirm: "reboot" }, () => refresh()));
+onClick("startleft", (d) => {
+  if (d.startleft) {
+    const server = d.startleft;
+    const l = S.moves?.leftOff?.[server];
+    if (!l) return;
+    return confirmAction(
+      `Start ${l.guests.length === 1 ? l.guests[0].name : `these ${l.guests.length} guests`}?`,
+      `${l.guests.map((g) => g.name).join(", ")} on ${server}. Each is started and BossMox waits until Proxmox shows it running.`,
+      "Start",
+      () => runAction("start-left-off", server, "Starting", { confirm: server }, () => refresh()),
+    );
+  }
+});

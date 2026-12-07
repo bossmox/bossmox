@@ -4,6 +4,8 @@ import { signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
 import { closeRow, dialog } from "../../core/dialog.js";
 import { taskRow } from "../desktop/side.js";
+import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
+import { openWin } from "../../core/windows.js";
 
 export function drawTaskLog() {
   const list = $("#tlnodes");
@@ -77,3 +79,34 @@ export async function viewTask(node, upid) {
     if (err.message !== "signed out") dialog(`<h3>${esc(heading)}</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("taskview", (d) => viewTask(d.tasknode, d.taskview));
+onClick("tasklog", (d) => {
+  if (d.tasklog) {
+    S.tlNode = d.tasklog;
+    openWin("tasklog");
+    return drawTaskLog();
+  }
+});
+onClick("tlnode", (d) => {
+  if (d.tlnode) {
+    S.tlNode = d.tlnode;
+    return drawTaskLog();
+  }
+});
+onClick("tlmore", () => moreTasks());
+onChange((e) => {
+  if (e.target.id === "tlshow") {
+    S.tlShow = e.target.value;
+    drawTaskLog();
+  }
+  return NEXT;
+});
+onInput((e) => {
+  if (e.target.id === "tlq") {
+    S.tlQ = e.target.value;
+    drawTaskLog();
+  }
+  return NEXT;
+});

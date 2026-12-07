@@ -4,11 +4,14 @@ import { when } from "../../core/format.js";
 import { post, signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
-import { followTask } from "../../core/tasks.js";
+import { followTask, runAction } from "../../core/tasks.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes, refresh } from "../../core/live.js";
 import { awayWords, downLine, leftOffLine, loadMoves, movedGuests } from "../../features/runs.js";
 import { loadUsage, usagePane } from "../../features/usage.js";
+import { onClick } from "../../core/events.js";
+import { openTerminal } from "../console/terminal.js";
+import { openWin } from "../../core/windows.js";
 
 /* Servers and Storage */
 export function monView() {
@@ -237,3 +240,59 @@ export function renderServerDetail() {
   box.scrollTop = top;
   if (S.serverTab === "overview") loadUsage();
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("server", (d) => {
+  if (d.server) {
+    openWin("monitor");
+    return pickServer(d.server);
+  }
+});
+onClick("hcupdates", (d) => {
+  if (d.hcupdates) {
+    openWin("monitor");
+    pickServer(d.hcupdates);
+    S.serverTab = "updates";
+    return renderServerDetail();
+  }
+});
+onClick("channel", (d) => {
+  if (d.channel && d.channelserver) {
+    const server = d.channelserver;
+    const free = d.channel === "free";
+    const line = free
+      ? "Proxmox's free channel gets the same software as the paid one, sooner and with less testing. Proxmox suggests it for testing and non-production use, and a subscription for production. BossMox turns the paid sources off, without deleting them, and then checks for updates."
+      : "This node has an active subscription, so it can use Proxmox's tested enterprise channel. BossMox turns the free sources off, without deleting them, and then checks for updates.";
+    return confirmAction(`${CHANNEL_WORDS[d.channel]} on ${server}?`, line, CHANNEL_WORDS[d.channel], () =>
+      runAction("update-channel", server, `Switching ${server} to the ${d.channel} channel`, { channel: d.channel }),
+    );
+  }
+});
+onClick("channelall", (d) => {
+  if (d.channelall === "free") return freeChannelEverywhere();
+});
+onClick("check", (d, _t) => {
+  if (d.check) {
+    const server = d.check;
+    return confirmAction(`Check ${server} for updates?`, "This only looks for new updates. It doesn't install anything.", `Check ${server}`, () =>
+      runAction("check-updates", server, `Checking ${server} for updates`),
+    );
+  }
+});
+onClick("updaterwin", (d, _t) => {
+  if (d.updaterwin) {
+    const server = d.updaterwin;
+    return confirmAction(
+      `Open Proxmox's updater on ${server}?`,
+      "It opens the node's own console, where you log in at its prompt and install by hand. It installs only: it doesn't move any guests off the node, and it doesn't restart it. Anything that needs a restart waits until you restart the node yourself.",
+      `Open the updater for ${server}`,
+      () => openTerminal(server),
+    );
+  }
+});
+onClick("servertab", (d) => {
+  if (d.servertab) {
+    S.serverTab = d.servertab;
+    return renderServerDetail();
+  }
+});

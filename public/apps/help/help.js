@@ -3,6 +3,9 @@ import { $, esc } from "../../core/dom.js";
 import { S } from "../../core/state.js";
 import { helpArticles, helpTitle } from "../../features/help-buttons.js";
 import { helpHtml } from "../../features/help-text.js";
+import { onClick } from "../../core/events.js";
+import { openWin } from "../../core/windows.js";
+import { closeDialog } from "../../core/dialog.js";
 
 export async function drawHelpApp(key = S.helpDoc) {
   let articles;
@@ -21,3 +24,14 @@ export async function drawHelpApp(key = S.helpDoc) {
     : `<p class="meta">No articles in this copy of BossMox.</p>`;
   doc.innerHTML = S.helpDoc ? helpHtml(articles[S.helpDoc]) : "";
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("helpdoc", (d) => drawHelpApp(d.helpdoc));
+onClick("helpapp", (d) => {
+  if (d.helpapp) {
+    closeDialog();
+    S.helpDoc = d.helpapp;
+    openWin("help");
+    return drawHelpApp(d.helpapp);
+  }
+});

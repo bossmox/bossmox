@@ -2,12 +2,14 @@
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
-import { closeDialog, closeRow, dialog, formError } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { loadSettings } from "./settings.js";
 import { HA_WORDS } from "../vms/ha.js";
 import { openNodeConsole } from "../console/console.js";
+import { onClick } from "../../core/events.js";
+import { runAction } from "../../core/tasks.js";
 
 /* Redundancy (ADR 0035): a backup network for the cluster heartbeat, set up here when every node has a second port. */
 const HB_WHY =
@@ -251,3 +253,36 @@ export async function watchHeartbeat() {
     await new Promise((r) => setTimeout(r, 1500));
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("haoff", (d, _t) => {
+  if (d.haoff) {
+    const g = (S.haList ?? []).find((x) => x.id === Number(d.haoff));
+    if (!g) return;
+    return confirmAction(`Stop protecting ${g.name}?`, `HA won't restart ${g.name} on another node any more if ${g.node} fails. It keeps running where it is.`, "Stop protecting", () =>
+      runAction("ha-unprotect", g.node, `Stop protecting ${g.name}`, { id: g.id }, () => loadSettings()),
+    );
+  }
+});
+onClick("tbsetup", () => openTieBreakerSetup());
+onClick("tbgo", () => startTieBreaker());
+onClick("tbwatch", () => watchTieBreaker());
+onClick("tbconsole", () => openTieBreakerConsole());
+onClick("tbverify", () => verifyTieBreaker());
+onClick("tbcopy", (d, _t, e) => {
+  if (d.tbcopy) {
+    const text = (S.tieBreaker?.view?.lines ?? []).join("\n");
+    navigator.clipboard?.writeText(text).then(
+      () => {
+        e.target.textContent = "Copied";
+      },
+      () => {
+        e.target.textContent = "Select and copy";
+      },
+    );
+    return;
+  }
+});
+onClick("hbsetup", () => openHeartbeatSetup());
+onClick("hbgo", () => startHeartbeat());
+onClick("hbwatch", () => watchHeartbeat());

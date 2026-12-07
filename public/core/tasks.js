@@ -6,6 +6,8 @@ import { S } from "./state.js";
 import { closeDialog, dialog } from "./dialog.js";
 import { showLogin } from "./session.js";
 import { loadServer } from "../apps/nodes/nodes.js";
+import { onClick } from "./events.js";
+import { refresh } from "./live.js";
 
 function drawTask(title, view, error) {
   const running = !error && !view?.finished;
@@ -78,3 +80,17 @@ export async function followTask(server, task) {
     if (view.finished) return view;
   }
 }
+
+/** Stops following the task in the dialog. Whatever is running carries on in Proxmox. */
+export function leaveTask() {
+  S.taskToken++;
+  S.taskRunning = false;
+  S.afterTask = null;
+}
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("taskleave", () => {
+  leaveTask();
+  closeDialog();
+  return refresh();
+});

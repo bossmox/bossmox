@@ -3,8 +3,8 @@ import { $, esc } from "../../core/dom.js";
 import { post } from "../../core/api.js";
 import { APPS } from "../../core/apps.js";
 import { wins } from "../../core/state.js";
-import { openWin, renderTasks } from "../../core/windows.js";
-import { dialog } from "../../core/dialog.js";
+import { onClose, openWin, renderTasks } from "../../core/windows.js";
+import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { loadServer } from "../nodes/nodes.js";
 import { drawConsoleActions } from "../console/console.js";
@@ -123,3 +123,8 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
 const TERMINAL_CODES = [/\x1b\[[0-9;?]*[ -/]*[@-~]/g, /\x1b\][^\x07]*\x07/g];
 
 const atPrompt = (text) => /[#$] ?$/.test(text.replace(TERMINAL_CODES[0], "").replace(TERMINAL_CODES[1], "").replace(/\r/g, ""));
+onClose("terminal", () => {
+  if (term && !term.done) confirmAction("Close this window?", "If updates are installing, closing may interrupt them. Close it only if the install has finished.", "Close anyway", closeTerminal);
+  else closeTerminal();
+  return true;
+});

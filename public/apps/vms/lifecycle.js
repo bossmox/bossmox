@@ -4,10 +4,11 @@ import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
-import { runAction } from "../../core/tasks.js";
+import { leaveTask, runAction } from "../../core/tasks.js";
 import { refresh } from "../../core/live.js";
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
+import { onClick } from "../../core/events.js";
 
 export async function askGuestDelete(id) {
   const v = S.data?.vms.find((g) => g.id === id);
@@ -176,3 +177,55 @@ export async function startMove(id) {
     <label class="field restartname"><span>Move to</span><select id="mtarget">${plan.targets.map((n) => `<option>${esc(n)}</option>`).join("")}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-movego="1">Move ${esc(v.name)}</button></div>`);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("guestdelete", (d) => askGuestDelete(+d.guestdelete));
+onClick("guestdeletego", (d, t) => {
+  if (d.guestdeletego) {
+    t.disabled = true;
+    return guestDelete(+d.guestdeletego);
+  }
+});
+onClick("snapfix", (d, _t) => {
+  if (d.snapfix) {
+    const v = S.data?.vms.find((g) => g.id === +d.snapfix);
+    if (!v) return;
+    return confirmAction(
+      `Make snapshots work for ${v.name}?`,
+      `BossMox converts ${v.name}'s disks to a format that can be snapshotted, on the same storage. It takes about a minute for every few GB, and ${v.name} stays shut down until it's done. Make a backup first if it holds anything you can't lose.`,
+      "Convert its disks",
+      () =>
+        runAction("snapshot-fix", v.node, `Converting ${v.name}'s disks`, { ...guestBody(v), confirm: String(v.id) }, async () => {
+          delete S.snapSupport[v.id];
+          await refresh();
+          await checkSnapshots(v);
+          renderDetail();
+        }),
+    );
+  }
+});
+onClick("power", (d) => askPower(d.power, d.guest ? +d.guest : S.sel));
+onClick("snaptake", () => askSnapshot());
+onClick("snapsave", () => saveSnapshot());
+onClick("snaprestore", (d) => askRestore(d.snaprestore));
+onClick("snapback", (d, t) => {
+  if (d.snapback) {
+    t.disabled = true;
+    return doRestore(d.snapback);
+  }
+});
+onClick("snapdelete", (d) => askDeleteSnapshot(d.snapdelete));
+onClick("move", (d) => startMove(+d.move));
+onClick("movego", (d) => {
+  if (d.movego) {
+    const { v } = S.move;
+    const target = $("#mtarget").value;
+    S.move = null;
+    return runAction("move-guest", v.node, `Moving ${v.name} to ${target}`, { guest: String(v.id), name: v.name, type: v.type, target, confirm: String(v.id) }, () => refresh());
+  }
+});
+// Stop following the shutdown in the dialog and force the guest off instead.
+onClick("forceoff", (d) => {
+  leaveTask();
+  return askPower("stop", +d.forceoff);
+});

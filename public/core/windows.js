@@ -16,6 +16,7 @@ import { startCreate } from "../apps/create/create.js";
 import { drawBackups, loadBackups } from "../apps/backups/backups.js";
 import { drawHelpApp } from "../apps/help/help.js";
 import { shownGuest } from "../features/guest-list.js";
+import { onClick } from "./events.js";
 
 /* Window manager */
 export function openWin(app) {
@@ -140,3 +141,22 @@ const RENDER = {
   settings: () => `<div id="setbox" class="bkbox"></div>`,
   help: () => `<div class="vms"><aside><div id="helplist"></div></aside><div id="helpdoc" class="helpdoc"></div></div>`,
 };
+
+const closers = {};
+/** What an app does when its window's close button is pressed: return true if it took care of closing. */
+export const onClose = (app, fn) => {
+  closers[app] = fn;
+};
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("open", (d) => openWin(d.open));
+onClick("close", (d) => {
+  if (closers[d.close]?.() === true) return;
+  wins[d.close].remove();
+  delete wins[d.close];
+  return renderTasks();
+});
+onClick("min", (d) => {
+  wins[d.min].classList.add("hidden");
+  return renderTasks();
+});

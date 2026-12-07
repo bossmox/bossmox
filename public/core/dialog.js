@@ -1,6 +1,7 @@
 /* The one dialog: asking, confirming by name, closing. */
 import { $, esc } from "./dom.js";
 import { S } from "./state.js";
+import { NEXT, onClick, onInput } from "./events.js";
 
 /* Confirmations and following a task */
 export const dialog = (html) => {
@@ -31,3 +32,21 @@ export const formError = (text) => {
 };
 
 export const failDialog = (title, err) => dialog(`<h3>${esc(title)}</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("dlg", (d) => {
+  const run = d.dlg === "ok" ? S.pending : null;
+  const after = S.taskRunning ? null : S.afterTask;
+  S.pending = null;
+  S.afterTask = null;
+  closeDialog();
+  if (run) run();
+  else if (after) after();
+});
+// The confirm-by-name field: the button wakes up when the right word is typed.
+onInput((e) => {
+  if (e.target.id === "rname") {
+    $("#rgo").disabled = e.target.value.trim().toLowerCase() !== (e.target.dataset.word ?? "reboot");
+  }
+  return NEXT;
+});

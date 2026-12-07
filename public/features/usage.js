@@ -1,7 +1,10 @@
 /* Usage charts for a node or a guest. */
 import { esc } from "../core/dom.js";
-import { S } from "../core/state.js";
+import { S, wins } from "../core/state.js";
 import { showLogin } from "../core/session.js";
+import { onClick } from "../core/events.js";
+import { renderServerDetail } from "../apps/nodes/nodes.js";
+import { renderDetail } from "../apps/vms/detail.js";
 
 /*
  * Usage graphs (ADR 0022): Proxmox's own history for a node or guest, one small chart per measure, one scale each.
@@ -144,4 +147,14 @@ document.addEventListener("pointermove", (e) => {
   tip.hidden = false;
   const left = (cx / 600) * box.width;
   tip.style.left = `${Math.min(Math.max(left, 60), box.width - 60)}px`;
+});
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("urange", (d) => {
+  if (d.urange) {
+    S.usageRange = d.urange;
+    if (wins.vms) renderDetail();
+    if (wins.monitor) renderServerDetail();
+    return;
+  }
 });

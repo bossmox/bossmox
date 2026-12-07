@@ -7,6 +7,9 @@ import { runAction } from "../../core/tasks.js";
 import { onlineNodes, refresh } from "../../core/live.js";
 import { renderHealth } from "../desktop/side.js";
 import { USE_WORDS, diskLine, poolBlock } from "./storage.js";
+import { askUpload } from "../../features/discs.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
+import { openWin } from "../../core/windows.js";
 
 function mapPane() {
   const nodes = onlineNodes();
@@ -248,3 +251,80 @@ export function makeStorage() {
 export function diskIssues() {
   return Object.entries(S.diskData ?? {}).flatMap(([node, disks]) => disks.filter((d) => d.failing).map((d) => ({ kind: "disk-health", title: `${d.path} on ${node} is failing`, detail: "" })));
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("stadd", () => askAddShare());
+onClick("stscan", () => scanShares());
+onClick("stsave", () => saveShare());
+onClick("stedit", (d) => askEditStorage(d.stedit));
+onClick("stuses", () => saveUses());
+onClick(
+  "hcstore",
+  (d) => {
+    if (d.hcstore !== undefined) {
+      if (d.hcstore) S.storeNode = d.hcstore;
+      openWin("storage");
+      return drawStore();
+    }
+  },
+  { empty: true },
+);
+onClick("poolopen", (d) => {
+  if (d.poolopen) {
+    S.openPools ??= new Set();
+    const key = `${S.storeNode}/${d.poolopen}`;
+    if (S.openPools.has(key)) S.openPools.delete(key);
+    else S.openPools.add(key);
+    return drawStore();
+  }
+});
+onClick("itemupload", (d) => {
+  if (d.itemupload) {
+    const node = S.storeNode;
+    return askUpload(node, [d.itemupload], () => loadStorageMap(node));
+  }
+});
+onClick("noplace", (d) => {
+  if (d.noplace && S.noPlace) {
+    const { id, uses } = S.noPlace;
+    return runAction("storage-edit", onlineNodes()[0], `Letting ${id} hold more`, { id, uses }, afterStorage);
+  }
+});
+onClick("stremove", (d) => askRemoveStorage(d.stremove));
+onClick("stremovego", (d, t) => {
+  if (d.stremovego) {
+    t.disabled = true;
+    return runAction("storage-remove", onlineNodes()[0], `Removing ${d.stremovego}`, { id: d.stremovego, confirm: d.stremovego }, afterStorage);
+  }
+});
+onClick("diskhealth", (d) => showDiskHealth(d.diskhealth));
+onClick("diskwipe", (d) => askWipe(d.diskwipe));
+onClick("diskwipego", (d, t) => {
+  if (d.diskwipego) {
+    t.disabled = true;
+    const node = S.storeNode;
+    return runAction("disk-wipe", node, `Wiping ${S.editDisk}`, { disk: S.editDisk, confirm: "erase" }, async () => {
+      await loadDisks(node);
+      await loadStorageMap(node);
+    });
+  }
+});
+onClick("diskmake", () => askMakeStorage());
+onClick("mkgo", () => makeStorage());
+onChange((e) => {
+  if (e.target.id === "stnode") {
+    S.storeNode = e.target.value;
+    drawStore();
+    loadDisks(S.storeNode);
+    loadStorageMap(S.storeNode);
+  }
+  return NEXT;
+});
+onChange((e) => {
+  if (e.target.id === "sharekind") $("#smbfields").hidden = e.target.value !== "smb";
+  return NEXT;
+});
+onChange((e) => {
+  if (e.target.id === "mkkind" || e.target.closest?.("#mkdisks")) drawMakeChoices();
+  return NEXT;
+});

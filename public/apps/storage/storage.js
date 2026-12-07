@@ -2,10 +2,12 @@
 import { $, esc } from "../../core/dom.js";
 import { sizeWords } from "../../core/format.js";
 import { S } from "../../core/state.js";
-import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { guestName } from "../../core/live.js";
-import { afterStorage, loadDisks, loadStorageMap } from "./pools.js";
+import { afterStorage, askAddShare, loadDisks, loadStorageMap } from "./pools.js";
+import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
+import { openWin } from "../../core/windows.js";
 
 export function storeView() {
   return `<div id="stbox" class="stbox"></div>`;
@@ -197,3 +199,67 @@ export function askItemDelete(pool, volid) {
     true,
   );
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("openstore", (d) => {
+  if (d.openstore) {
+    closeDialog();
+    return openWin("storage");
+  }
+});
+onClick("setupstart", () => askSetup());
+onClick("setup", (d) => {
+  if (d.setup) {
+    if (d.setup === "share") return askAddShare(d.setupval);
+    if (d.setup === "where") S.setup.where = d.setupval;
+    if (d.setup === "purpose") {
+      S.setup.name = $("#setupname")?.value.trim() || S.setup.name;
+      if (!S.setup.named || Object.values(POOL_NAMES).includes(S.setup.name)) S.setup.name = POOL_NAMES[d.setupval];
+      S.setup.purpose = d.setupval;
+    }
+    return drawSetup();
+  }
+});
+onClick("setupnext", () => setupSummary());
+onClick("setupback", () => drawSetup());
+onClick("setupgo", () => setupGo());
+onClick("pooldel", (d) => askPoolDelete(d.pooldel));
+onClick("pooldelgo", (d) => {
+  if (d.pooldelgo) {
+    const id = S.poolDelete;
+    const node = S.poolDeleteNode;
+    return runAction("pool-delete", node, `Deleting ${id}`, { storage: id, confirm: id }, async () => {
+      await loadDisks(node);
+      await afterStorage();
+    });
+  }
+});
+onClick("hcadd", (d) => {
+  if (d.hcadd) {
+    openWin("storage");
+    return askSetup();
+  }
+});
+onClick("itemdelete", (d) => askItemDelete(d.itempool, d.itemdelete));
+onInput((e) => {
+  if (e.target.id === "setupconfirm") $("#setupgo").disabled = e.target.value.trim().toLowerCase() !== "erase";
+  return NEXT;
+});
+onInput((e) => {
+  if (e.target.id === "pooldelconfirm") $("#pooldelgo").disabled = e.target.value.trim() !== S.poolDelete;
+  return NEXT;
+});
+onInput((e) => {
+  if (e.target.id === "setupname" && S.setup) {
+    S.setup.name = e.target.value.trim();
+    S.setup.named = true;
+  }
+  return NEXT;
+});
+onChange((e) => {
+  if (e.target.dataset?.setupdisk && S.setup) {
+    if (e.target.checked) S.setup.devices.add(e.target.dataset.setupdisk);
+    else S.setup.devices.delete(e.target.dataset.setupdisk);
+  }
+  return NEXT;
+});

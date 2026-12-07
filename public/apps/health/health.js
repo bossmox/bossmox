@@ -1,8 +1,12 @@
 /* The Health check window. */
 import { $, esc } from "../../core/dom.js";
-import { signal } from "../../core/api.js";
-import { S } from "../../core/state.js";
+import { post, signal } from "../../core/api.js";
+import { S, wins } from "../../core/state.js";
 import { overallBars } from "../desktop/side.js";
+import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
+import { onClick } from "../../core/events.js";
+import { runAction } from "../../core/tasks.js";
+import { onlineNodes, refresh } from "../../core/live.js";
 
 /* Health check (ADR 0017): every check, the passes included, each problem with its fix. */
 const HC_ORDER = { bad: 0, warn: 1, tip: 2, ok: 3, off: 4 };
@@ -130,3 +134,75 @@ export async function loadHealthCheck() {
   }
   drawHealthCheck();
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("checknow", (d, t) => {
+  if (d.checknow) {
+    t.disabled = true;
+    return (async () => {
+      const res = await post("api/action/update-check-now", { server: onlineNodes()[0] });
+      if (!res.ok) throw new Error((await res.json()).error);
+      await refresh();
+      S.healthAgain = true;
+      if (wins.health) await loadHealthCheck();
+      const avail = S.data?.update?.available;
+      if (avail)
+        return dialog(
+          `<h3>BossMox ${esc(avail.version)} is available</h3><p>Updating keeps your settings and doesn't touch your guests.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn primary" data-bmupdate="1">How to update</button></div>`,
+        );
+      if (wins.health) return;
+      dialog(`<h3>BossMox is up to date</h3>${closeRow}`);
+    })().catch((err) => dialog(`<h3>BossMox couldn't check</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`));
+  }
+});
+onClick("hapolicy", (d, _t) => {
+  if (d.hapolicy) {
+    return confirmAction(
+      "Have HA move its guests before a node restarts?",
+      "Proxmox's HA shutdown policy changes to Migrate for the whole cluster. When a node shuts down or restarts, from Proxmox or by hand, the guests HA manages move to another node first, and come back after. A guest that can't move holds up the shutdown.",
+      "Turn it on",
+      () =>
+        runAction("recommended-set", onlineNodes()[0], "Saving", { id: "ha-shutdown", on: true, choice: "" }, async () => {
+          S.healthChecks = null;
+          S.healthAgain = true;
+          await loadHealthCheck();
+        }),
+    );
+  }
+});
+onClick("hcx", (d) => {
+  if (d.hcx) {
+    hcSaveDismissed([...hcDismissed(), d.hcx]);
+    return drawHealthCheck();
+  }
+});
+onClick("hcback", (d) => {
+  if (d.hcback) {
+    hcSaveDismissed([]);
+    return drawHealthCheck();
+  }
+});
+onClick("hcagain", (d) => {
+  if (d.hcagain) {
+    S.healthChecks = null;
+    S.healthAgain = true;
+    drawHealthCheck();
+    return loadHealthCheck();
+  }
+});
+onClick("hcboot", (d) => {
+  if (d.hcboot) {
+    const ids = d.hcboot.split(",").map(Number);
+    const names = ids.map((id) => S.data?.vms.find((v) => v.id === id)?.name).filter(Boolean);
+    return confirmAction(
+      `Start ${names.length === 1 ? names[0] : `${names.length} guests`} at boot?`,
+      `${names.join(", ")} will start by themselves whenever ${names.length === 1 ? "its node" : "their nodes"} start, after a power cut or an update restart. Nothing changes while ${names.length === 1 ? "it's" : "they're"} running now.`,
+      "Start at boot",
+      () =>
+        runAction("boot-on", onlineNodes()[0], "Saving", { guests: ids.join(",") }, async () => {
+          await refresh();
+          await loadHealthCheck();
+        }),
+    );
+  }
+});

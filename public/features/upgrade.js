@@ -7,6 +7,7 @@ import { showLogin } from "../core/session.js";
 import { onlineNodes } from "../core/live.js";
 import { upSteps } from "./run-view.js";
 import { helpBox, helpButton } from "./help-buttons.js";
+import { onClick } from "../core/events.js";
 
 /*
  * Getting ready to upgrade Proxmox (ADR 0042): Proxmox's own checker on every node, read and explained, beside
@@ -175,3 +176,15 @@ async function followUpgradeCheck() {
     if (!u.running) return drawUpgrade(u);
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("upgrade", () => openUpgrade());
+onClick("upgradecheck", () => startUpgradeCheck());
+onClick("upfix", (d) => {
+  if (d.upfix === "lvm") return askLvmFix();
+});
+onClick("uppin", (d) => askPin(d.uppin));
+onClick("upsrcback", (d) => askSourcesBack(d.upsrcback));
+onClick("upsrcbackgo", (d) => runUpgradeFix("upgrade-sources-undo", d.upsrcbackgo, { confirm: $("#rname").value.trim() }, `Putting the old sources back on ${d.upsrcbackgo}`, false));
+onClick("uplvmgo", () => runUpgradeFix("upgrade-fix-lvm", onlineNodes()[0], { confirm: $("#rname").value.trim() }, "Turning off autoactivation on every node", true));
+onClick("uppingo", (d) => runUpgradeFix("upgrade-pin", d.uppingo, { confirm: $("#rname").value.trim() }, `Pinning port names on ${d.uppingo}`, false));

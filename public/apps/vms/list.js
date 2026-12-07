@@ -2,7 +2,9 @@
 import { $, esc } from "../../core/dom.js";
 import { S } from "../../core/state.js";
 import { renderDetail } from "./detail.js";
-import { GUEST_SORTS, GUEST_TYPES, guestList, guestTypeWord, shownGuest } from "../../features/guest-list.js";
+import { GUEST_SORTS, GUEST_TYPES, guestList, guestTypeWord, saveGuestListPref, shownGuest } from "../../features/guest-list.js";
+import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
+import { openWin, render } from "../../core/windows.js";
 
 /* VMs and Containers */
 export const selected = () => S.data?.vms.find((v) => v.id === S.sel) ?? null;
@@ -77,3 +79,55 @@ export function renderList() {
         .join("")
     : `<p class="empty">No ${what} match${S.vmNode ? ` on ${esc(S.vmNode)}` : ""}. Try a different word or filter.</p>`;
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("vm", (d) => {
+  if (d.vm) {
+    S.sel = +d.vm;
+    S.tab = "overview";
+    S.filter = "all";
+    // Shown in the list too, whatever node or type was picked. Not saved: the stored type is used again on the next page load.
+    S.vmNode = "";
+    S.vmType = "all";
+    S.q = "";
+    openWin("vms");
+    return render("vms");
+  }
+});
+onClick("pick", (d) => {
+  if (d.pick) {
+    S.sel = +d.pick;
+    S.tab = "overview";
+    renderList();
+    return renderDetail();
+  }
+});
+onClick("filter", (d) => {
+  if (d.filter) {
+    S.filter = d.filter;
+    return refilter();
+  }
+});
+onChange((e) => {
+  if (e.target.id === "vmnode") {
+    S.vmNode = e.target.value;
+    return refilter();
+  }
+  return NEXT;
+});
+onChange((e) => {
+  if (e.target.id === "vmtype" || e.target.id === "vmsort") {
+    if (e.target.id === "vmtype") S.vmType = e.target.value;
+    else S.vmSort = e.target.value;
+    saveGuestListPref(e.target.id === "vmtype" ? "type" : "sort", e.target.value);
+    return refilter();
+  }
+  return NEXT;
+});
+onInput((e) => {
+  if (e.target.id === "vmq") {
+    S.q = e.target.value;
+    refilter();
+  }
+  return NEXT;
+});

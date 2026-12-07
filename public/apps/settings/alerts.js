@@ -2,10 +2,12 @@
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
-import { closeDialog, closeRow, dialog, formError } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { loadSettings } from "./settings.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
+import { runAction } from "../../core/tasks.js";
 
 /* Alerts (ADR 0038): Proxmox's own notifications, sent to a phone or a chat. Secrets go to Proxmox and are kept nowhere here. */
 const AL_NAMES = { ntfy: "ntfy (phone push)", email: "Email (Outlook)", discord: "Discord", slack: "Slack", teams: "Microsoft Teams", gotify: "Gotify" };
@@ -204,3 +206,25 @@ export async function cancelOutlook() {
   closeDialog();
   loadSettings();
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("alsetup", () => openAlertsSetup());
+onClick("algo", () => saveAlerts());
+onClick("altest", () => sendAlertTest());
+onClick("alyes", () => confirmAlerts(true));
+onClick("alno", () => confirmAlerts(false));
+onClick("emconnect", () => connectOutlook());
+onClick("emcancel", () => cancelOutlook());
+onClick("aloff", (d) => {
+  if (d.aloff)
+    return confirmAction(
+      "Turn off alerts?",
+      `BossMox removes the alert target and rule it added in Proxmox. Anything set up outside BossMox stays.${S.email?.account ? ` BossMox also forgets the Outlook sign-in for ${S.email.account}.` : ""}`,
+      "Turn off",
+      () => runAction("alerts-remove", onlineNodes()[0], "Turning off alerts", {}, () => loadSettings()),
+    );
+});
+onChange((e) => {
+  if (e.target.id === "alkind") return openAlertsSetup(e.target.value);
+  return NEXT;
+});

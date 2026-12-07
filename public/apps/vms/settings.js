@@ -10,6 +10,8 @@ import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
 import { guestBody } from "./lifecycle.js";
 import { openConsole } from "../console/console.js";
+import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
+import { after } from "./hardware.js";
 
 /**
  * Keeps every node and guest loaded ahead of time, so switching between them shows the page at once.
@@ -335,3 +337,23 @@ export async function askGuestDisc(slot = "ide2") {
     <label class="field restartname"><span>Installer disc</span><select id="gdisc"><option value="">No disc</option>${now && !known ? `<option value="${esc(now)}" selected>${esc(discName(now))}</option>` : ""}${discs.map((d) => `<option value="${esc(d.volid)}" ${d.volid === now ? "selected" : ""}>${esc(d.label)}</option>`).join("")}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-gdiscgo="1">Save</button></div>`);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("bootmenu", (d) => forceBios(+d.bootmenu));
+onClick("setsave", () => saveSettings());
+onClick("setundo", () => renderDetail());
+onClick("gdisc", (d) => askGuestDisc(d.gdisc === "1" ? "ide2" : d.gdisc));
+onClick("gdiscgo", (d) => {
+  if (d.gdiscgo) {
+    const v = selected();
+    return runAction("guest-disc", v.node, `Changing the disc in ${v.name}`, { ...guestBody(v), slot: S.discSlot ?? "ide2", disc: $("#gdisc").value }, after);
+  }
+});
+onChange((e) => {
+  if (e.target.closest?.("#setform")) settingsTouched();
+  return NEXT;
+});
+onInput((e) => {
+  if (e.target.closest?.("#setform")) settingsTouched();
+  return NEXT;
+});

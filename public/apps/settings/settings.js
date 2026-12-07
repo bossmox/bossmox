@@ -4,10 +4,12 @@ import { signal } from "../../core/api.js";
 import { S, wins } from "../../core/state.js";
 import { confirmAction } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { onlineNodes } from "../../core/live.js";
+import { onlineNodes, refresh } from "../../core/live.js";
 import { loadHealthCheck } from "../health/health.js";
 import { alertsSection } from "./alerts.js";
 import { redundancySection } from "./cluster.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
+import { loadBackups } from "../backups/backups.js";
 
 /*
  * Settings (ADR 0029). Recommended settings are Proxmox's own cluster options, read fresh each time, each a switch
@@ -122,3 +124,77 @@ export function askSetting(id, on, choice) {
   }[id];
   confirmAction(words[0], words[1], words[2], save({ id, on, choice }), !on && s.recommend === true);
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("updatecheck", (d, _t) => {
+  if (d.updatecheck) {
+    const on = d.updatecheck === "on";
+    const after = async () => {
+      await refresh();
+      if (wins.health) {
+        S.healthAgain = true;
+        await loadHealthCheck();
+      }
+    };
+    return on
+      ? confirmAction(
+          "Check for BossMox updates?",
+          "Every 6 hours BossMox asks GitHub whether a newer version is out, and tells you if there is. It never installs anything by itself. GitHub sees this BossMox's internet address when it asks.",
+          "Check for updates",
+          () => runAction("preferences-set", onlineNodes()[0], "Saving", { updateCheck: true }, after),
+        )
+      : confirmAction(
+          "Stop checking for updates?",
+          "BossMox will stop asking GitHub for new versions, for everyone who uses it, so it won't tell you when one is out. You can turn the check back on in the health check.",
+          "Stop checking",
+          () => runAction("preferences-set", onlineNodes()[0], "Saving", { updateCheck: false }, after),
+        );
+  }
+});
+onClick("backupselsewhere", (d, _t) => {
+  if (d.backupselsewhere) {
+    const on = d.backupselsewhere === "on";
+    const after = async () => {
+      await refresh();
+      if (wins.backups) await loadBackups();
+      if (wins.health) {
+        S.healthAgain = true;
+        await loadHealthCheck();
+      }
+    };
+    return on
+      ? confirmAction(
+          "Stop warning about backup schedules?",
+          "Use this if your guests are backed up by something Proxmox doesn't know about, such as Veeam, a script or another backup server. BossMox stops warning about guests without a Proxmox backup schedule, for everyone who uses it, in every browser. Failed Proxmox backups are still reported, and you can turn the warnings back on any time.",
+          "Stop the warnings",
+          () => runAction("preferences-set", onlineNodes()[0], "Saving", { backupsElsewhere: true }, after),
+        )
+      : confirmAction("Check backup schedules again?", "BossMox will warn again about any guest that isn't on a Proxmox backup schedule, for everyone who uses it.", "Check schedules again", () =>
+          runAction("preferences-set", onlineNodes()[0], "Saving", { backupsElsewhere: false }, after),
+        );
+  }
+});
+onClick("setsw", (d) => {
+  if (d.setsw) {
+    const s = S.recommended?.find((x) => x.id === d.setsw);
+    if (!s) return;
+    return askSetting(s.id, !s.on, S.setChoice[s.id] ?? s.choice ?? "");
+  }
+});
+onClick("setagain", (d) => {
+  if (d.setagain) {
+    S.recommended = null;
+    drawSettings();
+    return loadSettings();
+  }
+});
+onChange((e) => {
+  if (e.target.dataset?.setpick) {
+    const id = e.target.dataset.setpick;
+    S.setChoice[id] = e.target.value;
+    // Already on: a new pick is a change of its own, so it asks too. Off: it's what the switch will use.
+    if (S.recommended?.find((x) => x.id === id)?.on) askSetting(id, true, e.target.value);
+    return;
+  }
+  return NEXT;
+});

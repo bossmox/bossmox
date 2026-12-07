@@ -3,12 +3,14 @@ import { $, esc } from "../core/dom.js";
 import { wait } from "../core/format.js";
 import { post, signal } from "../core/api.js";
 import { S } from "../core/state.js";
-import { closeDialog, closeRow, dialog } from "../core/dialog.js";
-import { followTask } from "../core/tasks.js";
+import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js";
+import { followTask, runAction } from "../core/tasks.js";
 import { onlineNodes, refresh } from "../core/live.js";
 import { PHASE_WORDS, awayWords, keepFree, keepFreeField, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
 import { backupWarnLine, poolOption } from "./forms.js";
 import { renderHealth } from "../apps/desktop/side.js";
+import { openWin } from "../core/windows.js";
+import { NEXT, onChange, onClick } from "../core/events.js";
 
 /** Opens the start window: what will happen to each running VM, with a choice for each. */
 export async function openRunStart(kind, server = "", only = "", keep = undefined) {
@@ -281,3 +283,87 @@ export function runLine() {
   const n = r.nodes[r.current];
   return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("restartserver", (d) => openRunStart("restart", d.restartserver));
+onClick("shutdownserver", (d) => {
+  // Shut down a node (ADR 0045): the same plan as a restart, and the node stays off.
+  if (d.shutdownserver) return openRunStart("shutdown", d.shutdownserver);
+});
+onClick("rolling", () => openRunStart("update"));
+onClick("pvenote", (d) => (d.pvenote === "ended" ? openWin("health") : openRunStart("update")));
+onClick("runupgrade", () => openRunStart("upgrade"));
+onClick("runupgradeone", (d) => openRunStart("upgrade", "", d.runupgradeone));
+onClick("upnode", (d) => {
+  // One path for upgrading a node (ADR 0044): a node a stopped run left switched is finished by a run of one node.
+  if (d.upnode) return openRunStart("upgrade", "", d.upnode);
+});
+onClick("runstart", (d, t) => {
+  if (d.runstart) {
+    t.disabled = true;
+    return startRun();
+  }
+});
+onClick("runagain", (d) => {
+  if (d.runagain) {
+    const [, kind, server, only, keep] = d.runagain.split(":");
+    return openRunStart(kind, server, only, keep ? Number(keep) : undefined);
+  }
+});
+onClick("runopen", () => openRun());
+onClick("runclose", (d) => {
+  if (d.runclose) {
+    S.runView = (S.runView ?? 0) + 1;
+    return closeDialog();
+  }
+});
+onClick("runsettings", (d) => {
+  // The move speed limit lives in Settings: the run window closes first, the run carries on (ADR 0045, A8).
+  if (d.runsettings) {
+    S.runView = (S.runView ?? 0) + 1;
+    closeDialog();
+    return openWin("settings");
+  }
+});
+onClick("runstop", (d, t) => {
+  if (d.runstop) {
+    t.disabled = true;
+    // Any node's name will do: while every node restarts there may be no online one (design review M6).
+    return post("api/action/run-stop", { server: onlineNodes()[0] ?? S.data?.nodes?.[0]?.name ?? "" })
+      .then(async (res) => (res.ok ? null : Promise.reject(new Error((await res.json()).error))))
+      .catch((err) => dialog(`<h3>It didn't stop</h3><p class="loginerr">${esc(err.message)}</p>${closeRow}`));
+  }
+});
+onClick("backup", (d) => {
+  if (d.backup) {
+    const server = d.backup;
+    const ids = (S.restart?.guests ?? []).map((v) => v.id).join(",");
+    const storage = $("#rstore").value;
+    return confirmAction(
+      `Back up ${S.restart.guests.length} on ${server}?`,
+      `This saves a copy to ${storage}. They stay running, though they may feel slower while it runs.`,
+      `Back up to ${storage}`,
+      () => runAction("back-up-guests", server, `Backing up ${server}`, { guests: ids, storage }, () => openRunStart(S.runStart?.kind === "shutdown" ? "shutdown" : "restart", server)),
+    );
+  }
+});
+onClick("install", (d) => {
+  // Install updates on one node is a run of that node alone (ADR 0045): moves, install, restart if needed, guests home.
+  if (d.install) return openRunStart("update", "", d.install);
+});
+onChange((e) => {
+  if (e.target.dataset?.keepagain) {
+    // For this run only (ADR 0044): plan again with it, nothing saved, so nothing to ask first.
+    const [, kind, server, only] = e.target.dataset.keepagain.split(":");
+    const keepFreePct = Number(e.target.value);
+    // Each guest's choice is only in the window, so it's kept and put back (#74).
+    const picked = [...document.querySelectorAll("[data-vmchoice]")].map((x) => [x.dataset.vmchoice, x.value]);
+    return openRunStart(kind, server, only, keepFreePct).then(() => {
+      for (const [id, value] of picked) {
+        const x = document.querySelector(`[data-vmchoice="${id}"]`);
+        if (x) x.value = value;
+      }
+    });
+  }
+  return NEXT;
+});

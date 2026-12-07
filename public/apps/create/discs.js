@@ -2,10 +2,12 @@
 import { $, esc } from "../../core/dom.js";
 import { signal } from "../../core/api.js";
 import { S } from "../../core/state.js";
-import { closeRow, dialog, failDialog, } from "../../core/dialog.js";
+import { closeRow, dialog, failDialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
-import { noPlaceFor, } from "../../features/forms.js";
+import { noPlaceFor } from "../../features/forms.js";
 import { loadCreate } from "./create.js";
+import { onClick } from "../../core/events.js";
+import { askUpload } from "../../features/discs.js";
 
 export async function askDownloadTemplate() {
   const { server } = S.createFor;
@@ -54,3 +56,10 @@ export function downloadDisc() {
   const kind = $("#ckind").value;
   runAction("disc-download", server, "Downloading the disc", { url, storage: $("#discstore").value }, () => loadCreate(server, kind));
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("discadd", () => askDisc());
+onClick("discgo", () => downloadDisc());
+onClick("discupload", () => askUpload(S.createFor.server, S.createPlan?.mediaStorages ?? [], () => loadCreate(S.createFor.server, S.createFor.kind)));
+onClick("tmpladd", () => askDownloadTemplate());
+onClick("tmplgo", () => downloadTemplate());

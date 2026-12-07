@@ -4,6 +4,7 @@ import { signal } from "../core/api.js";
 import { S } from "../core/state.js";
 import { dialog } from "../core/dialog.js";
 import { USE_WORDS } from "../apps/storage/storage.js";
+import { NEXT, onChange } from "../core/events.js";
 
 /**
  * Nothing on the node can hold this. Say so, and offer the fix instead of stopping (ADR 0014): a storage that
@@ -65,3 +66,12 @@ function bridgeWords(node, name) {
 }
 
 export const bridgeOptions = (node, list) => list.map((b) => `<option value="${esc(b)}">${esc(bridgeWords(node, b))}</option>`).join("");
+
+/* Buttons and fields this module answers (ADR 0046). */
+onChange((e) => {
+  if (e.target.dataset?.bkwarn) {
+    const line = e.target.closest("#dialog")?.querySelector(".warnline");
+    if (line) line.textContent = backupWarning(e.target.dataset.bkwarn, e.target.value);
+  }
+  return NEXT;
+});

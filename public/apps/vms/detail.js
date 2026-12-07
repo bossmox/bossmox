@@ -7,9 +7,13 @@ import { loadUsage, usagePane } from "../../features/usage.js";
 import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
-import { checkSnapshots } from "./lifecycle.js";
+import { checkSnapshots, guestBody } from "./lifecycle.js";
 import { discSection, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
+import { refresh } from "../../core/live.js";
+import { onClick } from "../../core/events.js";
+import { confirmAction } from "../../core/dialog.js";
+import { runAction } from "../../core/tasks.js";
 
 export function renderDetail() {
   const box = $("#vmdetail");
@@ -143,3 +147,23 @@ export async function loadAddress(v) {
     /* the next look asks again */
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("agenton", (d) => {
+  if (d.agenton) {
+    const v = S.data?.vms.find((g) => g.id === +d.agenton);
+    if (!v) return;
+    return confirmAction(
+      `Turn on the guest agent setting for ${v.name}?`,
+      `It takes effect after ${v.name} is shut down and started again. The agent itself still has to be installed inside it.`,
+      "Turn it on",
+      () => runAction("guest-settings", v.node, `Saving ${v.name}`, { ...guestBody(v), changes: { agent: true } }, refresh),
+    );
+  }
+});
+onClick("tab", (d) => {
+  if (d.tab) {
+    S.tab = d.tab;
+    return renderDetail();
+  }
+});

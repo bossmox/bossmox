@@ -3,11 +3,12 @@ import { $, esc } from "../../core/dom.js";
 import { post } from "../../core/api.js";
 import { APPS } from "../../core/apps.js";
 import { S, wins } from "../../core/state.js";
-import { openWin } from "../../core/windows.js";
+import { onClose, openWin } from "../../core/windows.js";
 import { closeRow, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { guestBody } from "../vms/lifecycle.js";
 import { closeTerminal, showTerminal, term } from "./terminal.js";
+import { onClick } from "../../core/events.js";
 
 /* Console: a container gets a terminal, and a VM shows its screen */
 export let vnc = null;
@@ -117,3 +118,12 @@ export async function openConsole(id) {
     dialog(`<h3>Couldn't open the console</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
   }
 }
+
+/* Buttons and fields this module answers (ADR 0046). */
+onClick("console", (d) => openConsole(+d.console));
+onClick("nodeconsole", (d) => openNodeConsole(d.nodeconsole));
+onClick("vnccad", () => vnc?.sendCtrlAltDel());
+onClose("console", () => {
+  closeVnc();
+  return false;
+});
