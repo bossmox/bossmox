@@ -7,44 +7,31 @@ import { fileURLToPath } from "node:url";
 import { AuthError, Sessions, type LoginOutcome, type Session } from "./auth.js";
 import { clientAddress, loadConfig, sameOrigin } from "./config.js";
 import { Terminals, type TermProxy } from "./terminal.js";
-import { buildOverview, type Guest, type Overview, type RawConfig, type RawResource, type RawSnapshot } from "./model.js";
-import { buildBackups, type BackupSource, type RawBackupFile, type RawBackupJob } from "./backups.js";
-import { FILE_STORAGE, installerLabel } from "./create.js";
-import { buildNetwork, type RawDns, type RawInterface } from "./network.js";
-import { eraseBlocker, hostIsValid, readHardDisks, StorageError, type RawDisk, type RawStorageConfig } from "./storage.js";
+import type { RawConfig, RawResource } from "./model.js";
+import { FILE_STORAGE } from "./create.js";
+import { hostIsValid, StorageError } from "./storage.js";
 import { pickAddresses, snapshotFix, HardwareError } from "./hardware.js";
 import { networkInterfaces } from "node:os";
 import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
-import { buildHealth, type HealthInput, type Leftover } from "./health.js";
-import { canChangeCluster, preferencesPath, seesAllGuestsFrom, readPreferences, scheduleWarnings, type Preferences } from "./preferences.js";
+import { buildHealth, type HealthInput } from "./health.js";
+import { canChangeCluster, preferencesPath, readPreferences, type Preferences } from "./preferences.js";
 import { settingsPath } from "./settings.js";
 import { movesPath } from "./moves.js";
 import { createJobs } from "./jobs.js";
-import { migrationNetwork } from "./cluster-net.js";
-import { buildRecommended, props } from "./recommended.js";
+import { props } from "./recommended.js";
 import { runsPath } from "./run.js";
 import { pageModules } from "./page-files.js";
+import { createGuestsLoads, type Loaded } from "./loads/guests.js";
+import { createNodesLoads } from "./loads/nodes.js";
+import { createBackupsLoads } from "./loads/backups.js";
+import { createClusterLoads } from "./loads/cluster.js";
+import { createStorageLoads } from "./loads/storage.js";
 import { UPDATE_COMMAND, UpdateChecker, versionNumbers } from "./update-check.js";
-import { buildStorageMap, type GuestRefs, type RawLvm, type RawMount, type RawStorageStatus, type RawVolume, type RawZfsDetail } from "./storage-map.js";
 import { auditLine } from "./audit.js";
 import { sharedLoad } from "./shared-load.js";
 import { readJsonBody } from "./body.js";
-import {
-  buildTaskFeed,
-  buildServerDetail,
-  section,
-  tieBreakerVotes,
-  type RawRepositories,
-  type RawService,
-  type RawStatus,
-  type RawSubscription,
-  type RawTask,
-  type RawTaskStatus,
-  type RawUpdate,
-  type TaskFeed,
-  type ServerDetail,
-} from "./server-detail.js";
+import { tieBreakerVotes, type RawRepositories, type RawTask, type RawTaskStatus } from "./server-detail.js";
 import { hostName, requestPath } from "./config.js";
 import { NODE_NAME, STORAGE, SNAPSHOT_NAME, text } from "./checks.js";
 import type { Action } from "./actions/action.js";
@@ -140,7 +127,6 @@ const secureCookie = Boolean(config.tls) || config.behindProxy;
 const COOKIE = secureCookie ? "__Host-bossmox_session" : "bossmox_session";
 // A proxy on a custom port often drops that port from Host, so behind one the configured names are enough.
 const proxiedNames = config.behindProxy || config.trustedProxies.size > 0 ? config.publicNames : new Set<string>();
-type Loaded = Overview & { tasks: TaskFeed; preferences: Preferences };
 const cache = new WeakMap<Session, { at: number; value: Promise<Loaded>; epoch: number }>();
 
 /** Cluster-wide preferences (ADR 0018), read once at start. A change bumps the epoch, so no cached view outlives it. */
@@ -285,30 +271,12 @@ const runUpgrade = createRunUpgrade({ pve, sources: upgradeSources, nodes: nodeU
 updates.start();
 const HAS_VERSION = versionNumbers(VERSION) !== null;
 const SHORT_VERSION = VERSION.replace(/^(\d+\.\d+\.\d+(?:-[a-z]+)?).*$/, "$1");
+const { loadOverview, loadRestorePlan, loadCreatePlan } = createGuestsLoads({ pve, preferences: () => preferences });
+const { loadServerDetail, loadNetwork } = createNodesLoads({ pve, loadOverview });
+const { loadBackups } = createBackupsLoads({ pve, preferences: () => preferences, loadOverview });
+const { readOptions, loadRecommended } = createClusterLoads({ pve, readNetCheck: (t) => jobs.readNetCheck(t), overview });
+const { nodeDisks, leftoverDisks, loadStorageMap, storageMapFor, seesAllGuests, guestRefs } = createStorageLoads({ pve, overview });
 const updateView = () => (HAS_VERSION ? { on: updates.state.on, available: updates.state.available, command: UPDATE_COMMAND } : null);
-
-async function fetchGuest(r: RawResource, ticket: string): Promise<[number, Guest]> {
-  const base = `/nodes/${encodeURIComponent(r.node ?? "")}/${r.type}/${r.vmid}`;
-  const [cfg, snaps] = await Promise.allSettled([pve.get<RawConfig>(`${base}/config`, ticket), pve.get<RawSnapshot[]>(`${base}/snapshot`, ticket)]);
-  const guest: Guest = {};
-  if (cfg.status === "fulfilled") guest.config = cfg.value;
-  if (snaps.status === "fulfilled") guest.snapshots = snaps.value;
-  return [Number(r.vmid ?? 0), guest];
-}
-
-async function loadOverview(ticket: string): Promise<Loaded> {
-  const resources = await pve.get<RawResource[]>("/cluster/resources", ticket);
-  const guests = resources.filter((r) => (r.type === "qemu" || r.type === "lxc") && r.status !== "unknown");
-  const [details, notBackedUp, tasks] = await Promise.all([
-    Promise.all(guests.map((g) => fetchGuest(g, ticket))),
-    // Limited accounts can't read this report, and that shouldn't blank the whole screen.
-    pve.get<{ vmid: number }[]>("/cluster/backup-info/not-backed-up", ticket).catch(() => []),
-    pve.get<(RawTask & { node?: string })[]>("/cluster/tasks", ticket).catch(() => []),
-  ]);
-  // With backups done another way, nobody is warned about guests missing a Proxmox schedule (ADR 0018).
-  const view = buildOverview(resources, new Map(details), scheduleWarnings(preferences, notBackedUp));
-  return { ...view, tasks: buildTaskFeed(tasks, view.vms), preferences };
-}
 
 function overview(session: Session): Promise<Loaded> {
   const hit = cache.get(session);
@@ -319,142 +287,9 @@ function overview(session: Session): Promise<Loaded> {
   return value;
 }
 
-async function loadServerDetail(name: string, ticket: string): Promise<ServerDetail> {
-  const base = `/nodes/${encodeURIComponent(name)}`;
-  const [status, updates, repos, subscription, services, tasks, clusterStatus] = await Promise.all([
-    section(pve.get<RawStatus>(`${base}/status`, ticket)),
-    section(pve.get<RawUpdate[]>(`${base}/apt/update`, ticket)),
-    section(pve.get<RawRepositories>(`${base}/apt/repositories`, ticket)),
-    section(pve.get<RawSubscription>(`${base}/subscription`, ticket)),
-    section(pve.get<RawService[]>(`${base}/services`, ticket)),
-    section(pve.get<RawTask[]>(`${base}/tasks?limit=25`, ticket)),
-    section(pve.get<{ type?: string }[]>("/cluster/status", ticket)),
-  ]);
-  return buildServerDetail(name, status, updates, repos, subscription, services, tasks, clusterStatus);
-}
-
-export interface RawStorage {
-  storage: string;
-  active?: number;
-  enabled?: number;
-  avail?: number;
-  shared?: number;
-}
-const usable = (s: RawStorage) => s.active !== 0 && s.enabled !== 0;
-
-async function loadBackups(ticket: string) {
-  const data = await loadOverview(ticket);
-  const online = data.nodes.filter((n) => n.online).map((n) => n.name);
-  const sharedSeen = new Set<string>();
-  const perNode = await Promise.all(
-    online.map(async (node) => {
-      const base = `/nodes/${encodeURIComponent(node)}/storage`;
-      const storages = (await pve.get<RawStorage[]>(`${base}?content=backup`, ticket)).filter(usable);
-      return { node, base, storages };
-    }),
-  );
-  const reads: Promise<BackupSource[]>[] = [];
-  for (const { node, base, storages } of perNode) {
-    for (const s of storages) {
-      // Storage shared between servers holds the same files, so read it once.
-      if (s.shared === 1) {
-        if (sharedSeen.has(s.storage)) continue;
-        sharedSeen.add(s.storage);
-      }
-      reads.push(
-        pve
-          .get<RawBackupFile[]>(`${base}/${encodeURIComponent(s.storage)}/content?content=backup`, ticket)
-          .then((files) => files.map((file) => ({ node, storage: s.storage, file })))
-          .catch(() => []),
-      );
-    }
-  }
-  const [files, backupJobs, notBackedUp] = await Promise.all([
-    Promise.all(reads),
-    pve.get<RawBackupJob[]>("/cluster/backup", ticket).catch(() => []),
-    pve.get<{ vmid: number }[]>("/cluster/backup-info/not-backed-up", ticket).catch(() => []),
-  ]);
-  return {
-    ...buildBackups(
-      files.flat(),
-      data.vms.map((v) => ({ id: v.id, name: v.name })),
-      backupJobs,
-      scheduleWarnings(preferences, notBackedUp),
-    ),
-    backupsElsewhere: preferences.backupsElsewhere,
-  };
-}
-
-async function loadRestorePlan(name: string, type: "qemu" | "lxc", ticket: string) {
-  const content = type === "qemu" ? "images" : "rootdir";
-  const [storages, nextId] = await Promise.all([pve.get<RawStorage[]>(`/nodes/${encodeURIComponent(name)}/storage?content=${content}`, ticket), pve.get<string | number>("/cluster/nextid", ticket)]);
-  return { nextId: Number(nextId), storages: storages.filter(usable).map((s) => s.storage) };
-}
-
-async function loadNetwork(name: string, ticket: string) {
-  const base = `/nodes/${encodeURIComponent(name)}`;
-  const [data, interfaces, dns] = await Promise.all([loadOverview(ticket), pve.get<RawInterface[]>(`${base}/network`, ticket), pve.get<RawDns>(`${base}/dns`, ticket).catch(() => null)]);
-  return buildNetwork(name, interfaces, dns, data.vms);
-}
-
-async function loadCreatePlan(name: string, kind: "qemu" | "lxc", ticket: string) {
-  const base = `/nodes/${encodeURIComponent(name)}`;
-  const content = kind === "qemu" ? "iso" : "vztmpl";
-  const [disks, media, bridges, status, nextId] = await Promise.all([
-    pve.get<RawStorage[]>(`${base}/storage?content=${kind === "qemu" ? "images" : "rootdir"}`, ticket),
-    pve.get<RawStorage[]>(`${base}/storage?content=${content}`, ticket),
-    pve.get<{ iface: string }[]>(`${base}/network?type=any_bridge`, ticket),
-    pve.get<RawStatus>(`${base}/status`, ticket),
-    pve.get<string | number>("/cluster/nextid", ticket),
-  ]);
-  const files = await Promise.all(media.filter(usable).map((s) => pve.get<{ volid: string }[]>(`${base}/storage/${encodeURIComponent(s.storage)}/content?content=${content}`, ticket).catch(() => [])));
-  return {
-    nextId: String(nextId),
-    storages: disks.filter(usable).map((s) => ({ name: s.storage, freeGb: Math.round((s.avail ?? 0) / 1024 ** 3) })),
-    installers: files.flat().map((f) => ({ volid: f.volid, label: installerLabel(f.volid) })),
-    mediaStorages: media.filter(usable).map((s) => s.storage),
-    bridges: bridges.map((b) => b.iface),
-    cores: Number(status.cpuinfo?.cpus ?? 0),
-    memoryGb: Math.floor((status.memory?.total ?? 0) / 1024 ** 3),
-  };
-}
+export type { RawStorage } from "./loads/guests.js";
 
 const _enc = encodeURIComponent;
-
-/** The cluster options the recommended settings read and change, plus the move network judged from them. */
-async function readOptions(ticket: string) {
-  const [options, net] = await Promise.all([pve.get<Record<string, unknown>>("/cluster/options", ticket), jobs.readNetCheck(ticket)]);
-  return { options, net: { ...net, current: migrationNetwork(options.migration as string | { network?: string } | undefined) } };
-}
-
-/** Recommended settings (ADR 0029), read fresh from Proxmox each time the window opens. */
-async function loadRecommended(session: Session) {
-  const t = session.ticket;
-  const [data, { options, net }, ha, perms, stores] = await Promise.all([
-    overview(session),
-    readOptions(t),
-    pve.get<{ sid?: string }[]>("/cluster/ha/resources", t).catch(() => []),
-    pve.get<Record<string, Record<string, number>>>("/access/permissions?path=%2F", t).catch((): Record<string, Record<string, number>> => ({})),
-    pve.get<{ storage?: string; portal?: string; server?: string; disable?: number }[]>("/storage", t).catch(() => []),
-  ]);
-  const limit = Number(props(options.bwlimit).migration);
-  return buildRecommended({
-    nodes: data.nodes.length,
-    net,
-    moveLimit: Number.isFinite(limit) && limit > 0 ? limit : null,
-    haPolicy: props(options.ha).shutdown_policy ?? "conditional",
-    haGuests: ha.filter((r) => /^(vm|ct):/.test(r.sid ?? "")).length,
-    noBoot: data.vms.filter((v) => v.running && !v.template && !v.startsAtBoot).map((v) => ({ id: v.id, name: v.name })),
-    canChange: canChangeCluster(perms),
-    // An iSCSI portal ("10.0.100.31:3260") or a NAS address. Host names are left out: nothing to compare.
-    storage: stores
-      .filter((x) => x.disable !== 1)
-      .flatMap((x) => {
-        const ip = /^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.exec((x.portal ?? x.server ?? "").trim())?.[1];
-        return ip && x.storage ? [{ id: x.storage, ip }] : [];
-      }),
-  });
-}
 
 /** The sign-in realms. Anyone can ask for them, so one load a minute is shared by everyone (#59). */
 const realms = sharedLoad(60 * 1000, () => pve.get<{ realm: string; comment?: string; default?: number }[]>("/access/domains"));
@@ -503,16 +338,6 @@ function rule<T>(run: () => T): T {
     throw err;
   }
 }
-/** Drives guests on this node use directly, by device path, so they never look free to wipe. */
-const passedThrough = (name: string, data: Overview) => data.vms.filter((v) => v.node === name).flatMap((v) => v.devices.map((device) => ({ device, guest: v.name })));
-/**
- * The node's drives. Anything that can erase one passes a fresh overview, so a guest added a moment ago counts, and
- * every drive is blocked when BossMox can't be sure no guest uses it (review S1).
- */
-const nodeDisks = async (name: string, ticket: string, data: Overview) => {
-  const [raw, seesAll] = await Promise.all([pve.get<RawDisk[]>(`/nodes/${encodeURIComponent(name)}/disks/list?include-partitions=1`, ticket), seesAllGuests(ticket)]);
-  return readHardDisks(raw, passedThrough(name, data), eraseBlocker(guestRefs(data), seesAll));
-};
 const usesStorageNames = (body: unknown) => (Array.isArray(body) ? body.filter((d): d is string => typeof d === "string").slice(0, 32) : []);
 const kindOf = (body: Record<string, unknown>) => (body.type === "lxc" ? ("lxc" as const) : ("qemu" as const));
 // Dot-only names ("." and "..") are refused: addresses fold them into the path around them (pre-public review 2026-11-09).
@@ -628,18 +453,6 @@ async function loadHealth(session: Session) {
   });
 }
 
-/** Every leftover disk with its size, asked of the storage that holds it. A size it can't read is left as unknown. */
-async function leftoverDisks(vms: Overview["vms"], ticket: string): Promise<Leftover[]> {
-  const list = vms.flatMap((v) => v.leftover.map((d) => ({ vmid: v.id, guest: v.name, node: v.node, type: (v.type === "lxc" ? "lxc" : "qemu") as Leftover["type"], slot: d.slot, volume: d.volume })));
-  return Promise.all(
-    list.map(async (d) => {
-      const storage = d.volume.split(":")[0] ?? "";
-      const info = await pve.get<{ size?: number }>(`/nodes/${encodeURIComponent(d.node)}/storage/${encodeURIComponent(storage)}/content/${encodeURIComponent(d.volume)}`, ticket).catch(() => null);
-      return { ...d, sizeGb: info?.size ? Math.round((info.size / 1024 ** 3) * 10) / 10 : null };
-    }),
-  );
-}
-
 /** Waits for a Proxmox task to finish, and fails with its own words if it didn't end OK. */
 async function finishTask(node: string, upid: string, who: Identity, seconds: number) {
   const path = `/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`;
@@ -656,67 +469,6 @@ async function finishTask(node: string, upid: string, who: Identity, seconds: nu
   throw new HttpError(504, "Proxmox is taking a long time. Check the node's activity, then look again.");
 }
 
-/**
- * Everything one node says about its disks and storage, asked in parallel (ADR 0014). A part the person's account
- * can't read comes back empty, so the map still shows what it can, with those pools under "disk not identified".
- */
-async function loadStorageMap(name: string, session: Session) {
-  return storageMapFor(name, session.ticket, await overview(session));
-}
-async function storageMapFor(name: string, t: string, data: Overview) {
-  const base = `/nodes/${encodeURIComponent(name)}`;
-  const quiet = <T>(p: Promise<T>, fallback: T) =>
-    p.catch((err) => {
-      if (err instanceof PveError && err.status === 401) throw err;
-      return fallback;
-    });
-  const [disks, lvm, zfsList, directory, config, status, nodeStatus, seesAll] = await Promise.all([
-    quiet(pve.get<RawDisk[]>(`${base}/disks/list?include-partitions=1`, t), []),
-    quiet(pve.get<RawLvm>(`${base}/disks/lvm`, t), null),
-    quiet(pve.get<{ name: string }[]>(`${base}/disks/zfs`, t), []),
-    quiet(pve.get<RawMount[]>(`${base}/disks/directory`, t), []),
-    pve.get<RawStorageConfig[]>("/storage", t),
-    pve.get<RawStorageStatus[]>(`${base}/storage`, t),
-    quiet(pve.get<{ rootfs?: { total?: number } }>(`${base}/status`, t), {}),
-    seesAllGuests(t),
-  ]);
-  const zfsEntries = await Promise.all(zfsList.map(async (z) => [z.name, await quiet(pve.get<RawZfsDetail>(`${base}/disks/zfs/${encodeURIComponent(z.name)}`, t), {})] as const));
-  const active = status.filter((s) => s.enabled !== 0 && s.active === 1);
-  const unreadable: string[] = [];
-  const contentEntries = await Promise.all(
-    active.map(
-      async (s) =>
-        [
-          s.storage,
-          await quiet(pve.get<RawVolume[]>(`${base}/storage/${encodeURIComponent(s.storage)}/content`, t), null).then((v) => {
-            if (v === null) unreadable.push(s.storage);
-            return v ?? [];
-          }),
-        ] as const,
-    ),
-  );
-  const map = buildStorageMap(
-    {
-      node: name,
-      disks,
-      lvm,
-      zfs: Object.fromEntries(zfsEntries),
-      directory,
-      config,
-      status,
-      rootfs: nodeStatus.rootfs ?? null,
-      content: Object.fromEntries(contentEntries),
-      contentUnknown: unreadable,
-      passedThrough: passedThrough(name, data),
-      guests: guestRefs(data),
-      allNodesOnline: data.nodes.every((n) => n.online),
-      seesAllGuests: seesAll,
-    },
-    data.nodes.length > 1,
-  );
-  return { map, diskList: readHardDisks(disks, passedThrough(name, data), eraseBlocker(guestRefs(data), seesAll)), config, directory };
-}
-
 /** What this person may see of a run or move job: all of it if they started it or can change the cluster (review S6). */
 async function viewerOf(session: Session, startedBy: string | undefined) {
   const data = await overview(session);
@@ -725,15 +477,6 @@ async function viewerOf(session: Session, startedBy: string | undefined) {
   const perms = await pve.get<Record<string, Record<string, number>>>("/access/permissions?path=%2F", session.ticket).catch((): Record<string, Record<string, number>> => ({}));
   return { full: canChangeCluster(perms), ...view };
 }
-
-/** Whether this account can see every guest. Without it, a guest it can't see looks like a deleted one. */
-async function seesAllGuests(ticket: string): Promise<boolean> {
-  // Every path, not only /vms: a NoAccess further down hides guests (review 2, S1).
-  const perms = await pve.get<Record<string, Record<string, number>>>("/access/permissions", ticket).catch((): Record<string, Record<string, number>> => ({}));
-  return seesAllGuestsFrom(perms);
-}
-
-const guestRefs = (data: Overview): GuestRefs[] => data.vms.map((v) => ({ vmid: v.id, name: v.name, known: v.configLoaded, refs: v.refs }));
 
 async function snapshotFixFor(node: string, path: string, ticket: string): Promise<string[]> {
   const [config, storages] = await Promise.all([pve.get<RawConfig>(`${path}/config`, ticket), pve.get<{ storage: string; type?: string }[]>(`/nodes/${encodeURIComponent(node)}/storage`, ticket)]);
