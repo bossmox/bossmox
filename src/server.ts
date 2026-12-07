@@ -24,6 +24,7 @@ import { createJobs } from "./jobs.js";
 import { migrationNetwork } from "./cluster-net.js";
 import { buildRecommended, props } from "./recommended.js";
 import { runsPath } from "./run.js";
+import { pageModules } from "./page-files.js";
 import { UPDATE_COMMAND, UpdateChecker, versionNumbers } from "./update-check.js";
 import { buildStorageMap, type GuestRefs, type RawLvm, type RawMount, type RawStorageStatus, type RawVolume, type RawZfsDetail } from "./storage-map.js";
 import { auditLine } from "./audit.js";
@@ -86,9 +87,7 @@ const VERSION = (() => {
 const STATIC: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/guest-list.js": ["guest-list.js", "text/javascript; charset=utf-8"],
-  "/help.js": ["help.js", "text/javascript; charset=utf-8"],
+  ...pageModules(PUBLIC),
   "/vendor/xterm.js": ["vendor/xterm.js", "text/javascript; charset=utf-8"],
   "/vendor/addon-fit.js": ["vendor/addon-fit.js", "text/javascript; charset=utf-8"],
   "/vendor/xterm.css": ["vendor/xterm.css", "text/css; charset=utf-8"],

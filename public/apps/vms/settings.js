@@ -1,0 +1,337 @@
+/* VMs and Containers: the Settings tab. */
+import { $, esc } from "../../core/dom.js";
+import { post, signal } from "../../core/api.js";
+import { S } from "../../core/state.js";
+import { closeDialog, closeRow, confirmAction, dialog, failDialog } from "../../core/dialog.js";
+import { runAction } from "../../core/tasks.js";
+import { refresh } from "../../core/live.js";
+import { planFor } from "../../features/forms.js";
+import { selected } from "./list.js";
+import { renderDetail } from "./detail.js";
+import { guestBody } from "./lifecycle.js";
+import { openConsole } from "../console/console.js";
+
+/**
+ * Keeps every node and guest loaded ahead of time, so switching between them shows the page at once.
+ * One request at a time, so a big cluster doesn't get hit with all of them together, and only while
+ * the window that shows them is open. The first run, at sign-in, covers windows that aren't open yet.
+ */
+export async function loadCpuTypes(node) {
+  if (S.cpuTypes || !node) return;
+  try {
+    S.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
+  } catch {
+    /* the common types are still offered */
+  }
+}
+
+/* Changing a VM or container's settings. The whole tab is the form, and only what changed gets sent. */
+const CPU_COMMON = [
+  ["", "Proxmox default (kvm64)"],
+  ["x86-64-v2-AES", "x86-64-v2-AES: moves between most hardware"],
+  ["x86-64-v3", "x86-64-v3: newer, still portable"],
+  ["host", "host: fastest, but needs matching hardware to move"],
+];
+
+const OS_WORDS = [
+  ["l26", "Linux"],
+  ["win11", "Windows 11 or Server 2022 and later"],
+  ["win10", "Windows 10 or Server 2016 and 2019"],
+  ["win8", "Windows 8 or Server 2012"],
+  ["win7", "Windows 7 or Server 2008 R2"],
+  ["l24", "Older Linux (2.4)"],
+  ["solaris", "Solaris"],
+  ["other", "Something else"],
+];
+
+const MACHINE_WORDS = [
+  ["", "i440fx (default)"],
+  ["q35", "q35 (newer, needed for PCIe passthrough)"],
+];
+
+const CONTROLLER_WORDS = [
+  ["virtio-scsi-single", "VirtIO SCSI single (best for Linux)"],
+  ["virtio-scsi-pci", "VirtIO SCSI"],
+  ["lsi", "LSI 53C895A (works without drivers)"],
+  ["lsi53c810", "LSI 53C810"],
+  ["megasas", "MegaRAID SAS"],
+  ["pvscsi", "VMware PVSCSI"],
+];
+
+const DISPLAY_WORDS = [
+  ["", "Default"],
+  ["std", "Standard VGA"],
+  ["virtio", "VirtIO GPU"],
+  ["qxl", "SPICE (qxl)"],
+  ["vmware", "VMware compatible"],
+  ["serial0", "Serial console"],
+  ["none", "None"],
+];
+
+const WAIT_WORDS = {
+  memory: "Memory",
+  cores: "Processor cores",
+  sockets: "Sockets",
+  cpu: "Processor type",
+  balloon: "Memory it can shrink to",
+  machine: "Machine type",
+  scsihw: "Disk controller",
+  vga: "Display",
+  ostype: "Operating system",
+  name: "Name",
+  onboot: "Start at boot",
+  swap: "Swap",
+  agent: "Guest agent",
+  tablet: "Tablet pointer",
+  numa: "NUMA",
+  cpulimit: "Processor limit",
+  hostname: "Name",
+  features: "Features",
+  nameserver: "DNS servers",
+  searchdomain: "Search domain",
+  bios: "Starts with",
+};
+
+const pickOne = (id, choices, now) => {
+  const list = choices.some(([k]) => k === now) ? choices : [...choices, [now, now]];
+  return `<select data-set="${id}">${list.map(([k, l]) => `<option value="${esc(k)}" ${k === now ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+};
+
+const setText = (id, label, now, extra = "") =>
+  `<label class="field"><span>${label}</span><input data-set="${id}" value="${esc(now ?? "")}" autocomplete="off" autocapitalize="none" spellcheck="false" ${extra}></label>`;
+
+const setNumber = (id, label, now, extra = "") => `<label class="field"><span>${label}</span><input data-set="${id}" type="number" value="${now ?? ""}" ${extra}></label>`;
+
+const setGb = (id, label, mb, extra = "") =>
+  `<label class="field"><span>${label}</span><input data-set="${id}" data-gb="1" type="number" min="0" step="0.25" value="${mb === null || mb === undefined ? "" : mb / 1024}" ${extra}></label>`;
+
+const setCheck = (id, label, on) => `<label class="createcheck"><input data-set="${id}" type="checkbox" ${on ? "checked" : ""}> ${label}</label>`;
+
+const setPick = (id, label, choices, now) => `<label class="field"><span>${label}</span>${pickOne(id, choices, now)}</label>`;
+
+export function settingsPane(v) {
+  const s = v.settings;
+  if (!s) return `<p class="meta">Proxmox didn't return this guest's settings.</p>`;
+  // What the form shows. Refreshes update v.settings but don't redraw the form, so changes are counted against this copy:
+  // otherwise a field nobody touched here would be saved back over a change made elsewhere meanwhile (#56).
+  S.setBase = { id: v.id, settings: { ...s } };
+  const cpu = [...CPU_COMMON, ...(S.cpuTypes ?? []).filter((c) => !CPU_COMMON.some(([k]) => k === c)).map((c) => [c, c])];
+  const common = `<h3 class="sethead">General</h3>
+    ${setText("name", "Name", s.name, 'maxlength="63"')}
+    <label class="field"><span>Notes</span><textarea data-set="notes" rows="3" maxlength="8000">${esc(s.notes)}</textarea></label>
+    <div class="createrow">${setText("tags", "Tags, separated by spaces", s.tags)}${setNumber("startOrder", "Start order, if it matters", s.startOrder, 'min="1" max="999"')}</div>
+    ${setCheck("onboot", "Start when its node starts", s.onboot)}
+    ${setCheck("protection", "Protect from being deleted", s.protection)}`;
+  const body =
+    v.type === "qemu"
+      ? `${common}
+    <h3 class="sethead">Processor</h3>
+    <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("sockets", "Sockets", s.sockets, 'min="1" max="4"')}</div>
+    ${setPick("cpu", "Type", cpu, s.cpu)}
+    <div class="createrow">${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
+    ${setCheck("numa", "NUMA, for VMs that span physical processors", s.numa)}
+    <h3 class="sethead">Memory</h3>
+    <div class="createrow">${setGb("memoryMb", "Memory in GB", s.memoryMb, 'min="0.25"')}${setGb("balloonMb", "Can shrink to, in GB. Blank to stay fixed", s.balloonMb)}</div>
+    <h3 class="sethead">System</h3>
+    ${setPick("ostype", "Operating system", OS_WORDS, s.ostype)}
+    ${setPick(
+      "bios",
+      "Starts with",
+      [
+        ["seabios", "BIOS"],
+        ["ovmf", "UEFI"],
+      ],
+      s.bios,
+    )}
+    ${setPick("machine", "Machine type", MACHINE_WORDS, s.machine)}
+    ${setPick("scsihw", "Disk controller", CONTROLLER_WORDS, s.scsihw)}
+    ${setPick("display", "Display", DISPLAY_WORDS, s.display)}
+    ${setCheck("agent", "The guest agent is installed inside it", s.agent)}
+    ${setCheck("tablet", "Tablet pointer, so the mouse tracks in the console", s.tablet)}
+    ${setCheck("acpi", "ACPI, so shutting down works from outside", s.acpi)}
+    ${setCheck("kvm", "Hardware virtualization", s.kvm)}`
+      : `${common}
+    <h3 class="sethead">Processor and memory</h3>
+    <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
+    <div class="createrow">${setGb("memoryMb", "Memory in GB", s.memoryMb, 'min="0.25"')}${setGb("swapMb", "Swap in GB", s.swapMb)}</div>
+    <h3 class="sethead">Network names</h3>
+    <div class="createrow">${setText("dns", "DNS servers, blank to copy the node", s.dns)}${setText("searchDomain", "Search domain", s.searchDomain)}</div>
+    <h3 class="sethead">Features</h3>
+    ${setCheck("nesting", "Nesting, needed for Docker and some newer systems", s.nesting)}
+    ${setCheck("keyctl", "Keyctl, also needed for Docker in an unprivileged container", s.keyctl)}
+    ${setCheck("fuse", "FUSE file systems", s.fuse)}
+    <p class="meta">System: ${esc(s.system || "unknown")}. ${s.unprivileged ? "Unprivileged" : "Privileged"} container. These can't be changed after it's made.</p>`;
+  return `<form id="setform" autocomplete="off">${body}<div class="setbar"><button type="button" class="btn" id="setundo" data-setundo="1" disabled>Undo changes</button><button type="button" class="btn primary" id="setsave" data-setsave="1" disabled>Save changes</button></div></form>
+    <details class="upgroup"><summary>Technical details</summary><div class="raw">${Object.entries(v.tech)
+      .map(([k, val]) => `<span>${esc(k)}</span><code>${esc(val)}</code>`)
+      .join("")}</div></details>`;
+}
+
+function settingsChanges(v) {
+  const out = {};
+  const shown = S.setBase?.id === v.id ? S.setBase.settings : v.settings;
+  document.querySelectorAll("#setform [data-set]").forEach((el) => {
+    const key = el.dataset.set;
+    const now = shown[key];
+    let value = el.value;
+    if (el.type === "checkbox") value = el.checked;
+    else if (el.dataset.gb) value = el.value === "" ? null : Math.round(Number(el.value) * 1024);
+    else if (el.type === "number") value = el.value === "" ? null : Number(el.value);
+    else if (key === "tags")
+      value = el.value
+        .split(/[\s,;]+/)
+        .filter(Boolean)
+        .join(" ");
+    else if (el.tagName === "TEXTAREA" || key === "name") value = el.value.trimEnd();
+    if ((value ?? "") !== (now ?? "")) out[key] = value;
+  });
+  return out;
+}
+
+export function settingsTouched() {
+  const v = selected();
+  if (!v?.settings) return;
+  const n = Object.keys(settingsChanges(v)).length;
+  $("#setsave").disabled = !n;
+  $("#setundo").disabled = !n;
+  $("#setsave").textContent = n ? `Save ${n} ${n === 1 ? "change" : "changes"}` : "Save changes";
+}
+
+export function saveSettings() {
+  const v = selected();
+  const changes = settingsChanges(v);
+  const name = changes.name;
+  const taken = name && S.data.vms.find((g) => g.id !== v.id && g.name.toLowerCase() === name.toLowerCase());
+  const go = () =>
+    runAction("guest-settings", v.node, `Saving ${name ?? v.name}`, { ...guestBody(v), changes }, async () => {
+      await refresh();
+      await loadWaiting(v);
+      renderDetail();
+    });
+  if (taken) return dialog(`<h3>That name's taken</h3><p>${esc(taken.name)} already exists. Pick another name.</p>${closeRow}`);
+  // Proxmox saves this happily, then refuses to start the guest, so it's said here instead.
+  const wanted = (changes.cores ?? v.settings.cores) * (changes.sockets ?? v.settings.sockets ?? 1);
+  const has = S.data.nodes.find((n) => n.name === v.node)?.cores ?? 0;
+  if (has && wanted > has)
+    return dialog(
+      `<h3>That's more than ${esc(v.node)} has</h3><p>${wanted} processor cores were asked for, and ${esc(v.node)} has ${has}. Proxmox wouldn't be able to start ${esc(v.name)}.</p>${closeRow}`,
+    );
+  const risky = ["bios", "machine", "scsihw"].filter((k) => k in changes);
+  if (risky.length && !v.template) {
+    // Say exactly which setting changes, from what to what, so "change it back" is something the person can do (ADR 0044).
+    const LISTS = {
+      bios: [
+        "Starts with",
+        [
+          ["seabios", "BIOS"],
+          ["ovmf", "UEFI"],
+        ],
+      ],
+      machine: ["Machine type", MACHINE_WORDS],
+      scsihw: ["Disk controller", CONTROLLER_WORDS],
+    };
+    const word = (k, value) => (LISTS[k][1].find(([x]) => x === (value ?? "")) ?? [value, value || "the default"])[1];
+    const what = risky.map((k) => `${LISTS[k][0]}: ${word(k, v.settings[k])} to ${word(k, changes[k])}`).join(". ");
+    return confirmAction(
+      `Change how ${v.name} starts?`,
+      `${what}. An installed system can stop starting after this, because it was set up for the old one. If it does, change it back to ${risky.map((k) => word(k, v.settings[k])).join(" and ")}.`,
+      "Save changes",
+      go,
+      true,
+    );
+  }
+  go();
+}
+
+export async function loadWaiting(v) {
+  if (v.type === "lxc" && !v.running) return;
+  try {
+    const { waiting } = await signal(`api/guest-waiting?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
+    const had = JSON.stringify(S.waiting?.[v.id] ?? []);
+    S.waiting = { ...S.waiting, [v.id]: waiting };
+    if (S.sel === v.id && had !== JSON.stringify(waiting) && S.tab !== "settings") renderDetail();
+    else if (S.sel === v.id) drawWaiting(v);
+  } catch {
+    /* the next look asks again */
+  }
+}
+
+export function waitingWords(v) {
+  const list = S.waiting?.[v.id] ?? [];
+  if (!list.length) return "";
+  const said = [
+    ...new Set(list.map((w) => (w.key === "memory" ? `Memory, ${Number(w.next) / 1024} GB` : w.key === "cores" ? `Processor cores, ${w.next}` : (WAIT_WORDS[w.key] ?? "A hardware change")))),
+  ];
+  return `<div class="advice"><div><b>Waiting for a restart</b>${esc(said.join(". "))}. ${v.running ? "These apply the next time it's shut down and started." : "These apply when it next starts."}</div></div>`;
+}
+
+function drawWaiting(v) {
+  const box = $("#vmwaiting");
+  if (box) box.innerHTML = waitingWords(v);
+}
+
+export function forceBios(id) {
+  const v = S.data.vms.find((g) => g.id === id);
+  if (!v.running) return startToBootMenu(id);
+  confirmAction(
+    `Restart ${v.name} into its boot menu?`,
+    "It restarts right away, like pressing the reset button. Anything unsaved inside it is lost.",
+    "Restart now",
+    async () => {
+      const state = $("#vncstate");
+      const was = state?.textContent;
+      if (state) state.textContent = "Restarting to the boot menu.";
+      try {
+        const res = await post("api/action/guest-boot-menu", { server: v.node, ...guestBody(v), confirm: String(v.id) });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error);
+      } catch (err) {
+        failDialog(`${v.name} didn't restart`, err);
+      }
+      if (state?.isConnected) state.textContent = was;
+    },
+    true,
+  );
+}
+
+/** Goes straight to the console, because the menu is why they pressed the button. */
+async function startToBootMenu(id) {
+  const v = S.data.vms.find((g) => g.id === id);
+  dialog(`<h3>Starting ${esc(v.name)}</h3><p>BossMox is getting it to the boot menu, then opens the console.</p>`);
+  try {
+    const res = await post("api/action/guest-boot-menu", { server: v.node, ...guestBody(v), confirm: String(v.id) });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error);
+    closeDialog();
+    await refresh();
+    renderDetail();
+    openConsole(v.id);
+  } catch (err) {
+    failDialog(`${v.name} didn't start`, err);
+  }
+}
+
+const discName = (disc) => (disc === "" ? "Empty" : disc === "cdrom" ? "The node's own disc drive" : disc.split("/").pop());
+
+/** Every disc drive a VM has (ADR 0026). With none, the usual ide2 drive can still be given a disc. */
+export function discSection(v) {
+  const drives = v.discDrives ?? [];
+  if (!drives.length) return v.discLocked ? "" : `<div class="hwhead"><h3>Disc drive</h3><button class="btn" data-gdisc="ide2">Change disc</button></div><div class="snap"><div>Empty</div></div>`;
+  return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3></div>${drives.map((d) => `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div><div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button></div></div>`).join("")}`;
+}
+
+export async function askGuestDisc(slot = "ide2") {
+  const v = selected();
+  S.discSlot = slot;
+  const now = (v.discDrives ?? []).find((d) => d.slot === slot)?.disc ?? v.disc;
+  let discs;
+  try {
+    discs = (await planFor(v)).installers;
+  } catch (err) {
+    return failDialog("Couldn't list the discs", err);
+  }
+  const known = discs.some((d) => d.volid === now);
+  dialog(`<h3>Change the disc in ${esc(v.name)}${(v.discDrives ?? []).length > 1 ? `, ${esc(slot)}` : ""}</h3>
+    <label class="field restartname"><span>Installer disc</span><select id="gdisc"><option value="">No disc</option>${now && !known ? `<option value="${esc(now)}" selected>${esc(discName(now))}</option>` : ""}${discs.map((d) => `<option value="${esc(d.volid)}" ${d.volid === now ? "selected" : ""}>${esc(d.label)}</option>`).join("")}</select></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-gdiscgo="1">Save</button></div>`);
+}

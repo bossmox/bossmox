@@ -1,0 +1,119 @@
+/* A guest's or node's console. */
+import { $, esc } from "../../core/dom.js";
+import { post } from "../../core/api.js";
+import { APPS } from "../../core/apps.js";
+import { S, wins } from "../../core/state.js";
+import { openWin } from "../../core/windows.js";
+import { closeRow, dialog } from "../../core/dialog.js";
+import { showLogin } from "../../core/session.js";
+import { guestBody } from "../vms/lifecycle.js";
+import { closeTerminal, showTerminal, term } from "../terminal/terminal.js";
+
+/* Console: a container gets a terminal, and a VM shows its screen */
+export let vnc = null;
+
+export function closeVnc() {
+  const old = vnc;
+  vnc = null;
+  S.vncUp = null;
+  old?.disconnect();
+}
+
+/** The power buttons in a console window. They follow the guest, so they stay right if it changes from elsewhere. */
+export function drawConsoleActions() {
+  document.querySelectorAll(".conacts").forEach((el) => {
+    const id = Number(el.dataset.guest);
+    const v = S.data?.vms.find((g) => g.id === id);
+    if (!v) return;
+    const screen = el.closest(".vncwrap") !== null;
+    const up = screen ? S.vncUp === id : term?.socket?.readyState === 1;
+    const button = (power, label) => `<button class="btn" data-power="${power}" data-guest="${id}">${label}</button>`;
+    const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}">Reconnect</button>`}
+      ${v.running ? button("shutdown", "Shut down") + button("reboot", "Restart") + button("stop", "Force off") : button("start", "Start")}
+      ${screen && v.type === "qemu" ? `<button class="btn" data-bootmenu="${id}">Force BIOS</button>` : ""}
+      ${screen && up ? `<button class="btn" data-vnccad="1">Send Ctrl+Alt+Del</button>` : ""}`;
+    if (el.dataset.drawn !== html) {
+      el.dataset.drawn = html;
+      el.innerHTML = html;
+    }
+  });
+}
+
+function loadNoVnc() {
+  if (window.NoVNC) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "vendor/novnc.js";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("BossMox couldn't load the console."));
+    document.head.append(s);
+  });
+}
+
+/** typed: a command to type at the node's prompt without pressing Enter, so the person still starts it (ADR 0020). */
+export async function openNodeConsole(server, typed = null, helpText = null, title = null) {
+  if (term) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
+  try {
+    const res = await post("api/action/node-console", { server });
+    const body = await res.json();
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    if (!res.ok) throw new Error(body.error);
+    const help =
+      helpText ??
+      (typed
+        ? `The BossMox update command is typed in for you. Press Enter to start it, then type y when it asks. Near the end BossMox restarts: this window closes, and you sign in again on the new version.`
+        : `Console for ${esc(server)}. Anything you run here changes the node right away.`);
+    showTerminal(server, body.terminal, title ?? (typed ? `Update BossMox on ${server}` : `Console: ${server}`), help, "node", typed);
+  } catch (err) {
+    dialog(`<h3>Couldn't open the console</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}
+
+export async function openConsole(id) {
+  const v = S.data?.vms.find((g) => g.id === id);
+  if (!v) return;
+  if (v.type === "lxc" && term) {
+    if (term.guest !== id) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
+    closeTerminal();
+  }
+  try {
+    const res = await post("api/action/guest-console", { server: v.node, ...guestBody(v) });
+    const body = await res.json();
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    if (!res.ok) throw new Error(body.error);
+    if (body.terminal) return showTerminal(v.node, body.terminal, `Console: ${v.name}`, `Console for ${esc(v.name)}. Log in with its own account.`, v.id);
+    await loadNoVnc();
+    closeVnc();
+    if (wins.console) {
+      wins.console.remove();
+      delete wins.console;
+    }
+    APPS.console.title = `Console: ${v.name}`;
+    openWin("console");
+    $(".conacts", wins.console).dataset.guest = v.id;
+    drawConsoleActions();
+    const state = (t) => {
+      if ($("#vncstate")) $("#vncstate").textContent = t;
+    };
+    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/terminal?id=${encodeURIComponent(body.screen)}`;
+    const rfb = new NoVNC.default($("#vncbox"), url, { credentials: { password: body.password }, wsProtocols: ["binary"] });
+    rfb.scaleViewport = true;
+    rfb.addEventListener("connect", () => {
+      if (vnc !== rfb) return;
+      S.vncUp = v.id;
+      state(`Connected to ${v.name}. Click the screen to type.`);
+      drawConsoleActions();
+      rfb.focus();
+    });
+    rfb.addEventListener("disconnect", () => {
+      if (vnc !== rfb) return;
+      S.vncUp = null;
+      state(`The console for ${v.name} has closed.`);
+      drawConsoleActions();
+    });
+    rfb.addEventListener("credentialsrequired", () => rfb.sendCredentials({ password: body.password }));
+    vnc = rfb;
+  } catch (err) {
+    dialog(`<h3>Couldn't open the console</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}

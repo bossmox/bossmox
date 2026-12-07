@@ -1,0 +1,145 @@
+/* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
+import { esc } from "../../core/dom.js";
+import { post, signal } from "../../core/api.js";
+import { S, wins } from "../../core/state.js";
+import { dialog } from "../../core/dialog.js";
+import { showLogin } from "../../core/session.js";
+import { onlineNodes } from "../../core/live.js";
+import { drawHealthCheck, loadHealthCheck } from "./health.js";
+import { drawSettings } from "../settings/settings.js";
+
+/*
+ * Fix this, for moves on the heartbeat's only network (ADR 0030). One screen: which network moves should use, and a
+ * speed limit when that network also carries storage. It says exactly what changes before anything does.
+ */
+export async function moveFix() {
+  S.moveFix = { loading: true };
+  drawMoveFix();
+  try {
+    const { settings } = await signal("api/recommended");
+    S.recommended = settings;
+  } catch (err) {
+    if (err.message === "signed out") return;
+    S.moveFix = { error: err.message || "BossMox lost contact with Proxmox." };
+    return drawMoveFix();
+  }
+  const net = S.recommended.find((x) => x.id === "move-network");
+  const limit = S.recommended.find((x) => x.id === "move-limit");
+  const pick = net?.choices?.[0];
+  S.moveFix = {
+    net: net?.on ? null : (net?.choice ?? null),
+    limitOn: !!(limit?.on || pick?.storage || !net?.choices?.length),
+    speed: limit?.on ? limit.choice : pick?.storage ? "250" : (limit?.choice ?? "50"),
+  };
+  drawMoveFix();
+}
+
+export function drawMoveFix() {
+  const f = S.moveFix;
+  const close = (label = "Cancel") => `<div class="row-end"><button class="btn" data-dlg="cancel">${label}</button></div>`;
+  const head = "<h3>Give moves their own network</h3>";
+  if (f.loading) return dialog(`${head}<p>Reading the cluster's networks.</p>${close()}`);
+  if (f.error) return dialog(`${head}<p class="loginerr">${esc(f.error)}</p>${close("Close")}`);
+  if (f.done) return dialog(`<h3>Done</h3><p>${esc(f.done)}</p>${close("Close")}`);
+  const net = S.recommended.find((x) => x.id === "move-network");
+  const limit = S.recommended.find((x) => x.id === "move-limit");
+  if (!net || net.on) return dialog(`${head}<p>Moves already have a network of their own, so there's nothing to fix.</p>${close("Close")}`);
+  if (!limit?.can && limit?.why) return dialog(`${head}<p>${esc(limit.why)}</p>${close("Close")}`);
+  const speeds = (limit?.choices ?? []).map((c) => `<option value="${esc(c.value)}" ${c.value === f.speed ? "selected" : ""}>${esc(c.label)}</option>`).join("");
+  const limitRow = (line) =>
+    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span> <select id="mfspeed" aria-label="Move speed limit">${speeds}</select></label><p class="meta">${esc(line)}</p>`;
+  const limitChange = f.limitOn && (!limit?.on || limit.choice !== f.speed);
+  if (!net.choices?.length) {
+    // No second network yet: say what it takes, and offer the limit in the meantime.
+    return dialog(`${head}<p>Moves run on the only network the nodes use to check on each other. BossMox can't give moves another one yet, because the nodes don't share a second network.</p>
+      <ol class="mfsteps"><li>Give each node a second network port, connected to its own switch or VLAN. A 10 Gb port is best.</li><li>In Proxmox, give every node an address on that network: the node, then System, then Network, then the port, with the same network for all of them.</li><li>Come back to Health check and use Fix this again. BossMox will offer that network.</li></ol>
+      <p class="stq">Until then</p>${limitRow("A limit leaves the heartbeat room while moves share its network. 50 MB/s keeps about half of a 1 Gb port free.")}
+      <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1" ${limitChange ? "" : "disabled"}>Set the limit</button></div>`);
+  }
+  const chosen = net.choices.find((c) => c.value === f.net) ?? net.choices[0];
+  const changes = [`Proxmox's Migration network becomes ${chosen.value}`];
+  if (limitChange) changes.push(`moves are limited to ${f.speed} MB/s`);
+  if (!f.limitOn && limit?.on) changes.push("the move speed limit is removed");
+  dialog(`${head}<p>Moves run on the only network the nodes use to check on each other, so heavy moves can make them lose touch. ${net.choices.length === 1 ? "This network reaches" : "These networks reach"} every node and ${net.choices.length === 1 ? "leaves" : "leave"} the heartbeat alone:</p>
+    <div class="choices" role="radiogroup" aria-label="Network for moves" style="grid-template-columns:1fr">${net.choices.map((c) => `<button class="choice ${c === chosen ? "on" : ""}" role="radio" aria-checked="${c === chosen}" data-mfnet="${esc(c.value)}"><b>${esc(c.value)}</b><small>${c.storage ? `Also carries ${esc(c.storage.join(", "))}, so a speed limit keeps moves from crowding the disks.` : "Nothing else BossMox knows of uses it."}</small></button>`).join("")}</div>
+    ${limitRow(chosen.storage ? "250 MB/s is about 2 Gbps: most of a 10 Gb link stays free for the disks, and a 16 GB VM still moves in about a minute." : "Not needed on a network of its own. It only makes moves slower.")}
+    <p><b>What changes:</b> ${esc(changes.join(", and "))}. This is for the whole cluster, from BossMox and Proxmox alike. BossMox then moves up to 3 at a time. Moves already running finish where they are.</p>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1">Make the change</button></div>`);
+}
+
+export async function applyMoveFix() {
+  const f = S.moveFix;
+  const net = S.recommended.find((x) => x.id === "move-network");
+  const limit = S.recommended.find((x) => x.id === "move-limit");
+  const steps = [];
+  if (net?.choices?.length && !net.on) steps.push({ id: "move-network", on: true, choice: f.net ?? net.choices[0].value });
+  if (f.limitOn && (!limit?.on || limit.choice !== f.speed)) steps.push({ id: "move-limit", on: true, choice: f.speed });
+  if (!f.limitOn && limit?.on && net?.choices?.length) steps.push({ id: "move-limit", on: false, choice: "" });
+  S.moveFix = { loading: true };
+  dialog(`<h3>Saving</h3><p>Changing Proxmox's settings.</p>`);
+  try {
+    for (const step of steps) {
+      const res = await post("api/action/recommended-set", { server: onlineNodes()[0], ...step });
+      const body = await res.json();
+      if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+      if (!res.ok) throw new Error(body.error);
+    }
+    // Read back from Proxmox, so the result says what is set, not what was asked.
+    const { settings } = await signal("api/recommended");
+    S.recommended = settings;
+    const n = settings.find((x) => x.id === "move-network");
+    const l = settings.find((x) => x.id === "move-limit");
+    S.moveFix = {
+      done: `${n?.on ? `Moves now run on ${n.choice}, apart from the heartbeat, up to 3 at a time.` : "Moves still share the heartbeat's network."} ${l?.on ? `They're limited to ${l.choice} MB/s.` : "There's no speed limit."} Settings shows these and can change them.`,
+    };
+  } catch (err) {
+    S.moveFix = { error: `${err.message || "BossMox lost contact with Proxmox."} Anything before that step was saved, and Settings shows what's set now.` };
+  }
+  drawMoveFix();
+  S.healthChecks = null;
+  if (wins.health) loadHealthCheck();
+  if (wins.settings) drawSettings();
+}
+
+/*
+ * Leftover disks (ADR 0031): each one named with its guest and size, all ticked, and removed one by one. A removal
+ * deletes the disk file for good, so the button is red and says how many.
+ */
+export function drawLeftover() {
+  const disks = S.healthChecks?.find((c) => c.id === "leftover")?.fix?.disks ?? [];
+  // Removal works from this list, not the health check's latest: a disk found after the window opened is never removed unseen (#59).
+  S.leftoverShown = [...disks];
+  const keep = S.leftoverKeep ?? new Set();
+  const picked = disks.filter((d) => !keep.has(d.volume));
+  dialog(`<h3>Remove leftover disks?</h3><p>These disks are detached from their guests and nothing uses them. Removing one deletes its file from storage for good. The guests themselves aren't touched.</p>
+    <div class="lolist">${disks.map((d) => `<label class="mfline"><input type="checkbox" data-lokeep="${esc(d.volume)}" ${keep.has(d.volume) ? "" : "checked"}> <span><b>${esc(d.guest)}</b>: ${esc(d.volume)}${d.sizeGb !== null ? ` (${Math.round(d.sizeGb)} GB)` : ""}</span></label>`).join("")}</div>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" data-logo="1" ${picked.length ? "" : "disabled"}>Remove ${picked.length === 1 ? "1 disk" : `${picked.length} disks`}</button></div>`);
+}
+
+export async function removeLeftover() {
+  const disks = (S.leftoverShown ?? []).filter((d) => !(S.leftoverKeep ?? new Set()).has(d.volume));
+  const done = [];
+  dialog(`<h3>Removing</h3><p>Removing ${disks.length === 1 ? "1 disk" : `${disks.length} disks`}.</p>`);
+  let problem = "";
+  for (const d of disks) {
+    try {
+      const res = await post("api/action/leftover-remove", { server: d.node, guest: String(d.vmid), type: d.type, slot: d.slot, confirm: d.volume });
+      const body = await res.json();
+      if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+      if (!res.ok) throw new Error(body.error);
+      done.push(d);
+    } catch (err) {
+      problem = `${d.volume} wasn't removed: ${err.message || "BossMox lost contact with Proxmox."}`;
+      break;
+    }
+  }
+  const freed = Math.round(done.reduce((a, d) => a + (d.sizeGb ?? 0), 0));
+  dialog(
+    `<h3>${problem ? "Stopped" : "Done"}</h3><p>${esc(`${done.length === 1 ? "1 disk" : `${done.length} disks`} removed${freed ? `, ${freed} GB freed` : ""}.`)}</p>${problem ? `<p class="loginerr">${esc(problem)}</p>` : ""}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`,
+  );
+  S.leftoverKeep = new Set();
+  S.healthChecks = null;
+  S.healthAgain = true;
+  drawHealthCheck();
+  loadHealthCheck();
+}

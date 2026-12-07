@@ -48,19 +48,10 @@
           },
           "suspicious": {
             "noRedundantUseStrict": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": [
-        "public/guest-list.js",
-        "public/help.js"
-      ],
-      "linter": {
-        "rules": {
+          },
           "correctness": {
-            "noUnusedVariables": "off"
+            "noUndeclaredVariables": "error",
+            "noUnusedImports": "error"
           }
         }
       }
@@ -80,6 +71,11 @@
       "semicolons": "always",
       "trailingCommas": "all",
       "arrowParentheses": "always"
-    }
+    },
+    "globals": [
+      "Terminal",
+      "FitAddon",
+      "NoVNC"
+    ]
   }
 }

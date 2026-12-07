@@ -1,14 +1,14 @@
 /**
  * Help articles (ADR 0044): a small Markdown subset turned into HTML, everything escaped. Headings, paragraphs, lists,
  * bold, italic, code and links; anything else, raw HTML included, shows as text. A link is only made for an https
- * address on Proxmox's own sites or BossMox's repository. Loaded before app.js; tests run it in node:vm.
+ * address on Proxmox's own sites or BossMox's repository. A module (ADR 0046); the tests import it directly.
  */
 const HELP_HOSTS = ["pve.proxmox.com", "bugzilla.proxmox.com", "forum.proxmox.com", "www.proxmox.com"];
 
 const helpEsc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /** The address as a safe link target, or null. Parsed, never pattern-matched, so "https://evil/pve.proxmox.com" fails. */
-function helpLink(href) {
+export function helpLink(href) {
   let u;
   try {
     u = new URL(href);
@@ -40,7 +40,7 @@ function helpInline(text) {
 }
 
 /** A whole article as HTML. The first heading is the title. */
-function helpHtml(markdown) {
+export function helpHtml(markdown) {
   const out = [];
   let list = null;
   let para = [];
