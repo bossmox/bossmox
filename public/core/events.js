@@ -64,7 +64,7 @@ import {
 } from "../apps/storage/pools.js";
 import { loadNetwork } from "../apps/network/network.js";
 import { createGuest, loadCreate } from "../apps/create/create.js";
-import { askDisc, askDownloadTemplate, askUpload, downloadDisc, downloadTemplate, startUpload } from "../apps/create/discs.js";
+import { askDisc, askDownloadTemplate, downloadDisc, downloadTemplate } from "../apps/create/discs.js";
 import {
   askBackupDelete,
   askBackupNow,
@@ -82,10 +82,11 @@ import {
   saveSchedule,
   toggleSchedule,
 } from "../apps/backups/backups.js";
-import { closeTerminal, openTerminal, term } from "../apps/terminal/terminal.js";
+import { closeTerminal, openTerminal, term } from "../apps/console/terminal.js";
 import { closeVnc, openConsole, openNodeConsole, vnc } from "../apps/console/console.js";
 import { drawHelpApp } from "../apps/help/help.js";
 import { saveGuestListPref } from "../features/guest-list.js";
+import { askUpload, startUpload } from "../features/discs.js";
 
 document.addEventListener("change", (e) => {
   if (e.target.id === "addrmode") $("#addrfixed").hidden = e.target.value !== "fixed";
@@ -580,7 +581,7 @@ document.addEventListener("click", (e) => {
     t.disabled = true;
     return makeTemplate(+d.templatego);
   }
-  if (d.discupload) return askUpload();
+  if (d.discupload) return askUpload(S.createFor.server, S.createPlan?.mediaStorages ?? [], () => loadCreate(S.createFor.server, S.createFor.kind));
   if (d.uploadgo) return startUpload();
   if (d.tmpladd) return askDownloadTemplate();
   if (d.tmplgo) return downloadTemplate();

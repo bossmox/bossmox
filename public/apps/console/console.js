@@ -7,7 +7,7 @@ import { openWin } from "../../core/windows.js";
 import { closeRow, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { guestBody } from "../vms/lifecycle.js";
-import { closeTerminal, showTerminal, term } from "../terminal/terminal.js";
+import { closeTerminal, showTerminal, term } from "./terminal.js";
 
 /* Console: a container gets a terminal, and a VM shows its screen */
 export let vnc = null;

@@ -81,7 +81,7 @@ const PRELUDE = `(() => {
       await new Promise((r) => setTimeout(r, 100));
       quiet = window.__inflight === 0 ? quiet + 1 : 0;
     }
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise((r) => setTimeout(r, 50));
   };
 })();`;
 
@@ -113,7 +113,7 @@ class Cdp {
     const id = ++this.id;
     this.ws.send(JSON.stringify({ id, method, params }));
     return new Promise((r, j) => {
-      const timer = setTimeout(() => j(new Error(`timeout ${method}`)), 60000);
+      const timer = setTimeout(() => j(new Error(`timeout ${method}`)), 30000);
       this.wait.set(id, (d) => {
         clearTimeout(timer);
         if (d.error) j(new Error(`${method}: ${d.error.message}`));
@@ -135,6 +135,7 @@ class Cdp {
 const scopeOf = (app) => (app === "desk" ? "#desk, #bar, #scrim" : "#windows, #scrim");
 
 async function fresh(c, app) {
+  await c.send("Page.bringToFront");
   await c.send("Page.navigate", { url: URL_ });
   for (let i = 0; i < 100; i++) {
     await new Promise((r) => setTimeout(r, 100));
@@ -149,6 +150,15 @@ async function fresh(c, app) {
 }
 
 async function run(c, app, steps) {
+  try {
+    return await runOnce(c, app, steps);
+  } catch (err) {
+    // A step that hangs the page is a result too; the next step starts from a fresh page.
+    return { app, steps, found: [], html: "", api: [], errors: [`crawl: ${err.message}`] };
+  }
+}
+
+async function runOnce(c, app, steps) {
   await fresh(c, app);
   const done = [];
   for (const s of steps) {

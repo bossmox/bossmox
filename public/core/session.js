@@ -4,7 +4,7 @@ import { post } from "./api.js";
 import { S, wins } from "./state.js";
 import { renderTasks } from "./windows.js";
 import { refresh, startPolling, stopPolling } from "./live.js";
-import { dropTerminal } from "../apps/terminal/terminal.js";
+import { dropTerminal } from "../apps/console/terminal.js";
 import { closeVnc } from "../apps/console/console.js";
 
 let challenge = null;

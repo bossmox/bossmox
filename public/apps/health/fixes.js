@@ -2,11 +2,12 @@
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { S, wins } from "../../core/state.js";
-import { dialog } from "../../core/dialog.js";
+import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "./health.js";
 import { drawSettings } from "../settings/settings.js";
+import { runAction } from "../../core/tasks.js";
 
 /*
  * Fix this, for moves on the heartbeat's only network (ADR 0030). One screen: which network moves should use, and a
@@ -142,4 +143,26 @@ export async function removeLeftover() {
   S.healthAgain = true;
   drawHealthCheck();
   loadHealthCheck();
+}
+
+// #35: the confirm shows exactly what the server read and will write, the VM it changes, and how to undo it.
+export async function confirmKeepAddress() {
+  const a = await signal("api/own-address")
+    .then((r) => r.address)
+    .catch(() => null);
+  if (a?.state !== "fix")
+    return dialog(
+      `<h3>Keep this address</h3><p>BossMox couldn't read its own address or its VM just now. Try again in a moment.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`,
+    );
+  return confirmAction(
+    "Keep this address?",
+    `BossMox will keep ${a.address}, gateway ${a.gateway}${a.dns?.length ? `, DNS ${a.dns.join(" and ")}` : ""}. This is saved in the cloud-init settings of VM ${a.vm.id} (${a.vm.name}) on ${a.vm.node}. Nothing changes now: it applies the next time that VM starts. Reserving the address in your router as well is the safe choice: if it's inside the router's DHCP range, the router could hand it to another device. On that start the VM also gets a new SSH host key, because cloud-init treats new settings as a new machine; if you SSH to it, your computer will warn that the key changed. To undo it, in Proxmox open VM ${a.vm.id}'s Cloud-Init tab, set IP Config back to DHCP and choose Regenerate Image.`,
+    "Keep this address",
+    () =>
+      runAction("keep-address", onlineNodes()[0], "Saving", { confirm: String(a.vm.id) }, async () => {
+        S.healthChecks = null;
+        S.healthAgain = true;
+        await loadHealthCheck();
+      }),
+  );
 }
