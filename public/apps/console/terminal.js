@@ -8,7 +8,9 @@ import { drawConsoleActions } from "../console/console.js";
 import { emit, onSignOut } from "../../core/bus.js";
 
 /* Update terminal */
-export let term = null;
+let term = null;
+/** The terminal window's connection, or null when none is open. */
+export const openTerm = () => term;
 
 /** Closes the terminal's connection and screen; the window itself is the caller's. */
 export function dropTerminal() {

@@ -85,7 +85,7 @@ export async function runAction(action, server, title, extra = {}, after = null,
     running = false;
     // What runs after success (clearing a deleted guest, re-checking a fix) mustn't run when Close ends a failure (#59).
     if (view.result === "failed") afterTask = null;
-    emit("task-finished");
+    emit("node-changed");
   } catch (err) {
     if (me !== token) return;
     running = false;

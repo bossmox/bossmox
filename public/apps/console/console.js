@@ -5,7 +5,7 @@ import { closeWindow, openWin, registerApp, setTitle, windowOf } from "../../cor
 import { closeRow, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 
-import { closeTerminal, showTerminal, term } from "./terminal.js";
+import { closeTerminal, openTerm, showTerminal } from "./terminal.js";
 import { onClick } from "../../core/events.js";
 import { cluster, onRefresh } from "../../core/live.js";
 import { guestBody } from "../../features/forms.js";
@@ -15,7 +15,7 @@ import { onSignOut } from "../../core/bus.js";
 const my = {};
 
 /* Console: a container gets a terminal, and a VM shows its screen */
-export let vnc = null;
+let vnc = null;
 
 export function closeVnc() {
   const old = vnc;
@@ -31,7 +31,7 @@ export function drawConsoleActions() {
     const v = cluster()?.vms.find((g) => g.id === id);
     if (!v) return;
     const screen = el.closest(".vncwrap") !== null;
-    const up = screen ? my.vncUp === id : term?.socket?.readyState === 1;
+    const up = screen ? my.vncUp === id : openTerm()?.socket?.readyState === 1;
     const button = (power, label) => `<button class="btn" data-power="${power}" data-guest="${id}">${label}</button>`;
     const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}">Reconnect</button>`}
       ${v.running ? button("shutdown", "Shut down") + button("reboot", "Restart") + button("stop", "Force off") : button("start", "Start")}
@@ -57,7 +57,7 @@ function loadNoVnc() {
 
 /** typed: a command to type at the node's prompt without pressing Enter, so the person still starts it (ADR 0020). */
 export async function openNodeConsole(server, typed = null, helpText = null, title = null) {
-  if (term) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
+  if (openTerm()) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
   try {
     const res = await post("api/action/node-console", { server });
     const body = await res.json();
@@ -77,8 +77,8 @@ export async function openNodeConsole(server, typed = null, helpText = null, tit
 export async function openConsole(id) {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
-  if (v.type === "lxc" && term) {
-    if (term.guest !== id) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
+  if (v.type === "lxc" && openTerm()) {
+    if (openTerm().guest !== id) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
     closeTerminal();
   }
   try {
