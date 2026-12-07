@@ -122,3 +122,19 @@ test("every app registers once, and main.js puts each on the desktop in order", 
     for (const m of (source.get(f) ?? "").matchAll(/\b(?:show|openWin|isOpen|windowOf|closeWindow|render|setTitle)\("([a-z]+)"/g))
       assert.ok(apps.includes(m[1] ?? ""), `${f} names an app that isn't registered: ${m[1]}`);
 });
+
+test("every name a module imports is one the other module exports (a wrong one stops the whole page loading)", () => {
+  const exportsOf = (f: string) => new Set([...(source.get(f) ?? "").matchAll(/^export (?:async )?(?:function\*?|const|let|class) ([\w$]+)/gm)].map((m) => m[1] ?? ""));
+  const missing: string[] = [];
+  for (const f of files)
+    for (const m of (source.get(f) ?? "").matchAll(/^import \{([^}]*)\} from "([^"]+)";$/gm)) {
+      const to = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[2] ?? ""));
+      const has = exportsOf(to);
+      for (const name of (m[1] ?? "")
+        .split(",")
+        .map((x) => x.trim().split(/\s+as\s+/)[0] ?? "")
+        .filter(Boolean))
+        if (!has.has(name)) missing.push(`${f}: ${name} from ${to}`);
+    }
+  assert.deepEqual(missing, []);
+});

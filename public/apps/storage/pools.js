@@ -4,12 +4,12 @@ import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { generation, onlineNodes, refresh } from "../../core/live.js";
-import { USE_WORDS, diskLine, poolBlock } from "./storage.js";
+import { diskLine, poolBlock } from "./storage.js";
 import { askUpload } from "../../features/discs.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
 import { openWin } from "../../core/windows.js";
 import { my } from "./state.js";
-import { offeredPlace } from "../../features/forms.js";
+import { USE_WORDS, offeredPlace } from "../../features/forms.js";
 import { disksOf, setDisks, setStoreList, setStoreMap, storeList, storeMap } from "../../features/places.js";
 import { emit } from "../../core/bus.js";
 
