@@ -115,6 +115,13 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const job = c.addNode.job();
       return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
     },
+    // Remove from the cluster's progress (ADR 0048). What was on the node is shown to root@pam only (R11).
+    "/api/remove-node": async (_route, session, _params, _req, res) => {
+      const job = c.removeNode.job();
+      if (!job) return json(res, 200, { job: null });
+      if (session.username !== "root@pam") return json(res, 200, { job: { node: job.node, running: job.running, result: job.result } });
+      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+    },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });
     },

@@ -36,9 +36,13 @@ export interface Fix {
     | "leftover"
     | "ha-recover"
     | "keep-address"
-    | "node-list";
+    | "node-list"
+    | "node-list-drop"
+    | "remove-finish";
   label: string;
   node?: string;
+  /** node-list-drop: the address to take out. */
+  address?: string;
   channel?: string;
   vmids?: number[];
   /** The leftover disks a Remove offers, each named so the person sees exactly what goes. */
@@ -87,6 +91,10 @@ export interface HealthInput {
   certDaysLeft?: number | null;
   /** Cluster nodes BossMox's node list doesn't have (ADR 0047): added in Proxmox, or a join BossMox didn't finish listing. */
   unlisted?: { name: string; address: string }[];
+  /** Addresses in BossMox's node list no cluster node has, where nothing answers (ADR 0048). */
+  strays?: string[];
+  /** A Remove from the cluster that stopped part way. */
+  removeStopped?: { node: string; error: string } | null;
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
   versions?: { node: string; version: string }[];
   /** Today, for end-of-life dates; tests pass a fixed one. */
@@ -288,6 +296,24 @@ export function buildHealth(h: HealthInput): Check[] {
       title: `BossMox doesn't use ${n.name} to reach Proxmox`,
       detail: `${n.name} (${n.address}) is in the cluster, but not in BossMox's node list, so BossMox can't turn to it when the nodes it does list are down.`,
       fix: { kind: "node-list" as const, label: `Add ${n.name}`, node: n.name },
+    });
+  for (const a of h.strays ?? [])
+    add({
+      id: `stray-${a}`,
+      group: "Nodes",
+      status: "warn",
+      title: `BossMox's node list has ${a}, which no node has`,
+      detail: `Nothing answers at ${a} and no cluster node uses it: most likely a node that was removed. BossMox keeps trying it when other nodes are slow to answer.`,
+      fix: { kind: "node-list-drop" as const, label: `Take ${a} out`, address: a },
+    });
+  if (h.removeStopped)
+    add({
+      id: "remove-stopped",
+      group: "Nodes",
+      status: "warn",
+      title: `Removing ${h.removeStopped.node} stopped part way`,
+      detail: h.removeStopped.error,
+      fix: { kind: "remove-finish" as const, label: "Finish", node: h.removeStopped.node },
     });
   if (h.certDaysLeft !== undefined && h.certDaysLeft !== null && h.certDaysLeft < 30)
     add({

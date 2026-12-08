@@ -4,7 +4,7 @@ import { clusterActions } from "../src/actions/cluster.js";
 import type { Session } from "../src/auth.js";
 
 /** What run-start hands the run engine, with everything else stood in. */
-function start(body: Record<string, unknown>, adding: string | null = null) {
+function start(body: Record<string, unknown>, adding: string | null = null, removing: string | null = null) {
   const calls: { kind: string; server: string; confirmed: boolean; only: string }[] = [];
   const roots: unknown[] = [];
   const jobs = {
@@ -14,7 +14,7 @@ function start(body: Record<string, unknown>, adding: string | null = null) {
       return "run:1";
     },
   };
-  const action = clusterActions({ jobs, addNode: { running: () => adding } } as never)["run-start"];
+  const action = clusterActions({ jobs, addNode: { running: () => adding }, removeNode: { running: () => removing } } as never)["run-start"];
   assert.ok(action);
   const who = { username: "root@pam", ticket: "t" } as unknown as Session;
   return { calls, roots, done: Promise.resolve().then(() => action("n1", who, body, "1.2.3.4")) };
@@ -44,6 +44,12 @@ test("a run doesn't start while a node is joining the cluster (R5, ADR 0047)", a
   assert.deepEqual(busy.calls, [], "the run was never asked for");
 });
 
+test("a run doesn't start while a node is being removed (R5, ADR 0048)", async () => {
+  const busy = start({ kind: "update", confirm: "confirm" }, null, "BossMox is removing bmx8-node4 from the cluster.");
+  await assert.rejects(busy.done, /removing bmx8-node4/);
+  assert.deepEqual(busy.calls, [], "the run was never asked for");
+});
+
 test("one node only for an upgrade or an update (ADR 0045), and only a valid node name", async () => {
   const one = start({ kind: "update", only: "n2", confirm: "N2" });
   await one.done;
@@ -56,10 +62,11 @@ test("one node only for an upgrade or an update (ADR 0045), and only a valid nod
 
 test("a channel switch or update check waits for a run, an upgrade or a sources change (design rule R5)", async () => {
   const posts: string[] = [];
-  const make = (state: { run?: boolean; upgrading?: string | null; sources?: boolean; adding?: string }) =>
+  const make = (state: { run?: boolean; upgrading?: string | null; sources?: boolean; adding?: string; removing?: string }) =>
     clusterActions({
       jobs: { currentRun: state.run ? { running: true } : null, runState: { starting: false } },
       addNode: { running: () => state.adding ?? null },
+      removeNode: { running: () => state.removing ?? null },
       nodeUpgrade: { running: () => state.upgrading ?? null },
       upgradeSources: { busy: () => state.sources ?? false },
       pve: {
@@ -76,6 +83,7 @@ test("a channel switch or update check waits for a run, an upgrade or a sources 
     [{ upgrading: "n2" }, /n2 is being upgraded/],
     [{ sources: true }, /changing a node's update sources/],
     [{ adding: "BossMox is adding bmx8-node4 to the cluster." }, /adding bmx8-node4/],
+    [{ removing: "BossMox is removing bmx8-node4 from the cluster." }, /removing bmx8-node4/],
   ] as const) {
     await assert.rejects(call(make(state), "check-updates"), why);
     await assert.rejects(call(make(state), "update-channel", { channel: "free" }), why);
@@ -126,6 +134,7 @@ test("Start again with a lower Keep free: one of the choices, the setting's own 
   const make = (canChange: boolean) =>
     clusterActions({
       addNode: { running: () => null },
+      removeNode: { running: () => null },
       pve: { get: async () => (canChange ? { "/": { "Sys.Modify": 1 } } : { "/": {} }) },
       jobs: {
         startRun: async (_s: Session, _k: string, _sv: string, _c: boolean, _ch: unknown, _o: string, keep?: number) => {
@@ -158,6 +167,7 @@ test("a run doesn't start while a node's update channel is being switched (R5, b
   const actions = clusterActions({
     jobs: { currentRun: null, runState: { starting: false }, startRun: async () => "run:1" },
     addNode: { running: () => null },
+    removeNode: { running: () => null },
     nodeUpgrade: { running: () => null },
     upgradeSources: { busy: () => false },
     pve: {

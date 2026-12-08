@@ -18,6 +18,8 @@ import { buildHealth, type HealthInput } from "./health.js";
 import { canChangeCluster, preferencesPath, readPreferences, type Preferences } from "./preferences.js";
 import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
 import { createAddNode } from "./add-node.js";
+import { createRemoveNode, keepLostIn, readRemoveRecord } from "./remove-node.js";
+import { writeJsonAtomic } from "./json-file.js";
 import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
 import tls from "node:tls";
 import { movesPath } from "./moves.js";
@@ -439,6 +441,11 @@ async function loadHealth(session: Session) {
     linkMissing: alertsView?.kind === "email" ? alertLink.missing(data.nodes.map((n) => n.name)) : [],
     certDaysLeft: certDaysLeft(),
     unlisted: await addNode.unlisted(session).catch(() => []),
+    strays: await removeNode.strays(session).catch(() => []),
+    removeStopped: (() => {
+      const r = removeNode.job();
+      return r?.result === "stopped" ? { node: r.node, error: r.error ?? "" } : null;
+    })(),
     versions: details.flatMap((d) => (d?.summary && d.summary.proxmoxVersion !== "Unknown" ? [{ node: d.name, version: d.summary.proxmoxVersion }] : [])),
     channels: details.flatMap((d) => (d?.channel ? [{ node: d.name, ...d.channel }] : [])),
     updates: details.flatMap((d) => (d?.updates ? [{ node: d.name, total: d.updates.total }] : [])),
@@ -517,7 +524,7 @@ const addNode = createAddNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return null;
+    return removeNode.running();
   },
   nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
   addToList: (url) => {
@@ -530,11 +537,50 @@ const addNode = createAddNode({
   now: () => Date.now(),
 });
 
+/**
+ * Nodes → Remove from the cluster (ADR 0048). Refused while anything else is changing the cluster (R5). Its record and
+ * the configs of guests lost with a node sit beside BossMox's settings.
+ */
+const REMOVE_FILE = path.join(path.dirname(settingsPath(process.env)), "remove-node.json");
+const LOST_FILE = path.join(path.dirname(settingsPath(process.env)), "removed-guests.json");
+const removeNode = createRemoveNode({
+  pve,
+  console: (node, session, line) => rootConsole(node, session, line),
+  answers: (host, port) =>
+    probe(host, port).then(
+      () => true,
+      () => false,
+    ),
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return addNode.running();
+  },
+  nodeList: () => ({ urls: config.pveUrls }),
+  dropFromList: (host) => {
+    const i = config.pveUrls.findIndex((u) => u.hostname.replace(/^\[|\]$/g, "") === host);
+    if (i >= 0) config.pveUrls.splice(i, 1);
+  },
+  ownsList: listOwnedBySettings,
+  saveList: (urls) => updateSettings(process.env, { PVE_URL: urls }),
+  forgetNode: (node) => jobs.forgetNode(node),
+  load: () => readRemoveRecord(REMOVE_FILE),
+  save: (r) => writeJsonAtomic(REMOVE_FILE, r),
+  keepLost: (node, at, lost) => keepLostIn(LOST_FILE, node, at, lost),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  now: () => Date.now(),
+});
+
 /** What the action modules get from the server (review #61). The preferences live here, so they're read and set through it. */
 const actionContext = {
   pve,
   jobs,
   addNode,
+  removeNode,
   heartbeat,
   ha,
   tieBreaker,
@@ -836,6 +882,7 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
   addNode,
+  removeNode,
   ownAddressFor,
   ownAddressFromDhcp,
   FULL_LOG,

@@ -29,7 +29,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const node = c.nodeUpgrade.running();
     if (node) throw new HttpError(409, `${node} is being upgraded. Wait for that to finish.`);
     if (c.upgradeSources.busy()) throw new HttpError(409, "BossMox is changing a node's update sources. Wait for that to finish.");
-    const adding = c.addNode.running();
+    const adding = c.addNode.running() ?? c.removeNode.running();
     if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
   };
   /** Passwords for Add a node: a string, at most 512 characters, never kept (R13). */
@@ -147,6 +147,16 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     "add-node-join": (_name, who, body) => c.addNode.join(who, text(body.token, 64), secret(body.clusterPassword), text(body.confirm, 64)),
     // Health check: a cluster node BossMox's node list is missing. Confirmed with its name.
     "node-list-add": (_name, who, body) => c.addNode.list(who, text(body.node, 64), text(body.confirm, 64)),
+    // Remove from the cluster (ADR 0048): the plan, then the removal confirmed with the node's name.
+    "remove-node-plan": (_name, who, body) => c.removeNode.plan(who, text(body.node, 64)),
+    "remove-node-start": (_name, who, body) => {
+      const raw = body.to && typeof body.to === "object" && !Array.isArray(body.to) ? (body.to as Record<string, unknown>) : {};
+      const to: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw).slice(0, 500)) if (/^\d{1,9}$/.test(k) && typeof v === "string" && NODE_NAME.test(v)) to[k] = v;
+      return c.removeNode.start(who, text(body.token, 64), text(body.confirm, 64), to);
+    },
+    "remove-node-finish": (_name, who) => c.removeNode.finish(who),
+    "node-list-drop": (_name, who, body) => c.removeNode.drop(who, text(body.address, 64), text(body.confirm, 64)),
     "heartbeat-link-add": async (_name, who, body) => {
       notWhileChanging();
       await c.heartbeat.start(who, text(body.network, 32), text(body.confirm, 64));
@@ -290,7 +300,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
-      const adding = c.addNode.running();
+      const adding = c.addNode.running() ?? c.removeNode.running();
       if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
       // Shut down a node is confirmed with that node's name (ADR 0045).
       const confirmed = only

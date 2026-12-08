@@ -1414,6 +1414,13 @@ export function createJobs(ctx: JobsContext) {
     readNetCheck,
     batchFor,
     downOnPurpose,
+    /** A removed node's records (guests away from it, down on purpose, left off) go with it (ADR 0048). */
+    forgetNode: (node: string) => {
+      delete moveRecord.away[node];
+      if (moveRecord.down) delete moveRecord.down[node];
+      if (moveRecord.leftOff) delete moveRecord.leftOff[node];
+      saveMoveRecord();
+    },
     haMaintenance,
     startMaintenance,
     endMaintenance,

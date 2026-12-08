@@ -121,7 +121,9 @@ export interface NodeStorageInput {
 
 const GB = 1024 ** 3;
 const gb = (n = 0) => Math.round((n / GB) * 10) / 10;
-const NETWORK = new Set(["nfs", "cifs", "pbs", "rbd", "cephfs", "glusterfs", "iscsi", "iscsidirect", "esxi"]);
+/** Storage types every node reaches over the network: shared whatever their settings say. */
+export const SHARED_TYPES = new Set(["nfs", "cifs", "pbs", "rbd", "cephfs", "glusterfs", "iscsi", "iscsidirect", "esxi"]);
+const NETWORK = SHARED_TYPES;
 const FILE_TYPES = new Set(["dir", "nfs", "cifs", "glusterfs"]);
 const DISK_CONTENT = ["images", "rootdir"];
 const FILE_WORDS: Record<string, string> = { iso: "Installer discs", vztmpl: "Container templates", backup: "Backups", import: "Imports", snippets: "Snippets" };

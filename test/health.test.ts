@@ -281,3 +281,14 @@ test("a cluster node missing from BossMox's node list: one item each, with Add a
   assert.match(item?.detail ?? "", /pve-node4 \(10\.0\.0\.4\) is in the cluster/);
   assert.deepEqual(item?.fix, { kind: "node-list", label: "Add pve-node4", node: "pve-node4" });
 });
+
+test("a node list address no node has, and a removal stopped part way: an item each, with its fix (ADR 0048)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("stray-") || c.id === "remove-stopped").length, 0);
+  const checks = buildHealth({ ...base(), strays: ["10.0.30.249"], removeStopped: { node: "bmx8-node4", error: "Remove bmx8-node4's folder: it failed." } });
+  const stray = by(checks, "stray-10.0.30.249");
+  assert.equal(stray?.status, "warn");
+  assert.deepEqual(stray?.fix, { kind: "node-list-drop", label: "Take 10.0.30.249 out", address: "10.0.30.249" });
+  const stopped = by(checks, "remove-stopped");
+  assert.equal(stopped?.title, "Removing bmx8-node4 stopped part way");
+  assert.deepEqual(stopped?.fix, { kind: "remove-finish", label: "Finish", node: "bmx8-node4" });
+});
