@@ -1,0 +1,198 @@
+/* VMs and Containers: disks, network cards, address, clone and template. */
+import { $, esc } from "../../core/dom.js";
+import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
+import { runAction } from "../../core/tasks.js";
+import { cluster, refresh } from "../../core/live.js";
+import { bridgeOptions, guestBody, planFor, storageOptions } from "../../features/forms.js";
+import { selected } from "./list.js";
+import { renderDetail } from "./detail.js";
+
+import { NEXT, onChange, onClick } from "../../core/events.js";
+import { my } from "./state.js";
+
+export const after = () => refresh().then(renderDetail);
+
+export function askGrow(slot) {
+  const v = selected();
+  my.editDisk = slot;
+  dialog(`<h3>Grow this disk</h3><p>It's ${v.disks.find((d) => d.slot === slot)?.sizeGb} GB now. A disk can only grow, and the system inside ${esc(v.name)} may need telling about the new space.</p>
+    <p class="loginerr" id="formerr" hidden></p>
+    <label class="field restartname"><span>GB to add</span><input id="growby" type="number" min="1" value="8"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-growgo="1">Grow disk</button></div>`);
+  $("#growby").focus();
+}
+
+export function growDisk() {
+  const v = selected();
+  const addGb = Number($("#growby").value);
+  if (!Number.isInteger(addGb) || addGb < 1) return formError("Enter a whole number of GB.");
+  runAction("disk-grow", v.node, `Growing a disk on ${v.name}`, { ...guestBody(v), disk: my.editDisk, addGb }, after);
+}
+
+export async function askAddDisk() {
+  const v = selected();
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  dialog(`<h3>Add a disk to ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <div class="createrow"><label class="field"><span>Size in GB</span><input id="disksize" type="number" min="1" value="32"></label></div>
+    <label class="field"><span>Keep it on</span><select id="diskstore">${storageOptions(plan, v.node)}</select></label>
+    ${v.type === "lxc" ? `<label class="field"><span>Where it appears</span><input id="diskmount" placeholder="/data" autocomplete="off" autocapitalize="none" spellcheck="false"></label>` : ""}
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-diskaddgo="1">Add disk</button></div>`);
+}
+
+export function addDisk() {
+  const v = selected();
+  const sizeGb = Number($("#disksize").value);
+  if (!Number.isInteger(sizeGb) || sizeGb < 1) return formError("Enter a whole number of GB.");
+  if (v.type === "lxc" && !$("#diskmount").value.trim()) return formError("Enter where it should appear, such as /data.");
+  runAction("disk-add", v.node, `Adding a disk to ${v.name}`, { ...guestBody(v), sizeGb, storage: $("#diskstore").value, mount: $("#diskmount")?.value.trim() ?? "" }, after);
+}
+
+export function askRemoveDisk(slot) {
+  const v = selected();
+  const d = v.disks.find((x) => x.slot === slot);
+  dialog(`<h3>Erase this disk?</h3><p>The ${d?.sizeGb} GB disk ${esc(slot)} on ${esc(v.name)} and everything on it is erased for good.</p>
+    <label class="field restartname"><span>Type erase to confirm</span><input id="rname" data-word="erase" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-diskremovego="${esc(slot)}" disabled>Erase disk</button></div>`);
+  $("#rname").focus();
+}
+
+export function removeDisk(slot) {
+  const v = selected();
+  runAction("disk-remove", v.node, `Erasing a disk on ${v.name}`, { ...guestBody(v), disk: slot, confirm: "erase" }, after);
+}
+
+export async function askAddNic() {
+  const v = selected();
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  dialog(`<h3>Add a network card to ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Network</span><select id="nicbridge">${bridgeOptions(v.node, plan.bridges)}</select></label>
+    <label class="field"><span>VLAN, if it needs one</span><input id="nicvlan" inputmode="numeric" autocomplete="off"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-nicaddgo="1">Add card</button></div>`);
+}
+
+export function addNic() {
+  const v = selected();
+  runAction("nic-add", v.node, `Adding a network card to ${v.name}`, { ...guestBody(v), bridge: $("#nicbridge").value, vlan: $("#nicvlan").value.trim() }, after);
+}
+
+/* A container's address (ADR 0024). A VM's address is set inside the VM, so only containers get this. */
+export const addrWords = (n) => (n.ip === "dhcp" ? "automatic address" : n.ip ? `${n.ip}${n.gw ? ` via ${n.gw}` : ""}` : "no IPv4 address");
+
+export function askAddress(slot) {
+  const v = selected();
+  const n = v.nics.find((x) => x.slot === slot);
+  if (!n) return;
+  const fixed = n.ip && n.ip !== "dhcp";
+  dialog(`<h3>Change ${esc(v.name)}'s address</h3>
+    <p>On ${esc(n.bridge)}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}. Now: ${esc(addrWords(n))}.</p><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Address</span><select id="addrmode"><option value="fixed" ${fixed ? "selected" : ""}>Fixed: stays the same</option><option value="dhcp" ${fixed ? "" : "selected"}>Automatic: from your router</option></select></label>
+    <div id="addrfixed" ${fixed ? "" : "hidden"}><div class="createrow">
+      <label class="field"><span>Address and network size</span><input id="addrip" placeholder="192.168.1.30/24" value="${fixed ? esc(n.ip) : ""}" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Gateway (your router)</span><input id="addrgw" placeholder="192.168.1.1" value="${esc(n.gw ?? "")}" autocomplete="off" spellcheck="false"></label></div>
+      <p class="meta">Make sure nothing else on the network uses that address.</p></div>
+    ${v.running ? `<p class="meta">${esc(v.name)} is running, so the change happens right away. Anything connected to its old address, like an SSH session, is cut off.${fixed ? "" : " It also keeps its old automatic address until it restarts, so restart it afterward."}</p>` : ""}
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-addrgo="${esc(slot)}">Change address</button></div>`);
+}
+
+export function changeAddress(slot) {
+  const v = selected();
+  const mode = $("#addrmode").value;
+  const address = $("#addrip").value.trim();
+  const gateway = $("#addrgw").value.trim();
+  if (mode === "fixed" && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(address)) return formError("Type the address with its network size, like 192.168.1.30/24.");
+  runAction("guest-address", v.node, `Changing ${v.name}'s address`, { ...guestBody(v), nic: slot, confirm: slot, mode, address, gateway }, after);
+}
+
+export function askRemoveNic(slot) {
+  const v = selected();
+  const n = v.nics.find((x) => x.slot === slot);
+  confirmAction(
+    `Remove this network card from ${v.name}?`,
+    `It's connected to ${n?.bridge}. Anything using it loses that connection.`,
+    "Remove card",
+    () => runAction("nic-remove", v.node, `Removing a network card from ${v.name}`, { ...guestBody(v), nic: slot, confirm: slot }, after),
+    true,
+  );
+}
+
+export async function askClone(id) {
+  const v = cluster()?.vms.find((g) => g.id === id);
+  if (!v) return;
+  if (v.type === "lxc" && v.running) return dialog(`<h3>Shut down ${esc(v.name)} first</h3><p>Proxmox can only copy a container while it's shut down.</p>${closeRow}`);
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  dialog(`<h3>${v.template ? `New guest from ${esc(v.name)}` : `Clone ${esc(v.name)}`}</h3><p>${v.template ? "This makes a separate guest from the template." : "This makes a complete separate copy."} ${v.running ? `${esc(v.name)} keeps running, with a brief pause as the copy starts.` : ""} The new one starts switched off, on ${esc(v.node)}.</p>
+    <p class="loginerr" id="formerr" hidden></p>
+    <label class="field restartname"><span>Name</span><input id="clonename" maxlength="63" value="${esc(v.template ? "" : `${v.name}-copy`)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>Keep its disks on</span><select id="clonestore">${storageOptions(plan, v.node)}</select></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-clonego="${v.id}">${v.template ? "Create" : "Clone"}</button></div>`);
+  $("#clonename").focus();
+}
+
+export function cloneGuest(id) {
+  const v = cluster().vms.find((g) => g.id === id);
+  const name = $("#clonename").value.trim();
+  if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(name)) return formError("A name uses letters, numbers, dots and dashes, and starts and ends with a letter or number.");
+  if (cluster().vms.some((g) => g.name.toLowerCase() === name.toLowerCase())) return formError(`${name} already exists. Pick another name.`);
+  runAction("guest-clone", v.node, `Making ${name}`, { ...guestBody(v), name, storage: $("#clonestore").value }, after);
+}
+
+export function askTemplate(id) {
+  const v = cluster()?.vms.find((g) => g.id === id);
+  if (!v) return;
+  if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>A running guest can't become a template. Shut it down from its Overview, then make it a template.</p>${closeRow}`);
+  dialog(`<h3>Make ${esc(v.name)} a template?</h3><p>A template is a master copy for making new guests. ${esc(v.name)} can't be started again after this, and that can't be undone. Clone it first if you want to keep using it.</p>
+    <label class="field restartname"><span>Type template to confirm</span><input id="rname" data-word="template" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-templatego="${v.id}" disabled>Make template</button></div>`);
+  $("#rname").focus();
+}
+
+export function makeTemplate(id) {
+  const v = cluster().vms.find((g) => g.id === id);
+  runAction("guest-template", v.node, `Making ${v.name} a template`, { ...guestBody(v), confirm: "template" }, after);
+}
+
+/* Buttons and fields this module answers (ADR 0046). */
+onChange((e) => {
+  if (e.target.id === "addrmode") $("#addrfixed").hidden = e.target.value !== "fixed";
+  return NEXT;
+});
+onClick("diskgrow", (d) => askGrow(d.diskgrow));
+onClick("growgo", () => growDisk());
+onClick("diskadd", () => askAddDisk());
+onClick("diskaddgo", () => addDisk());
+onClick("diskremove", (d) => askRemoveDisk(d.diskremove));
+onClick("diskremovego", (d, t) => {
+  if (d.diskremovego) {
+    t.disabled = true;
+    return removeDisk(d.diskremovego);
+  }
+});
+onClick("nicadd", () => askAddNic());
+onClick("nicaddgo", () => addNic());
+onClick("nicremove", (d) => askRemoveNic(d.nicremove));
+onClick("addrchange", (d) => askAddress(d.addrchange));
+onClick("addrgo", (d) => changeAddress(d.addrgo));
+onClick("clone", (d) => askClone(+d.clone));
+onClick("clonego", (d) => cloneGuest(+d.clonego));
+onClick("maketemplate", (d) => askTemplate(+d.maketemplate));
+onClick("templatego", (d, t) => {
+  if (d.templatego) {
+    t.disabled = true;
+    return makeTemplate(+d.templatego);
+  }
+});

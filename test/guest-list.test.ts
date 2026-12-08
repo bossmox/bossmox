@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Tests run from dist/test; the page's files are in public/.
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "public");
@@ -25,8 +24,17 @@ interface Filter {
   type?: string;
   sort?: string;
 }
-// Run it the way the browser does: a plain script in its own scope, no module system.
-const page = vm.runInNewContext(`${read("guest-list.js")}\n;({ guestList, guestTypeWord, guestListPrefs, shownGuest, GUEST_TYPES, GUEST_SORTS })`) as {
+/** Every module of the page, one after another, for checks on the source. */
+const pageSource = () =>
+  ["core", "features", "apps"]
+    .flatMap((d) =>
+      readdirSync(path.join(PUBLIC, d), { recursive: true, encoding: "utf8" })
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => read(path.join(d, f))),
+    )
+    .join("\n");
+// The module the page imports (ADR 0046).
+const page = (await import(pathToFileURL(path.join(PUBLIC, "features", "guest-list.js")).href)) as {
   guestList: (vms: Guest[], f: Filter) => Guest[];
   shownGuest: (list: Guest[], sel: number | null) => number | null;
   guestTypeWord: (v: { type: string }) => string;
@@ -91,30 +99,29 @@ test("a remembered filter or sort is only used if the list still offers it; anyt
   assert.equal(page.GUEST_SORTS[0]?.[0], "name", "the default sort is the order the list always had");
 });
 
-test("the page loads the list script before app.js, and the server serves it (#107)", () => {
+test("the page starts from one module, and the server serves every module (#107, ADR 0046)", () => {
   const html = read("index.html");
-  const at = html.indexOf('<script src="guest-list.js"></script>');
-  assert.ok(at > 0, "index.html loads guest-list.js");
-  assert.ok(at < html.indexOf('<script src="app.js"></script>'), "before app.js, which uses it");
+  assert.ok(html.includes('<script type="module" src="main.js"></script>'), "index.html loads main.js as a module");
+  assert.doesNotMatch(html, /<script src="(app|guest-list|help)\.js">/, "none of the old plain scripts");
   const server = readFileSync(path.join(PUBLIC, "..", "src", "server.ts"), "utf8");
-  // A whole live line in the static table: a commented-out or misspelled entry fails (review 2026-11-18).
-  assert.match(server, /^\s*"\/guest-list\.js": \["guest-list\.js", "text\/javascript; charset=utf-8"\],$/m);
+  // A whole live line in the static table: a commented-out entry fails (review 2026-11-18).
+  assert.match(server, /^\s*\.\.\.pageModules\(PUBLIC\),$/m);
 });
 
 test("the home screen names containers: VMs and Containers, and Create (#107)", () => {
-  const app = read("app.js");
-  assert.match(app, /vms: \{ title: "VMs and Containers"/);
-  assert.match(app, /create: \{ title: "Create", label: "Create a VM or container"/, "screen readers hear the full name");
+  const app = pageSource();
+  assert.match(app, /registerApp\("vms", \{\n\s+title: "VMs and Containers",/);
+  assert.match(app, /registerApp\("create", \{\n\s+title: "Create",\n\s+label: "Create a VM or container",/, "screen readers hear the full name");
   assert.doesNotMatch(app, /title: "Virtual Machines"|title: "Create a VM"/);
 });
 
 test("the list, the first pick and every filter change go through the tested functions (review 2026-11-18)", () => {
-  const app = read("app.js");
-  assert.match(app, /^const shownList = \(\) => guestList\(S\.data\?\.vms \?\? \[\], \{ q: S\.q, node: S\.vmNode, state: S\.filter, type: S\.vmType, sort: S\.vmSort \}\);$/m);
+  const app = pageSource();
+  assert.match(app, /^(export )?const shownList = \(\) => guestList\(cluster\(\)\?\.vms \?\? \[\], \{ q: my\.q, node: my\.vmNode, state: my\.filter, type: my\.vmType, sort: my\.vmSort \}\);$/m);
   assert.match(app, /^ {2}const list = shownList\(\);$/m, "renderList draws the same list");
-  assert.match(app, /^ {4}if \(S\.sel === null\) S\.sel = shownGuest\(shownList\(\), null\);$/m, "the first pick is one the list shows");
-  assert.doesNotMatch(app, /S\.sel = body\.vms\[0\]/, "not simply Proxmox's first guest");
-  for (const handler of ["S.vmNode = e.target.value;\n    return refilter();", "S.filter = d.filter;\n    return refilter();", "S.q = e.target.value;\n    refilter();"])
+  assert.match(app, /^ {2}if \(my\.sel === null\) my\.sel = shownGuest\(shownList\(\), null\);$/m, "the first pick is one the list shows");
+  assert.doesNotMatch(app, /\.sel = (body|cluster\(\))\.vms\[0\]/, "not simply Proxmox's first guest");
+  for (const handler of ["my.vmNode = e.target.value;\n    return refilter();", "my.filter = d.filter;\n    return refilter();", "my.q = e.target.value;\n    refilter();"])
     assert.ok(app.includes(handler), `a filter change moves the detail pane off a hidden guest: ${handler.split("\n")[0]}`);
   assert.match(app, /saveGuestListPref\(e\.target\.id === "vmtype" \? "type" : "sort", e\.target\.value\)/, "only the changed choice is saved");
 });

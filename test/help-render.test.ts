@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Tests run from dist/test; the page's files are in public/, the articles in docs/help/.
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
-// Run it the way the browser does: a plain script in its own scope, with the browser's URL.
-const page = vm.runInNewContext(`${read("public/help.js")}\n;({ helpHtml, helpLink })`, { URL }) as {
+// The module the page imports (ADR 0046).
+const page = (await import(pathToFileURL(path.join(ROOT, "public", "features", "help-text.js")).href)) as {
   helpHtml: (md: string) => string;
   helpLink: (href: string) => string | null;
 };
