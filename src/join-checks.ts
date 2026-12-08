@@ -27,7 +27,10 @@ export async function checkNewNode(read: NodeReader, opts: { clusterNodes: strin
   if (other) throw new JoinError(`${node} is already in the cluster ${other.name}. Remove it from there first.`);
   const base = `/nodes/${encodeURIComponent(node)}`;
   const [vms, cts] = await Promise.all([read<unknown[]>(`${base}/qemu`), read<unknown[]>(`${base}/lxc`)]);
-  if (vms.length + cts.length > 0) throw new JoinError(`${node} has ${vms.length + cts.length} guests on it. A node has to be empty to join a cluster. Move or remove them first.`);
+  if (vms.length + cts.length > 0) {
+    const n = vms.length + cts.length;
+    throw new JoinError(`${node} has ${n === 1 ? "a guest" : `${n} guests`} on it. A node has to be empty to join a cluster. Move or remove ${n === 1 ? "it" : "them"} first.`);
+  }
   let version = "";
   if (opts.clusterMajor !== undefined) {
     version = (await read<{ version?: string }>("/version")).version ?? "";
