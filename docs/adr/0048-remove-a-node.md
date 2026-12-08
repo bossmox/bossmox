@@ -1,6 +1,6 @@
 # 0048: Remove a node that's gone for good
 
-**Date:** 2026-12-08. **Status:** proposed; one question open (guests with a disk on the gone node's own storage). Plan: 0.3.4 item 3.
+**Date:** 2026-12-08. **Status:** accepted for building. Plan: 0.3.4 item 3.
 
 ## Context
 
@@ -18,7 +18,7 @@ The lab (0.3.4 item 3, "Lab answers") showed what's left to handle once a node i
 - **Refused with the reason:** a cluster without the majority, because Proxmox can change nothing then and lowering the expected votes could let two halves run the same guests; a cluster with a tie-breaker unless the lab proves Proxmox's way; a node with Ceph.
 - **HA guests:** removal waits until HA has moved them.
 - **Other guests whose disks are on storage another node sees:** each config is moved to a node the person picks, with one fixed shell line per guest. They arrive stopped. Starting them is the person's choice, with a warning that a plain guest has no fencing, so it should only be started once the old node is unplugged or off.
-- **Guests with a disk on the gone node's own storage:** open (see the plan).
+- **Guests with a disk on the gone node's own storage:** their disks went with the node, so restoring from backup is the only way back (Rocky agreed, 2026-12-08). BossMox keeps a copy of each config in its own records and lists them as "lost with <node>: restore from backup". The exception is a guest that Proxmox replicates to another node: its config is moved to the node holding the replica, as Proxmox's guide does after a node failure, and it comes back as of the last replication.
 - **Every step is recorded before it's taken and read back after:** move configs, remove the node, remove its folder, clear HA's record if Proxmox doesn't, drop its address from BossMox's node list. A restart part way resumes.
 - **Health gets an item for an address in BossMox's list that no cluster node has.** It's the other half of Add a node's unlisted-node item.
 - **Where the code goes** (ADR 0046): `src/remove-node.ts`; the page side lives in `apps/nodes/`.
