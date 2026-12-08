@@ -247,7 +247,7 @@ export function createAddNode(deps: AddNodeDeps) {
     }
     s1.state = "ok";
     s1.text = `${node} asked to join through ${through.name}`;
-    deps.audit("node-join", session.username, { node, address: p.to.host, links: links.map((l) => `${l.link}=${l.address}`).join(" ") });
+    deps.audit("node-join", session.username, { node, address: p.to.host, links: links.map((l) => `${l.link}=${l.address}`).join(",") });
     void follow(session, j, node, p.to, through.name).catch((err: Error) => {
       j.running = false;
       j.result ??= "failed";
