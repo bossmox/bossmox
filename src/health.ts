@@ -35,7 +35,8 @@ export interface Fix {
     | "ha-policy"
     | "leftover"
     | "ha-recover"
-    | "keep-address";
+    | "keep-address"
+    | "node-list";
   label: string;
   node?: string;
   channel?: string;
@@ -84,6 +85,8 @@ export interface HealthInput {
   linkMissing?: string[];
   /** Days left on BossMox's own certificate. */
   certDaysLeft?: number | null;
+  /** Cluster nodes BossMox's node list doesn't have (ADR 0047): added in Proxmox, or a join BossMox didn't finish listing. */
+  unlisted?: { name: string; address: string }[];
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
   versions?: { node: string; version: string }[];
   /** Today, for end-of-life dates; tests pass a fixed one. */
@@ -276,6 +279,15 @@ export function buildHealth(h: HealthInput): Check[] {
       title: "Some nodes can't send alerts to BossMox for email",
       detail: `${h.linkMissing.join(", ")} ${h.linkMissing.length === 1 ? "hasn't" : "haven't"} been given BossMox's certificate, so ${h.linkMissing.length === 1 ? "its" : "their"} alerts can't reach it. In Settings, choose Change under Alerts and save again as root@pam.`,
       fix: { kind: "settings" as const, label: "Open Settings" },
+    });
+  for (const n of h.unlisted ?? [])
+    add({
+      id: `unlisted-${n.name}`,
+      group: "Nodes",
+      status: "warn",
+      title: `BossMox doesn't use ${n.name} to reach Proxmox`,
+      detail: `${n.name} (${n.address}) is in the cluster, but not in BossMox's node list, so BossMox can't turn to it when the nodes it does list are down.`,
+      fix: { kind: "node-list" as const, label: `Add ${n.name}`, node: n.name },
     });
   if (h.certDaysLeft !== undefined && h.certDaysLeft !== null && h.certDaysLeft < 30)
     add({

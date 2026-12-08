@@ -144,7 +144,9 @@ export function createAddNode(deps: AddNodeDeps) {
       return { ticket: login.ticket, csrf: login.CSRFPreventionToken ?? "" };
     } catch (err) {
       if (err instanceof PinError) throw new HttpError(400, err.message);
-      if (err instanceof PveReply && (err.status === 401 || err.status === 403)) throw new HttpError(401, "That isn't the new node's root password.");
+      if (err instanceof PveReply && (err.status === 401 || err.status === 403))
+        // 400, not 401: a mistyped password isn't a sign-out.
+        throw new HttpError(400, "That isn't the new node's root password.");
       if (err instanceof HttpError) throw err;
       throw new HttpError(502, "The new node couldn't be reached.");
     }
@@ -208,7 +210,7 @@ export function createAddNode(deps: AddNodeDeps) {
     try {
       await pve.login("root@pam", clusterPassword);
     } catch (err) {
-      if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw new HttpError(401, "That isn't the cluster's root password.");
+      if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw new HttpError(400, "That isn't the cluster's root password.");
       throw new HttpError(502, "BossMox couldn't check the cluster's root password.");
     }
     // Things may have changed while the person read step 2.
@@ -345,7 +347,7 @@ export function createAddNode(deps: AddNodeDeps) {
     // The cluster's CA is the same file on every node; the node itself answers for it.
     const r = await addToNodeList(session, node, n.address, Number(port) || 8006, node);
     if (r.error) throw new HttpError(400, r.error);
-    return r.note ?? null;
+    return { note: r.note ?? null };
   }
 
   return { look, check, join, job: () => job, running, unlisted, list };

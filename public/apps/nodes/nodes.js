@@ -133,7 +133,9 @@ export function renderServers() {
     <span class="dot ${n.online ? "running" : "warn"}"></span><b>${esc(n.name)}</b><small>${n.online ? `${n.cpuPct}% busy, ${n.memPct}% memory` : "Offline"}</small></button>`,
     )
     .join("");
-  list.innerHTML = rows + rolling;
+  // Add a node (ADR 0047): root@pam only, and a cluster only; the server checks both and says why.
+  const add = `<button class="btn rollbtn" data-addnode="1">Add a node</button>`;
+  list.innerHTML = rows + rolling + add;
   if (my.serverTab === "overview") renderServerDetail();
 }
 

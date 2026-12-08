@@ -272,3 +272,12 @@ test("BossMox's address: Keep this address offered only where it can work, and g
   assert.match(at({ state: "container" }).detail, /only offered for the VM install/);
   assert.equal(by(buildHealth({ ...base(), ownDhcp: false }), "own-address")!.status, "ok");
 });
+
+test("a cluster node missing from BossMox's node list: one item each, with Add as its fix (ADR 0047)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("unlisted-")).length, 0);
+  const checks = buildHealth({ ...base(), unlisted: [{ name: "pve-node4", address: "10.0.0.4" }] });
+  const item = by(checks, "unlisted-pve-node4");
+  assert.equal(item?.status, "warn");
+  assert.match(item?.detail ?? "", /pve-node4 \(10\.0\.0\.4\) is in the cluster/);
+  assert.deepEqual(item?.fix, { kind: "node-list", label: "Add pve-node4", node: "pve-node4" });
+});

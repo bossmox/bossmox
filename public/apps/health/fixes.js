@@ -1,7 +1,7 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { confirmAction, dialog } from "../../core/dialog.js";
+import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "./health.js";
@@ -169,6 +169,20 @@ export async function confirmKeepAddress() {
   );
 }
 
+async function addToNodeList(n) {
+  dialog(`<h3>Adding ${esc(n)}</h3><p>Checking its certificate. This can take a minute.</p>`);
+  try {
+    const res = await post("api/action/node-list-add", { server: onlineNodes()[0], node: n, confirm: n });
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    const body = await res.json();
+    if (!res.ok) return dialog(`<h3>${esc(n)} wasn't added</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+    dialog(`<h3>${esc(n)} is in BossMox's node list</h3>${body.task?.note ? `<p>${esc(body.task.note)}</p>` : ""}${closeRow}`);
+    emit("health-changed", { drop: true });
+  } catch (err) {
+    dialog(`<h3>${esc(n)} wasn't added</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}
+
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("movefix", () => moveFix());
 onClick("keepaddr", () => confirmKeepAddress());
@@ -179,6 +193,18 @@ onClick("leftover", (d) => {
   }
 });
 onClick("logo", () => removeLeftover());
+// A cluster node BossMox's node list doesn't have (ADR 0047): checked against the cluster's certificate first.
+onClick("nodelist", (d) => {
+  if (d.nodelist) {
+    const n = d.nodelist;
+    return confirmAction(
+      `Add ${n} to BossMox's node list?`,
+      `BossMox first checks ${n}'s certificate against the cluster's own. Then, when the nodes it already lists are down, it can reach Proxmox through ${n}.`,
+      `Add ${n}`,
+      () => addToNodeList(n),
+    );
+  }
+});
 onClick("mfnet", (d) => {
   if (d.mfnet) {
     my.moveFix.net = d.mfnet;
