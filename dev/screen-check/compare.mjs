@@ -11,7 +11,9 @@ const load = (dir) => JSON.parse(readFileSync(path.join(dir, "results.json"), "u
 const key = (r) => `${r.app} ${r.steps.map((s) => `${s.sig}#${s.nth}`).join(" > ")}`;
 const [a, b] = [load(process.argv[2]), load(process.argv[3])];
 const ALL = process.argv.includes("--all");
-const screen = (html) => html.replace(/<script\b[^>]*><\/script>\n?/g, "");
+// The exact tags each version loads its own code with; nothing else is taken out.
+const LOADERS = ['<script src="guest-list.js"></script>', '<script src="help.js"></script>', '<script src="app.js"></script>', '<script type="module" src="main.js"></script>'];
+const screen = (html) => LOADERS.reduce((h, tag) => h.split(`${tag}\n`).join("").split(tag).join(""), html);
 const calls = (api) => [...api].sort().join("\n");
 const nb = new Map(b.map((r) => [key(r), r]));
 let differ = 0;

@@ -1,12 +1,13 @@
 // Screen check server (ADR 0046). Serves one copy of the page's files and answers BossMox's API from answers
 // recorded once, so two copies of the front end can be shown exactly the same data and compared.
 //
-//   record: node serve.mjs --public ../../public --answers answers.json --port 8090 --record https://10.0.30.247
+//   record: node serve.mjs --public ../../public --answers answers.json --port 8090 --record https://10.0.30.247 --ca lab-ca.pem
 //   replay: node serve.mjs --public ../../public --answers answers.json --port 8090
 //
-// Recording passes sign-in and each read's first request through to a real BossMox (a test cluster's: its
-// certificate is not checked), keeps that answer, and gives it again for every later request. Writes are never passed on, in either mode: every one gets the same refusal,
-// so a crawl can press every button safely. Replay answers reads only from the file; a read that wasn't recorded
+// Recording passes sign-in and each read's first request through to a real BossMox (a test cluster's), keeps that
+// answer, and gives it again for every later request. --ca is that BossMox's own CA certificate
+// (`/etc/bossmox/ca.crt` on it: it sends only its own certificate), so it is checked like any other server. Writes are never passed on,
+// in either mode: every one gets the same refusal, so a crawl can press every button safely. Replay answers reads only from the file; a read that wasn't recorded
 // gets 404 and is listed when the server stops.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -21,6 +22,11 @@ const root = path.resolve(arg("public", "public"));
 const answersFile = path.resolve(arg("answers", "answers.json"));
 const port = Number(arg("port", "8090"));
 const upstream = arg("record", "");
+if (upstream && !arg("ca", "")) {
+  console.error("--record needs --ca: the test BossMox's CA certificate");
+  process.exit(2);
+}
+const ca = upstream ? readFileSync(arg("ca", "")) : undefined;
 const answers = existsSync(answersFile) ? JSON.parse(readFileSync(answersFile, "utf8")) : {};
 const missing = new Set();
 const REFUSED = JSON.stringify({ error: "Screen check: nothing is changed." });
@@ -55,7 +61,7 @@ function pass(req, res, body, key) {
   const headers = { ...req.headers, host: u.host };
   if (headers.origin) headers.origin = u.origin;
   delete headers.referer;
-  const out = https.request({ host: u.hostname, port: u.port || 443, path: req.url, method: req.method, headers, rejectUnauthorized: false }, (up) => {
+  const out = https.request({ host: u.hostname, port: u.port || 443, path: req.url, method: req.method, headers, ca }, (up) => {
     void readBody(up).then((data) => {
       const h = { "content-type": up.headers["content-type"] ?? "application/json" };
       if (up.headers["set-cookie"]) h["set-cookie"] = up.headers["set-cookie"];
