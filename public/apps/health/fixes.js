@@ -183,6 +183,19 @@ async function addToNodeList(n) {
   }
 }
 
+async function dropFromNodeList(a) {
+  try {
+    const res = await post("api/action/node-list-drop", { server: onlineNodes()[0], address: a, confirm: a });
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    const body = await res.json();
+    if (!res.ok) return dialog(`<h3>${esc(a)} is still in the list</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+    dialog(`<h3>${esc(a)} is out of BossMox's node list</h3>${body.task?.note ? `<p>${esc(body.task.note)}</p>` : ""}${closeRow}`);
+    emit("health-changed", { drop: true });
+  } catch (err) {
+    dialog(`<h3>${esc(a)} is still in the list</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}
+
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("movefix", () => moveFix());
 onClick("keepaddr", () => confirmKeepAddress());
@@ -205,6 +218,14 @@ onClick("nodelist", (d) => {
     );
   }
 });
+onClick("nodedrop", (d) => {
+  if (d.nodedrop) {
+    const a = d.nodedrop;
+    return confirmAction(`Take ${a} out of BossMox's node list?`, `No cluster node uses ${a} and nothing answers there. BossMox stops trying it.`, `Take ${a} out`, () => dropFromNodeList(a));
+  }
+});
+// Removing a node that stopped part way: Nodes' Remove window shows where it stopped, with Finish.
+onClick("rmwatch", () => emit("remove-node-watch"));
 onClick("mfnet", (d) => {
   if (d.mfnet) {
     my.moveFix.net = d.mfnet;

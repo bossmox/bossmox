@@ -10,6 +10,7 @@ import "./apps/vms/list.js";
 import "./apps/create/create.js";
 import "./apps/nodes/nodes.js";
 import "./apps/nodes/add-node.js";
+import "./apps/nodes/remove-node.js";
 import "./apps/storage/storage.js";
 import "./apps/network/network.js";
 import "./apps/tasks/tasks.js";

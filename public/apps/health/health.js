@@ -86,6 +86,10 @@ function healthFix(f) {
       return b(`data-harecover="${f.vmids[0]}" data-hanode="${esc(f.node)}"`);
     case "node-list":
       return b(`data-nodelist="${esc(f.node)}"`);
+    case "node-list-drop":
+      return b(`data-nodedrop="${esc(f.address)}"`);
+    case "remove-finish":
+      return b(`data-rmwatch="1"`);
     default:
       return "";
   }
