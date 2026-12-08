@@ -110,6 +110,11 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       // Who started it is a username; only that person sees it (review 2, S6).
       return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
     },
+    // Add a node's progress (ADR 0047), and cluster nodes missing from BossMox's node list (for Health check).
+    "/api/add-node": async (_route, session, _params, _req, res) => {
+      const job = c.addNode.job();
+      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
+    },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });
     },

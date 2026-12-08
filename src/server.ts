@@ -16,7 +16,10 @@ import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
 import { buildHealth, type HealthInput } from "./health.js";
 import { canChangeCluster, preferencesPath, readPreferences, type Preferences } from "./preferences.js";
-import { settingsPath } from "./settings.js";
+import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
+import { createAddNode } from "./add-node.js";
+import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
+import tls from "node:tls";
 import { movesPath } from "./moves.js";
 import { createJobs } from "./jobs.js";
 import { props } from "./recommended.js";
@@ -489,10 +492,48 @@ async function keepsFiles(node: string, storage: string, ticket: string): Promis
   return FILE_STORAGE.has(list.find((s) => s.storage === storage)?.type ?? "");
 }
 
+/**
+ * Nodes → Add a node (ADR 0047). Refused while anything else is changing the cluster (R5); the node list it adds to is
+ * this process's own, so the new node is used at once, and saved where BossMox owns the list.
+ */
+const addNode = createAddNode({
+  pve,
+  probe,
+  call: pinnedCall,
+  verifies: (host, port, ca) =>
+    new Promise((resolve) => {
+      const socket = tls.connect({ ...tlsTarget(host), port, ca, timeout: 8000 }, () => {
+        socket.destroy();
+        resolve(socket.authorized);
+      });
+      socket.once("error", () => resolve(false));
+      socket.once("timeout", () => resolve(false));
+    }),
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return null;
+  },
+  nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
+  addToList: (url) => {
+    config.pveUrls.push(url);
+  },
+  ownsList: listOwnedBySettings,
+  saveList: (urls) => updateSettings(process.env, { PVE_URL: urls }),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+});
+
 /** What the action modules get from the server (review #61). The preferences live here, so they're read and set through it. */
 const actionContext = {
   pve,
   jobs,
+  addNode,
   heartbeat,
   ha,
   tieBreaker,
@@ -793,6 +834,7 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  addNode,
   ownAddressFor,
   ownAddressFromDhcp,
   FULL_LOG,

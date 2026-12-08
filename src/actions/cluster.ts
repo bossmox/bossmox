@@ -29,7 +29,11 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const node = c.nodeUpgrade.running();
     if (node) throw new HttpError(409, `${node} is being upgraded. Wait for that to finish.`);
     if (c.upgradeSources.busy()) throw new HttpError(409, "BossMox is changing a node's update sources. Wait for that to finish.");
+    const adding = c.addNode.running();
+    if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
   };
+  /** Passwords for Add a node: a string, at most 512 characters, never kept (R13). */
+  const secret = (v: unknown) => (typeof v === "string" && v.length <= 512 ? v : "");
   return {
     "ha-protect": async (_name, who, body) => {
       await c.ha.protect(who, guestId(body.id));
@@ -137,7 +141,14 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       await c.tieBreaker.prepare(who, text(body.address, 64), text(body.confirm, 64));
       return null;
     },
+    // Nodes → Add a node (ADR 0047): read the certificate, check the node with its root password, then join.
+    "add-node-look": (_name, who, body) => c.addNode.look(who, text(body.address, 300)),
+    "add-node-check": (_name, who, body) => c.addNode.check(who, text(body.address, 300), text(body.fingerprint, 95), secret(body.nodePassword)),
+    "add-node-join": (_name, who, body) => c.addNode.join(who, text(body.token, 64), secret(body.clusterPassword), text(body.confirm, 64)),
+    // Health check: a cluster node BossMox's node list is missing. Confirmed with its name.
+    "node-list-add": (_name, who, body) => c.addNode.list(who, text(body.node, 64), text(body.confirm, 64)),
     "heartbeat-link-add": async (_name, who, body) => {
+      notWhileChanging();
       await c.heartbeat.start(who, text(body.network, 32), text(body.confirm, 64));
       return null;
     },
@@ -279,6 +290,8 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
+      const adding = c.addNode.running();
+      if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
       // Shut down a node is confirmed with that node's name (ADR 0045).
       const confirmed = only
         ? text(body.confirm, 64).toLowerCase() === only.toLowerCase()

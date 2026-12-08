@@ -8,6 +8,7 @@ import { plainError } from "./plain-errors.js";
 import { hostName, urlHost } from "./config.js";
 import type { Saved } from "./settings.js";
 import { freeNets, checkNetworks, migrationNetwork, type NetCheck } from "./cluster-net.js";
+import { checkNewNode, JoinError } from "./join-checks.js";
 
 const MAX_CODE_TRIES = 10;
 const MAX_CODE_TRIES_ALL = 200;
@@ -273,14 +274,13 @@ export class Wizard {
 
     const login = await this.login(to, "root@pam", password);
     const auth = { ticket: login.ticket, csrf: login.CSRFPreventionToken ?? "" };
-    const [{ node } = { node: "" }] = await this.out.call<{ node: string }[]>(to, "GET", "/nodes", auth);
-    if (this.nodes.some((n) => n.name === node)) throw new WizardError(400, `A node called ${node} is already in this cluster. Each node needs its own name.`);
-    const status = await this.out.call<ClusterEntry[]>(to, "GET", "/cluster/status", auth);
-    const other = status.find((e) => e.type === "cluster");
-    if (other) throw new WizardError(400, `${node} is already in the cluster ${other.name}. Remove it from there first.`);
-    const base = `/nodes/${encodeURIComponent(node)}`;
-    const [vms, cts] = await Promise.all([this.out.call<unknown[]>(to, "GET", `${base}/qemu`, auth), this.out.call<unknown[]>(to, "GET", `${base}/lxc`, auth)]);
-    if (vms.length + cts.length > 0) throw new WizardError(400, `${node} has ${vms.length + cts.length} guests on it. A node has to be empty to join a cluster. Move or remove them first.`);
+    let node: string;
+    try {
+      ({ node } = await checkNewNode((p) => this.out.call(to, "GET", p, auth), { clusterNodes: this.nodes.map((n) => n.name) }));
+    } catch (err) {
+      if (err instanceof JoinError) throw new WizardError(400, err.message);
+      throw err;
+    }
 
     try {
       await this.out.call<string>(to, "POST", "/cluster/config/join", {
