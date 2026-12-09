@@ -19,11 +19,12 @@ import { canChangeCluster, preferencesPath, readPreferences, type Preferences } 
 import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
 import { createAddNode } from "./add-node.js";
 import { createRemoveNode, keepLostIn, readRemoveRecord } from "./remove-node.js";
+import { createShutdownAll, readShutdownRecord } from "./shutdown-all.js";
 import { writeJsonAtomic } from "./json-file.js";
 import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
 import tls from "node:tls";
 import { movesPath } from "./moves.js";
-import { createJobs } from "./jobs.js";
+import { createJobs, ownMacs } from "./jobs.js";
 import { props } from "./recommended.js";
 import { runsPath } from "./run.js";
 import { pageModules } from "./page-files.js";
@@ -446,6 +447,11 @@ async function loadHealth(session: Session) {
       const r = removeNode.job();
       return r?.result === "stopped" ? { node: r.node, error: r.error ?? "" } : null;
     })(),
+    shutdown: (() => {
+      const r = shutdownAll.job();
+      if (r?.result !== "off" && r?.result !== "stopped") return null;
+      return { result: r.result, phase: r.phase, by: r.by, at: r.startedAt, running: r.plan.guests.filter((g) => g.running).length, error: r.error ?? "" };
+    })(),
     versions: details.flatMap((d) => (d?.summary && d.summary.proxmoxVersion !== "Unknown" ? [{ node: d.name, version: d.summary.proxmoxVersion }] : [])),
     channels: details.flatMap((d) => (d?.channel ? [{ node: d.name, ...d.channel }] : [])),
     updates: details.flatMap((d) => (d?.updates ? [{ node: d.name, total: d.updates.total }] : [])),
@@ -529,7 +535,7 @@ const addNode = createAddNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return removeNode.running();
+    return removeNode.running() ?? shutdownAll.running();
   },
   nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
   addToList: (url) => {
@@ -563,7 +569,7 @@ const removeNode = createRemoveNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running();
+    return addNode.running() ?? shutdownAll.running();
   },
   nodeList: () => ({ urls: config.pveUrls }),
   dropFromList: (host) => {
@@ -580,12 +586,38 @@ const removeNode = createRemoveNode({
   now: () => Date.now(),
 });
 
+/**
+ * Nodes → Shut down everything (ADR 0050). Refused while anything else is changing the cluster (R5). Its record sits
+ * beside BossMox's settings, so Start them again has it when BossMox comes back with its node.
+ */
+const SHUTDOWN_FILE = path.join(path.dirname(settingsPath(process.env)), "shutdown.json");
+const shutdownAll = createShutdownAll({
+  pve,
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return addNode.running() ?? removeNode.running();
+  },
+  macs: ownMacs,
+  offOnPurpose: async (ticket) => new Set((await jobs.downOnPurpose(ticket)).keys()),
+  load: () => readShutdownRecord(SHUTDOWN_FILE),
+  save: (r) => writeJsonAtomic(SHUTDOWN_FILE, r),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  now: () => Date.now(),
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+});
+
 /** What the action modules get from the server (review #61). The preferences live here, so they're read and set through it. */
 const actionContext = {
   pve,
   jobs,
   addNode,
   removeNode,
+  shutdownAll,
   heartbeat,
   ha,
   tieBreaker,
@@ -888,6 +920,7 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 const routeContext = {
   addNode,
   removeNode,
+  shutdownAll,
   ownAddressFor,
   ownAddressFromDhcp,
   FULL_LOG,

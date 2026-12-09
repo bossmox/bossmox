@@ -123,6 +123,15 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (session.username !== "root@pam") return json(res, 200, { job: { node: job.node, running: job.running, result: job.result } });
       return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" } });
     },
+    // Shut down everything's progress and record (ADR 0050). The guests and steps are shown to root@pam only (R11).
+    "/api/shutdown": async (_route, session, _params, _req, res) => {
+      const job = c.shutdownAll.job();
+      if (!job) return json(res, 200, { job: null });
+      const brief = { running: job.running, result: job.result, phase: job.phase, by: job.by === session.username ? job.by : "Someone else", startedAt: job.startedAt };
+      if (session.username !== "root@pam") return json(res, 200, { job: brief });
+      const waiting = job.result === "off" || job.result === "stopped" ? await c.shutdownAll.waitingFor(session).catch((err: Error) => err.message) : null;
+      return json(res, 200, { job: { ...job, ...brief }, waiting });
+    },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });
     },

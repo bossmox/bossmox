@@ -100,7 +100,7 @@ export interface JobsContext {
 }
 
 /** The MAC addresses of this BossMox's own network cards: the VM that has one of them is BossMox itself. */
-function ownMacs(): Set<string> {
+export function ownMacs(): Set<string> {
   return new Set(
     Object.values(networkInterfaces())
       .flat()

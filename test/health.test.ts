@@ -292,3 +292,16 @@ test("a node list address no node has, and a removal stopped part way: an item e
   assert.equal(stopped?.title, "Removing bmx8-node4 stopped part way");
   assert.deepEqual(stopped?.fix, { kind: "remove-finish", label: "Finish", node: "bmx8-node4" });
 });
+
+test("Shut down everything: the cluster off waiting for Start them again, or stopped part way (ADR 0050)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("shutdown-")).length, 0);
+  const at = Date.UTC(2026, 11, 9, 18, 2);
+  const off = by(buildHealth({ ...base(), shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 14, error: "" } }), "shutdown-off");
+  assert.equal(off?.title, "The cluster was shut down by root@pam on 2026-12-09 18:02 UTC");
+  assert.match(off?.detail ?? "", /^14 guests were running\. Start them again/);
+  assert.deepEqual(off?.fix, { kind: "shutdown-watch", label: "Start them again" });
+  const stopped = by(buildHealth({ ...base(), shutdown: { result: "stopped", phase: "restore", by: "root@pam", at, running: 1, error: "Start web: web didn't start." } }), "shutdown-stopped");
+  assert.equal(stopped?.title, "Starting everything again stopped part way");
+  assert.equal(stopped?.detail, "Start web: web didn't start.");
+  assert.deepEqual(stopped?.fix, { kind: "shutdown-watch", label: "See what's left" });
+});

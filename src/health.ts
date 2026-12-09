@@ -38,7 +38,8 @@ export interface Fix {
     | "keep-address"
     | "node-list"
     | "node-list-drop"
-    | "remove-finish";
+    | "remove-finish"
+    | "shutdown-watch";
   label: string;
   node?: string;
   /** node-list-drop: the address to take out. */
@@ -95,6 +96,8 @@ export interface HealthInput {
   strays?: string[];
   /** A Remove from the cluster that stopped part way. */
   removeStopped?: { node: string; error: string } | null;
+  /** Shut down everything (ADR 0050): off and waiting for Start them again, or stopped part way. */
+  shutdown?: { result: "off" | "stopped"; phase: "shutdown" | "restore"; by: string; at: number; running: number; error: string } | null;
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
   versions?: { node: string; version: string }[];
   /** Today, for end-of-life dates; tests pass a fixed one. */
@@ -314,6 +317,24 @@ export function buildHealth(h: HealthInput): Check[] {
       title: `Removing ${h.removeStopped.node} stopped part way`,
       detail: h.removeStopped.error,
       fix: { kind: "remove-finish" as const, label: "Finish", node: h.removeStopped.node },
+    });
+  if (h.shutdown?.result === "off")
+    add({
+      id: "shutdown-off",
+      group: "Nodes",
+      status: "warn",
+      title: `The cluster was shut down by ${h.shutdown.by} on ${new Date(h.shutdown.at).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+      detail: `${h.shutdown.running} guest${h.shutdown.running === 1 ? " was" : "s were"} running. Start them again turns HA back on, puts BossMox back where it was and starts what was running.`,
+      fix: { kind: "shutdown-watch" as const, label: "Start them again" },
+    });
+  if (h.shutdown?.result === "stopped")
+    add({
+      id: "shutdown-stopped",
+      group: "Nodes",
+      status: "warn",
+      title: h.shutdown.phase === "restore" ? "Starting everything again stopped part way" : "Shutting everything down stopped part way",
+      detail: h.shutdown.error,
+      fix: { kind: "shutdown-watch" as const, label: "See what's left" },
     });
   if (h.certDaysLeft !== undefined && h.certDaysLeft !== null && h.certDaysLeft < 30)
     add({

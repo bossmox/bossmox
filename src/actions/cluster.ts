@@ -29,7 +29,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const node = c.nodeUpgrade.running();
     if (node) throw new HttpError(409, `${node} is being upgraded. Wait for that to finish.`);
     if (c.upgradeSources.busy()) throw new HttpError(409, "BossMox is changing a node's update sources. Wait for that to finish.");
-    const adding = c.addNode.running() ?? c.removeNode.running();
+    const adding = c.addNode.running() ?? c.removeNode.running() ?? c.shutdownAll.running();
     if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
   };
   /** Passwords for Add a node: a string, at most 512 characters, never kept (R13). */
@@ -156,6 +156,11 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       return c.removeNode.start(who, text(body.token, 64), text(body.confirm, 64), to);
     },
     "remove-node-finish": (_name, who) => c.removeNode.finish(who),
+    // Nodes → Shut down everything (ADR 0050): root@pam only, confirmed with the cluster's name.
+    "shutdown-plan": (_name, who) => c.shutdownAll.plan(who),
+    "shutdown-start": (_name, who, body) => c.shutdownAll.start(who, text(body.token, 64), text(body.confirm, 64)),
+    "shutdown-finish": (_name, who) => c.shutdownAll.finish(who),
+    "shutdown-restore": (_name, who) => c.shutdownAll.restore(who),
     "node-list-drop": (_name, who, body) => c.removeNode.drop(who, text(body.address, 64), text(body.confirm, 64)),
     "heartbeat-link-add": async (_name, who, body) => {
       notWhileChanging();
@@ -300,7 +305,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
-      const adding = c.addNode.running() ?? c.removeNode.running();
+      const adding = c.addNode.running() ?? c.removeNode.running() ?? c.shutdownAll.running();
       if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
       // Shut down a node is confirmed with that node's name (ADR 0045).
       const confirmed = only
