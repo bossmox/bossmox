@@ -82,6 +82,10 @@ function makeLab(opts: { selfHa?: boolean; disarm?: boolean } = {}) {
     statusError: null as Error | null,
     /** The majority follows how many nodes are on. */
     autoQuorum: false,
+    /** Proxmox lists nodes and guests in a different order on each read (lab 2026-12-09). */
+    shuffle: false,
+    statusReads: 0,
+    vmReads: 0,
     /** This guest never starts. */
     refuseStart: 0,
     /** Proxmox won't delete this volume. */
@@ -100,12 +104,14 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
       return [
         // The majority goes with the nodes when autoQuorum is set.
         { type: "cluster", name: lab.cluster, quorate: lab.quorate && (!lab.autoQuorum || [...lab.online.values()].filter(Boolean).length * 2 > lab.online.size) ? 1 : 0 },
-        ...[...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0, ip: `10.0.0.${name.slice(1)}` })),
+        ...((x) => (lab.shuffle && lab.statusReads++ % 2 ? x.reverse() : x))([...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0, ip: `10.0.0.${name.slice(1)}` }))),
       ];
     if (path === "/cluster/ceph/metadata") {
       if (lab.ceph) return { mon: { "n1:x": { hostname: "n1" } } };
       throw new Error("not installed");
     }
+    if (path === "/cluster/resources?type=vm" && lab.shuffle && lab.vmReads++ % 2)
+      return [...lab.guests].reverse().map((g) => ({ vmid: g.id, type: g.type, node: g.node, name: g.name, status: g.status }));
     if (path === "/cluster/resources?type=vm") return lab.guests.map((g) => ({ vmid: g.id, type: g.type, node: g.node, name: g.name, status: g.status }));
     if (path === "/cluster/ha/resources") return lab.ha.map((h) => ({ ...h }));
     if (path.startsWith("/cluster/ha/resources/")) return { ...lab.ha.find((h) => h.sid === decodeURIComponent(path.split("/").pop() as string)), digest: "d", type: "vm" };
@@ -938,4 +944,15 @@ test("Finish: a planned HA guest taken out of HA since is shut down as a plain o
   const r = s.sa.job() as ShutdownRecord;
   assert.equal(r.result, "off", r.error ?? "");
   assert.equal(r.plan.guests.find((g) => g.id === 102)?.ha, null);
+});
+
+test("Proxmox listing nodes and guests in another order isn't a change: the shutdown starts (lab 2026-12-09)", async () => {
+  const lab = makeLab();
+  lab.shuffle = true;
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  assert.deepEqual(p.nodes, ["n2", "n3", "n1"], "by name, BossMox's node last");
+  await s.sa.start(root, p.token, "bmx8lab");
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "off", s.sa.job()?.error ?? "");
 });

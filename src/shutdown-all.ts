@@ -265,7 +265,8 @@ export function createShutdownAll(deps: ShutdownDeps) {
     const t = session.ticket;
     const status = await pve.get<StatusEntry[]>("/cluster/status", t);
     const cluster = status.find((s) => s.type === "cluster");
-    const nodeEntries = status.filter((s) => s.type === "node" && s.name);
+    // Sorted: Proxmox lists the nodes in a different order from one read to the next, and Start compares two reads (lab 2026-12-09).
+    const nodeEntries = status.filter((s) => s.type === "node" && s.name).sort((a, b) => String(a.name).localeCompare(String(b.name)));
     if (cluster && cluster.quorate !== 1) throw new HttpError(400, "The cluster has lost its majority, so Proxmox can't change anything. Bring the other nodes back first.");
     const online = nodeEntries.filter((n) => n.online === 1).map((n) => n.name as string);
     const offline = nodeEntries.filter((n) => n.online !== 1).map((n) => n.name as string);
@@ -297,7 +298,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       );
     const haState = new Map(haResources.map((r) => [String(r.sid ?? ""), String(r.state ?? "started")]));
     // Guests on a node that's off on purpose are off: their settings can't be read through it.
-    const here = resources.filter((r) => r.template !== 1 && (r.type === "qemu" || r.type === "lxc") && r.node && online.includes(r.node));
+    const here = resources.filter((r) => r.template !== 1 && (r.type === "qemu" || r.type === "lxc") && r.node && online.includes(r.node)).sort((a, b) => Number(a.vmid) - Number(b.vmid));
     // Read like runs read it (review 0.3.4 F L1): the settings the guest runs with.
     const configs = await Promise.all(here.map((r) => pve.get<Config>(`/nodes/${enc(r.node as string)}/${r.type}/${r.vmid}/config?current=1`, t).catch(() => null)));
     const unreadable = here.filter((_, i) => !configs[i]).map((r) => r.name ?? `${r.vmid}`);
@@ -355,11 +356,14 @@ export function createShutdownAll(deps: ShutdownDeps) {
           if (missing(err)) return [];
           throw err;
         });
-        rules = all.filter((r) => listOf(r.resources).includes(sid)).map((r) => ({ rule: String(r.rule), ...pick(r, RULE_FIELDS) }));
+        rules = all
+          .filter((r) => listOf(r.resources).includes(sid))
+          .map((r) => ({ rule: String(r.rule), ...pick(r, RULE_FIELDS) }))
+          .sort((a, b) => a.rule.localeCompare(b.rule));
       }
       self = { id: g.id, name: g.name, node: g.node, ha, rules, disks, storage, format };
     }
-    // BossMox's node goes last (Rocky's rule); the others in the order Proxmox lists them.
+    // BossMox's node goes last (Rocky's rule); the others by name.
     const last = self?.node ?? null;
     if (last && online.length > 1) {
       const ip = nodeEntries.find((n) => n.name === last)?.ip ?? "";
