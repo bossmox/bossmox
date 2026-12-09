@@ -33,3 +33,25 @@ The lab (0.3.4 item 3, "Lab answers") showed what's left to handle once a node i
 
 - Finish repeats the "gone" checks before any step up to removing the node, and is confirmed with the node's name. A node that came back can't have its guests' settings moved or be removed as a member.
 - Discard sets a stopped removal aside while the node is still a member (typed name, audited). What was done stays done.
+
+## Guests HA froze on the gone node (2026-12-09, Rocky chose this over leaving it out of 0.3.4)
+
+**Found on the lab (Proxmox VE 9.3):** a node that went down while HA was turned off (Shut down everything) stays "unknown" once HA is back on. HA never fences it, and its HA guests stay "freeze" there for good. "Removal waits until HA has moved them" waited forever. More lab facts:
+
+- With HA on, deleting the guest's HA entry makes HA drop it in about 10 s.
+- With HA off, the delete never finishes.
+- An entry added back before HA dropped the old one stays frozen on the dead node, even after the config moved.
+- Deleting an entry takes the guest out of every rule, and deletes rules left empty.
+- Proxmox refuses to create a resource-affinity rule with fewer than two guests.
+
+**Decision:**
+
+- With HA off or still turning on, the plan refuses and says to turn HA back on (Health check).
+- With HA on, each frozen guest gets two steps. First: take it out of HA, wait until HA lets go (90 s at most), and move its config. Second, saved separately so a move never runs twice after HA owns the guest again: put back its HA entry and rules.
+- A frozen guest lost with the node is taken out of HA, and its HA settings are kept with its other settings.
+- **A guest HA would start goes back stopped.** The gone node was never fenced, and starting the guest elsewhere could make two copies. The person starts it once the node is off. Shut down everything's guests were already set to stopped, and Start them again starts them.
+- Discard puts every guest it took out of HA back in. It uses the guest's state as it was only when the node is back on; otherwise stopped.
+- Start them again waits while a stopped removal holds guests out of HA.
+- The read and put-back of an HA entry with its rules is one helper (`src/ha-entry.ts`), shared with Shut down everything.
+
+**Not taken:** leaving it to HA (it never acts), and releasing 0.3.4 with an honest "remove it in Proxmox" message (Rocky: "I think A is the correct way").
