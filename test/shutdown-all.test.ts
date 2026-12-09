@@ -80,7 +80,11 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
   const vol = (v: string) => v.split(",")[0] as string;
   const get = async (path: string): Promise<unknown> => {
     if (path === "/cluster/status" && lab.deadWhenAllOff && ![...lab.online.values()].some(Boolean)) throw new Error("connect ECONNREFUSED");
-    if (path === "/cluster/status") return [{ type: "cluster", name: lab.cluster, quorate: lab.quorate ? 1 : 0 }, ...[...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0, ip: `10.0.0.${name.slice(1)}` }))];
+    if (path === "/cluster/status")
+      return [
+        { type: "cluster", name: lab.cluster, quorate: lab.quorate ? 1 : 0 },
+        ...[...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0, ip: `10.0.0.${name.slice(1)}` })),
+      ];
     if (path === "/cluster/ceph/metadata") {
       if (lab.ceph) return { mon: { "n1:x": { hostname: "n1" } } };
       throw new Error("not installed");
@@ -595,7 +599,10 @@ test("Finish is confirmed with the cluster's name and redoes the guests started 
     lab.calls.some((c) => c.startsWith("POST /nodes/n1/stopall") && c.includes('"vms":"104"')),
     "the guest started since was shut down by the guests step, not just with its node",
   );
-  assert.ok(s.sa.job()?.plan.guests.some((g) => g.id === 104 && g.running), "and is started again by Start them again");
+  assert.ok(
+    s.sa.job()?.plan.guests.some((g) => g.id === 104 && g.running),
+    "and is started again by Start them again",
+  );
 });
 
 test("Finish refuses when BossMox's VM moved to another node (review 0.3.4 G M5)", async () => {

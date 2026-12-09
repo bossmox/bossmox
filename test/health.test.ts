@@ -311,5 +311,9 @@ test("HA turned off for the whole cluster with no shutdown record: shown, with T
   assert.equal(off?.title, "HA is turned off for the whole cluster");
   assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
   const at = Date.UTC(2026, 11, 9);
-  assert.equal(by(buildHealth({ ...base(), haDisarmed: true, shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 1, error: "" } }), "ha-disarmed"), undefined, "Start them again turns it on");
+  assert.equal(
+    by(buildHealth({ ...base(), haDisarmed: true, shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 1, error: "" } }), "ha-disarmed"),
+    undefined,
+    "Start them again turns it on",
+  );
 });

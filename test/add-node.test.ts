@@ -329,7 +329,10 @@ test("root with a one-time code is refused before the join; refused passwords an
   const l = lab();
   const { checked } = await steps(l);
   await assert.rejects(l.add.join(root, checked.token, "nope", "bmx8-node4"), /isn't the cluster's root password/);
-  assert.ok(l.st.audits.some((a) => a.startsWith("node-join-refused")), "the refused password is audited, without it");
+  assert.ok(
+    l.st.audits.some((a) => a.startsWith("node-join-refused")),
+    "the refused password is audited, without it",
+  );
   assert.ok(!l.st.audits.some((a) => a.includes("nope")));
   const code = lab({ needsCode: true });
   const second = await steps(code);
