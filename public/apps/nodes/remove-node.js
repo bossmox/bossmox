@@ -98,11 +98,15 @@ async function go() {
   watchRemoveNode();
 }
 
-async function finish() {
+/** Finish, or Discard for a node that came back: both confirmed with the node's name (review 0.3.4 F H1, F L7). */
+async function finish(action) {
+  const node = my.stopped ?? "";
+  const confirm = $("#rmfinname")?.value.trim() ?? "";
+  if (confirm.toLowerCase() !== node.toLowerCase()) return formError(`Type ${node} to confirm.`);
   try {
-    await send("remove-node-finish", {});
+    await send(action, { confirm });
   } catch (err) {
-    return dialog(`<h3>It didn't start</h3><p class="loginerr">${esc(err.message)}</p>${closeRow}`);
+    return formError(err.message);
   }
   watchRemoveNode();
 }
@@ -137,10 +141,22 @@ export async function watchRemoveNode() {
       )
       .join("");
     const done = !j.running;
-    const head = !done ? `Removing ${j.node}` : j.result === "removed" ? `${j.node} is out of the cluster` : `Removing ${j.node} stopped part way`;
+    const head = !done
+      ? `Removing ${j.node}`
+      : j.result === "removed"
+        ? `${j.node} is out of the cluster`
+        : j.result === "discarded"
+          ? `Removing ${j.node} was set aside`
+          : `Removing ${j.node} stopped part way`;
+    // Discard only while the node is still a member: once it's out, the removal can only be finished.
+    const canDiscard = !(j.steps ?? []).some((s) => s.key === "node" && s.state === "ok");
+    my.stopped = j.node;
     const end = done
       ? j.result === "stopped"
-        ? `<p class="loginerr">${esc(j.error ?? "")}</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button><button class="btn primary" data-rmfinish="1">Finish</button></div>`
+        ? `<p class="loginerr">${esc(j.error ?? "")}</p>
+          <p class="meta">Finish checks again that ${esc(j.node)} is gone.${canDiscard ? ` If ${esc(j.node)} is back to stay, Discard sets this removal aside; what was done stays done.` : ""}</p>
+          <label class="field restartname"><span>Type ${esc(j.node)} to confirm</span><input id="rmfinname" autocomplete="off" spellcheck="false"></label><p id="formerr" class="loginerr" hidden></p>
+          <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${canDiscard ? `<button class="btn" data-rmdiscard="1">Discard</button>` : ""}<button class="btn danger" data-rmfinish="1">Finish</button></div>`
         : closeRow
       : "";
     dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${end}`);
@@ -158,7 +174,8 @@ export async function watchRemoveNode() {
 /* Buttons this module answers (ADR 0046). */
 onClick("rmnode", (d) => openRemoveNode(d.rmnode));
 onClick("rmgo", () => go());
-onClick("rmfinish", () => finish());
+onClick("rmfinish", () => finish("remove-node-finish"));
+onClick("rmdiscard", () => finish("remove-node-discard"));
 listen("remove-node-watch", () => watchRemoveNode());
 onSignOut(() => {
   my.plan = null;

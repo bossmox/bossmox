@@ -305,3 +305,11 @@ test("Shut down everything: the cluster off waiting for Start them again, or sto
   assert.equal(stopped?.detail, "Start web: web didn't start.");
   assert.deepEqual(stopped?.fix, { kind: "shutdown-watch", label: "See what's left" });
 });
+
+test("HA turned off for the whole cluster with no shutdown record: shown, with Turn HA back on (review 0.3.4 F L12)", () => {
+  const off = by(buildHealth({ ...base(), haDisarmed: true }), "ha-disarmed");
+  assert.equal(off?.title, "HA is turned off for the whole cluster");
+  assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
+  const at = Date.UTC(2026, 11, 9);
+  assert.equal(by(buildHealth({ ...base(), haDisarmed: true, shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 1, error: "" } }), "ha-disarmed"), undefined, "Start them again turns it on");
+});

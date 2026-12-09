@@ -222,6 +222,9 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const type = kindOf(body);
       const storage = text(body.storage, 64);
       if (!STORAGE.test(storage)) throw new HttpError(400, "Pick a storage.");
+      // Not under a run, a move, Add, Remove or Shut down everything: they plan around the disks where they are (review 0.3.4 G L4).
+      const other = c.jobs.busy() ?? c.clusterChanging();
+      if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
       const [config, status, snapshots, storages] = await Promise.all([
         pve.get<RawConfig>(`${path}/config`, who.ticket),
         pve.get<{ status?: string }>(`${path}/status/current`, who.ticket),

@@ -39,7 +39,8 @@ export interface Fix {
     | "node-list"
     | "node-list-drop"
     | "remove-finish"
-    | "shutdown-watch";
+    | "shutdown-watch"
+    | "ha-arm";
   label: string;
   node?: string;
   /** node-list-drop: the address to take out. */
@@ -98,6 +99,8 @@ export interface HealthInput {
   removeStopped?: { node: string; error: string } | null;
   /** Shut down everything (ADR 0050): off and waiting for Start them again, or stopped part way. */
   shutdown?: { result: "off" | "stopped"; phase: "shutdown" | "restore"; by: string; at: number; running: number; error: string } | null;
+  /** HA turned off for the whole cluster (disarm-ha). */
+  haDisarmed?: boolean;
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
   versions?: { node: string; version: string }[];
   /** Today, for end-of-life dates; tests pass a fixed one. */
@@ -335,6 +338,16 @@ export function buildHealth(h: HealthInput): Check[] {
       title: h.shutdown.phase === "restore" ? "Starting everything again stopped part way" : "Shutting everything down stopped part way",
       detail: h.shutdown.error,
       fix: { kind: "shutdown-watch" as const, label: "See what's left" },
+    });
+  // Turned off with no shutdown record to put it back (review 0.3.4 F L12): with one, Start them again does it.
+  if (h.haDisarmed && !h.shutdown)
+    add({
+      id: "ha-disarmed",
+      group: "Nodes",
+      status: "bad",
+      title: "HA is turned off for the whole cluster",
+      detail: "No guest is restarted or moved if its node fails, until HA is turned back on.",
+      fix: { kind: "ha-arm" as const, label: "Turn HA back on" },
     });
   if (h.certDaysLeft !== undefined && h.certDaysLeft !== null && h.certDaysLeft < 30)
     add({

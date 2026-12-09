@@ -99,8 +99,15 @@ async function go() {
 }
 
 async function act(action) {
+  // Finish is confirmed with the cluster's name (review 0.3.4 F M3); the server checks it too.
+  const body = {};
+  if (action === "shutdown-finish") {
+    const name = my.seen?.plan?.cluster ?? "";
+    body.confirm = $("#sdfinname")?.value.trim() ?? "";
+    if (body.confirm.toLowerCase() !== name.toLowerCase()) return formError(`Type ${name} to finish shutting down.`);
+  }
   try {
-    await send(action, {});
+    await send(action, body);
   } catch (err) {
     return dialog(`<h3>It didn't start</h3><p class="loginerr">${esc(err.message)}</p>${closeRow}`);
   }
@@ -127,7 +134,8 @@ export async function watchShutdownAll() {
       setTaskRunning(false);
       if (err.message === "signed out") return;
       // Losing BossMox after the other nodes went is the expected end, not an error.
-      if (my.seen?.phase === "shutdown" && my.seen.steps?.some((s) => s.key === "last" || s.key === "nodes")) return goingDown(my.seen);
+      // Only once the nodes are going: before that, a lost connection is just that (review 0.3.4 G L1).
+      if (my.seen?.phase === "shutdown" && my.seen.steps?.some((s) => (s.key === "last" || s.key === "nodes") && (s.state === "doing" || s.state === "ok"))) return goingDown(my.seen);
       return dialog(
         `<h3>Lost sight of it</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")} It carries on; open Shut down everything again to see how it ended.</p>${closeRow}`,
       );
@@ -176,7 +184,8 @@ export async function watchShutdownAll() {
     else if (j.result === "stopped")
       dialog(`<h3>${j.phase === "restore" ? "Starting everything again stopped part way" : "Shutting everything down stopped part way"}</h3>
         <div class="hbsteps">${steps}</div><p class="loginerr">${esc(j.error ?? "")}</p>${notes}${wait}
-        <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${j.phase === "shutdown" ? `<button class="btn" data-sdfinish="1">Finish shutting down</button>` : ""}${restore}</div>`);
+        ${j.phase === "shutdown" ? `<label class="field restartname"><span>To finish shutting down, type ${esc(j.plan.cluster)}</span><input id="sdfinname" autocomplete="off" spellcheck="false"></label><p id="formerr" class="loginerr" hidden></p>` : ""}
+        <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${j.phase === "shutdown" ? `<button class="btn danger" data-sdfinish="1">Finish shutting down</button>` : ""}${restore}</div>`);
     else dialog(`<h3>Everything is back</h3><div class="hbsteps">${steps}</div>${notes}${closeRow}`);
     await refresh();
     emit("health-changed", { drop: true });

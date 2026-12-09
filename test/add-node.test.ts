@@ -39,6 +39,8 @@ interface Opts {
   certAfter?: number;
   busy?: string;
   neverOnline?: boolean;
+  /** The cluster's root@pam uses a one-time code. */
+  needsCode?: boolean;
 }
 
 function lab(o: Opts = {}) {
@@ -73,7 +75,7 @@ function lab(o: Opts = {}) {
     login: async (user: string, password: string) => {
       st.clusterLogins.push(user);
       if (password !== CLUSTER_PW) throw new PveError(401, "Proxmox answered 401 for /access/ticket");
-      return { username: user, ticket: "R", csrf: "", needsCode: false };
+      return { username: user, ticket: "R", csrf: "", needsCode: !!o.needsCode };
     },
   } as unknown as PveClient;
   const call = async <T>(to: Pinned, method: string, path: string, opts: { ticket?: string; form?: Record<string, string> } = {}): Promise<T> => {
@@ -309,4 +311,32 @@ test("join checks: links by number, and a cluster with one link proposes only li
   const one: JoinInfo = { ...JOIN_INFO, totem: { interface: { "0": { linknumber: "0" } } } };
   assert.deepEqual(proposeLinks(one, ["10.0.30.249/24", "10.0.31.249/24"]), [{ link: 0, network: "10.0.30.0/24", address: "10.0.30.249" }]);
   assert.throws(() => proposeLinks(JOIN_INFO, ["192.168.1.5/24"]), JoinError);
+});
+
+// Review 0.3.4 fixes: each test fails with its fix undone.
+
+test("a second click can't send the join twice (review 0.3.4 S M1)", async () => {
+  const l = lab({ certAfter: 1000 });
+  const { checked } = await steps(l);
+  const [a, b] = await Promise.allSettled([l.add.join(root, checked.token, CLUSTER_PW, "bmx8-node4"), l.add.join(root, checked.token, CLUSTER_PW, "bmx8-node4")]);
+  assert.equal(a.status, "fulfilled");
+  assert.equal(b.status, "rejected");
+  assert.equal(l.st.clusterLogins.length, 1, "the cluster's password was checked once");
+  await settled(l.add);
+});
+
+test("root with a one-time code is refused before the join; refused passwords and failed joins are audited (review 0.3.4 G L2, S L7)", async () => {
+  const l = lab();
+  const { checked } = await steps(l);
+  await assert.rejects(l.add.join(root, checked.token, "nope", "bmx8-node4"), /isn't the cluster's root password/);
+  assert.ok(l.st.audits.some((a) => a.startsWith("node-join-refused")), "the refused password is audited, without it");
+  assert.ok(!l.st.audits.some((a) => a.includes("nope")));
+  const code = lab({ needsCode: true });
+  const second = await steps(code);
+  await assert.rejects(code.add.join(root, second.checked.token, CLUSTER_PW, "bmx8-node4"), /one-time code/);
+  assert.equal(code.st.joined, false);
+  const refused = lab({ joinRefused: "corosync says no" });
+  const third = await steps(refused);
+  await assert.rejects(refused.add.join(root, third.checked.token, CLUSTER_PW, "bmx8-node4"), /couldn't join/);
+  assert.ok(refused.st.audits.some((a) => a.startsWith("node-join-failed")));
 });

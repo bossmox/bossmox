@@ -114,6 +114,8 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     // Add a node's progress (ADR 0047), and cluster nodes missing from BossMox's node list (for Health check).
     "/api/add-node": async (_route, session, _params, _req, res) => {
       const job = c.addNode.job();
+      // The steps name addresses and the node list: root@pam only, like the other two (R11, review 0.3.4 S L1).
+      if (session.username !== "root@pam") return json(res, 200, { job: job && { node: job.node, running: job.running, result: job.result }, unlisted: [] });
       return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
     },
     // Remove from the cluster's progress (ADR 0048). What was on the node is shown to root@pam only (R11).

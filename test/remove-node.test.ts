@@ -37,6 +37,9 @@ interface Opts {
   record?: RemoveRecord | null;
   /** The folder's removal fails this many times. */
   folderFails?: number;
+  /** Reads that fail with a 500. */
+  replFails?: boolean;
+  qdeviceFails?: boolean;
 }
 
 function lab(o: Opts = {}) {
@@ -79,14 +82,20 @@ function lab(o: Opts = {}) {
         return status()
           .filter((s) => s.type === "node")
           .map((s) => ({ node: s.name, ring0_addr: (s as { ip?: string }).ip }));
-      if (path === "/cluster/config/qdevice") return o.qdevice ? { State: "Connected" } : {};
+      if (path === "/cluster/config/qdevice") {
+        if (o.qdeviceFails) throw new Error("500 qdevice unreadable");
+        return o.qdevice ? { State: "Connected" } : {};
+      }
       if (path === "/cluster/ceph/metadata") {
         if (!o.ceph) throw new Error("binary not installed: /usr/bin/ceph-mon");
         return { mon: { [GONE]: { hostname: GONE } } };
       }
       if (path === "/cluster/ha/status/current") return o.haStuck ? [{ type: "service", sid: "vm:102", node: GONE }] : [{ type: "service", sid: "vm:102", node: "bmx8-node2" }];
       if (path === "/storage") return st.storage.map((s) => ({ ...s }));
-      if (path === "/cluster/replication") return st.replication.map((r) => ({ ...r }));
+      if (path === "/cluster/replication") {
+        if (o.replFails) throw new Error("500 replication unreadable");
+        return st.replication.map((r) => ({ ...r }));
+      }
       if (path === "/cluster/resources?type=node") return [1, 2, 3].map((n) => ({ node: `bmx8-node${n}`, maxmem: 8, mem: n === 3 ? 1 : 6 }));
       if (path === "/cluster/ha/rules") return st.rules.map((r) => ({ ...r }));
       throw new Error(`unexpected ${path}`);
@@ -135,6 +144,8 @@ function lab(o: Opts = {}) {
     st.lines.push(line);
     const echo = `${line}\r\n`;
     if (line.includes("__BMX_CONF__")) {
+      // The real line only lists once it's inside the node's folder (review 0.3.4 G H5).
+      assert.match(line, /cd "\$d" && \{ printf '\\n__BMX_CONF__/);
       const dir = `/etc/pve/nodes/${GONE}/`;
       const rows = Object.entries(st.files)
         .filter(([k]) => k.startsWith(dir))
@@ -201,7 +212,8 @@ const settle = async (rn: ReturnType<typeof createRemoveNode>) => {
 test("disks: snapshots, CD drives and empty drives don't count; a path is the node's own", () => {
   assert.deepEqual(diskStorages(CONFIGS["qemu-server/101.conf"] as string), ["ISCSI_SHARE"]);
   assert.deepEqual(diskStorages(CONFIGS["lxc/106.conf"] as string).sort(), ["", "ISCSI_SHARE"]);
-  assert.deepEqual(diskStorages("ide0: none,media=cdrom\nefidisk0: nas:vm-1-efi\nunused0: local-zfs:vm-1-old\n").sort(), ["local-zfs", "nas"]);
+  // A detached disk isn't the guest's: it doesn't decide where the guest goes (review 0.3.4 G M7).
+  assert.deepEqual(diskStorages("ide0: none,media=cdrom\nefidisk0: nas:vm-1-efi\nunused0: local-zfs:vm-1-old\n").sort(), ["nas"]);
   assert.equal(withoutNode("bmx8-node4:2,bmx8-node1", GONE), "bmx8-node1");
   assert.equal(withoutNode("bmx8-node4", GONE), null);
   assert.equal(between("echo x __BMX_A__; y\r\n__BMX_A__\r\nhello\r\n__BMX_B__\r\n", "__BMX_A__", "__BMX_B__"), "hello");
@@ -334,7 +346,7 @@ test("Remove: guests moved, lost configs kept, rules, storage and jobs tidied, n
   assert.ok(st.audits.some((a) => a.startsWith("node-remove root@pam") && a.includes("101>bmx8-node1") && a.includes('"lost":"104,106"')));
   assert.ok(st.audits.some((a) => a.startsWith("node-removed")));
   // The folder only went once the node was out.
-  const folderAt = st.lines.findIndex((l) => l.startsWith("d=/etc/pve/nodes/"));
+  const folderAt = st.lines.findIndex((l) => l.startsWith("d=/etc/pve/nodes/") && l.includes("rm -rf"));
   assert.ok(folderAt > 0 && st.deletes.indexOf(`/cluster/config/nodes/${GONE}`) >= 0);
   assert.equal(st.record?.result, "removed");
 });
@@ -371,12 +383,12 @@ test("a step that fails stops it with the reason; Finish does the rest, skipping
   );
   await assert.rejects(rn.plan(root, "bmx8-node3"), /stopped part way\. Finish that first/);
   const moves = st.lines.filter((l) => l.includes(" mv ")).length;
-  assert.equal(await rn.finish(root), null);
+  assert.equal(await rn.finish(root, GONE), null);
   await settle(rn);
   assert.equal(rn.job()?.result, "removed");
   assert.equal(st.lines.filter((l) => l.includes(" mv ")).length, moves, "moves weren't run again");
   assert.ok(!st.urls.some((u) => u.hostname === "10.0.30.249"));
-  await assert.rejects(rn.finish(root), /no removal waiting/);
+  await assert.rejects(rn.finish(root, GONE), /no removal waiting/);
 });
 
 test("BossMox restarted part way: the record shows it stopped, and Finish takes it up", async () => {
@@ -397,7 +409,7 @@ test("BossMox restarted part way: the record shows it stopped, and Finish takes 
   assert.equal(rn.job()?.result, "stopped");
   assert.match(rn.job()?.error ?? "", /restarted part way/);
   assert.equal(rn.job()?.steps.find((s) => s.key === "folder")?.state, "todo");
-  await rn.finish(root);
+  await rn.finish(root, GONE);
   await settle(rn);
   assert.equal(rn.job()?.result, "removed");
   assert.equal(again.st.lines.filter((l) => l.includes(" mv ")).length, 0, "nothing moved twice");
@@ -427,9 +439,121 @@ test("Finish never removes the folder of a node that's a member again", async ()
   // A node by that name joined again before anyone pressed Finish.
   const again = lab({ record: rec, online: true });
   const rn = createRemoveNode({ ...again.deps, load: () => rec });
-  await rn.finish(root);
+  await rn.finish(root, GONE);
   await settle(rn);
   assert.equal(rn.job()?.result, "stopped");
   assert.equal(again.st.folder, true);
   assert.equal(again.st.lines.filter((l) => l.startsWith("d=")).length, 0, "no removal line was sent");
+});
+
+// Review 0.3.4 fixes: each test fails with its fix undone.
+
+/** A removal stopped at its first guest: the guest's file is already on the target node, so mv refuses. */
+async function stoppedAtFirstGuest() {
+  const first = lab();
+  first.st.files["/etc/pve/nodes/bmx8-node3/qemu-server/101.conf"] = "name: other\n";
+  const p = await first.rn.plan(root, GONE);
+  await first.rn.start(root, p.token, GONE, { "101": "bmx8-node3" });
+  await settle(first.rn);
+  assert.equal(first.rn.job()?.result, "stopped");
+  return first.st.record as RemoveRecord;
+}
+
+test("Finish checks again that the node is gone, and is confirmed with its name (review 0.3.4 F H1)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const back = lab({ record: structuredClone(rec), online: true });
+  await assert.rejects(back.rn.finish(root, "nope"), /wasn't confirmed/);
+  await assert.rejects(back.rn.finish(root, GONE), /online again.*Discard/);
+  const answering = lab({ record: structuredClone(rec), answers: true });
+  await assert.rejects(answering.rn.finish(root, GONE), /answers at bmx8-node4's address/);
+  assert.equal([...back.st.lines, ...answering.st.lines].length, 0, "nothing was run on any node");
+  assert.equal(back.rn.job()?.result, "stopped");
+});
+
+test("a stopped removal of a node that came back can be set aside, only while it's still a member (review 0.3.4 F L7)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const back = lab({ record: structuredClone(rec), online: true });
+  await assert.rejects(back.rn.discard(root, "x"), /wasn't confirmed/);
+  assert.equal(await back.rn.discard(root, GONE), null);
+  assert.equal(back.rn.job()?.result, "discarded");
+  assert.ok(back.st.audits.some((a) => a.startsWith("node-remove-discard root@pam")));
+  // Nothing is left blocking: a new plan can be made.
+  await assert.rejects(back.rn.plan(root, GONE), /is online/);
+  const out = await (async () => {
+    const r = structuredClone(rec);
+    for (const s of r.steps) if (s.key === "node") s.state = "ok";
+    return lab({ record: r });
+  })();
+  await assert.rejects(out.rn.discard(root, GONE), /already out of the cluster/);
+});
+
+test("a second click can't start the removal twice (review 0.3.4 S M1)", async () => {
+  const { rn, st } = lab();
+  const p = await rn.plan(root, GONE);
+  const [a, b] = await Promise.allSettled([rn.start(root, p.token, GONE, {}), rn.start(root, p.token, GONE, {})]);
+  assert.equal(a.status, "fulfilled");
+  assert.equal(b.status, "rejected");
+  await settle(rn);
+  assert.equal(st.lines.filter((l) => l.includes(" mv ")).length, p.guests.filter((g) => g.fate !== "lost").length, "each guest moved once");
+});
+
+test("only ZFS counts as replicated, and a detached disk doesn't decide a guest's fate (review 0.3.4 G M7)", () => {
+  const storages = [...STORAGE, { storage: "local-lvm", type: "lvmthin" }];
+  const guests = [
+    { id: 105, type: "qemu" as const, name: "mixed", config: "scsi0: zfs-rep:vm-105-disk-0\nscsi1: local-lvm:vm-105-disk-1\n" },
+    { id: 108, type: "qemu" as const, name: "shared", config: "scsi0: ISCSI_SHARE:vm-108-disk-0\nunused0: local-lvm:vm-108-disk-9\n" },
+  ];
+  const fates = guestFates(GONE, guests, storages, [{ id: "105-0", guest: 105, target: "bmx8-node2", last_sync: 1 }], ["bmx8-node1", "bmx8-node2"], 0);
+  assert.equal(fates[0]?.fate, "lost", "local-lvm isn't replicated: its disk went with the node");
+  assert.equal(fates[1]?.fate, "move");
+});
+
+test("a tie-breaker or replication list that can't be read refuses, instead of meaning none (review 0.3.4 G M1)", async () => {
+  await assert.rejects(lab({ qdeviceFails: true }).rn.plan(root, GONE), /qdevice unreadable/);
+  await assert.rejects(lab({ replFails: true }).rn.plan(root, GONE), /replication unreadable/);
+});
+
+test("Finish tidies an HA rule from the list as it is now, keeping a node added since (review 0.3.4 G M6)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const again = lab({ record: structuredClone(rec) });
+  (again.st.rules[0] as { nodes: string }).nodes = "bmx8-node4:2,bmx8-node1,bmx8-node3";
+  await again.rn.finish(root, GONE);
+  await settle(again.rn);
+  assert.equal(again.rn.job()?.result, "removed", again.rn.job()?.error ?? "");
+  assert.equal(again.st.rules.find((r) => r.rule === "web-pref")?.nodes, "bmx8-node1,bmx8-node3");
+});
+
+test("names and ids from the record file are checked again before they reach a shell line (review 0.3.4 F L6)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const bad = structuredClone(rec);
+  bad.node = "bmx8-node4;touch /x";
+  const again = lab({ record: bad });
+  delete again.st.files["/etc/pve/nodes/bmx8-node3/qemu-server/101.conf"];
+  await again.rn.finish(root, "bmx8-node4;touch /x");
+  await settle(again.rn);
+  assert.equal(again.rn.job()?.result, "stopped");
+  assert.match(again.rn.job()?.error ?? "", /isn't valid/);
+  assert.ok(!again.st.lines.some((l) => l.includes("touch")), "the line was never sent");
+});
+
+test("Health judges no address while a member is off, and keeps the only address (review 0.3.4 S L4, G L3)", async () => {
+  const { rn, st } = lab();
+  st.urls.push(new URL("https://10.0.30.250:8006"));
+  assert.deepEqual(await rn.strays(root), [], "bmx8-node4 is off and may use 10.0.30.250");
+  const one = lab();
+  one.st.member = false;
+  one.st.urls = [new URL("https://10.0.30.249:8006")];
+  await assert.rejects(one.rn.drop(root, "10.0.30.249", "10.0.30.249"), /only address/);
+});
+
+test("signing out stops the removal at its next step (review 0.3.4 G M3)", async () => {
+  const { rn } = lab();
+  const p = await rn.plan(root, GONE);
+  const me = { ...root } as Session;
+  await rn.start(me, p.token, GONE, {});
+  assert.equal(rn.session(), me);
+  (me as { ended?: boolean }).ended = true;
+  await settle(rn);
+  assert.equal(rn.job()?.result, "stopped");
+  assert.match(rn.job()?.error ?? "", /signed out before/);
 });

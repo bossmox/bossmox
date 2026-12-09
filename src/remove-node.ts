@@ -20,7 +20,7 @@ import { NODE_NAME } from "./checks.js";
 import { writeJsonAtomic } from "./json-file.js";
 import { HttpError } from "./http-error.js";
 import { SHARED_TYPES } from "./storage-map.js";
-import type { PveClient } from "./pve.js";
+import { type PveClient, PveError } from "./pve.js";
 
 /** The removal record, beside BossMox's settings. A file that can't be read is no record. */
 export function readRemoveRecord(file: string): RemoveRecord | null {
@@ -122,8 +122,8 @@ export interface RemoveRecord {
   lost: LostGuest[];
   steps: RemoveStep[];
   running: boolean;
-  /** "removed": every step done. "stopped": a step failed, or BossMox restarted part way; Finish takes it up. */
-  result: "removed" | "stopped" | null;
+  /** "removed": every step done. "stopped": a step failed, or BossMox restarted part way; Finish takes it up. "discarded": set aside while the node was still a member. */
+  result: "removed" | "stopped" | "discarded" | null;
   error: string | null;
 }
 
@@ -171,6 +171,8 @@ export function diskStorages(config: string): string[] {
   const out = new Set<string>();
   for (const [key, value] of Object.entries(mainSection(config))) {
     if (!DISK_KEY.test(key)) continue;
+    // A detached disk isn't the guest's: it doesn't decide where the guest can go (review 0.3.4 G M7).
+    if (/^unused\d+$/.test(key)) continue;
     if (/(^|,)media=cdrom(,|$)/.test(value)) continue;
     const vol = (value.split(",")[0] ?? "").replace(/^(file|volume)=/, "");
     if (!vol || vol === "none") continue;
@@ -213,7 +215,12 @@ export function guestFates(
       if (targets.length) return { ...base, fate: "move", targets, to: targets[0] };
     }
     const job = replication.find((r) => Number(r.guest) === g.id && r.target && r.target !== node && live.includes(r.target));
-    if (job?.target && used.every((id) => id && onNode(byId.get(id), job.target as string))) {
+    // Only ZFS replicates: a disk on other storage of the replica's node has nothing of this guest on it (review 0.3.4 G M7).
+    const replicated = (id: string) => {
+      const st = byId.get(id);
+      return !!id && onNode(st, job?.target as string) && (isShared(st) || st?.type === "zfspool");
+    };
+    if (job?.target && used.every(replicated)) {
       const age = job.last_sync ? Math.max(0, Math.round((now / 1000 - job.last_sync) / 60)) : null;
       return { ...base, fate: "replica", targets: [job.target], to: job.target, why: age === null ? "never replicated yet" : `last replicated ${age} minute${age === 1 ? "" : "s"} ago` };
     }
@@ -248,14 +255,26 @@ export function parseConfigs(listing: string): { id: number; type: GuestType; co
   return out;
 }
 
+/**
+ * The listing is printed only from inside the node's folder: a cd that fails prints nothing, and that's an error, never
+ * "no guests" (review 0.3.4 G H5). A folder that isn't there has no guests.
+ */
 const LIST_LINE = (node: string) =>
-  `cd /etc/pve/nodes/${node} 2>/dev/null; printf '\\n__BMX_CONF__\\n'; for f in qemu-server/*.conf lxc/*.conf; do [ -f "$f" ] && printf '%s %s\\n' "$f" "$(base64 -w0 "$f")"; done; printf '__BMX_END__\\n'`;
+  `d=/etc/pve/nodes/${node}; if [ ! -e "$d" ]; then printf '\\n__BMX_CONF__\\n__BMX_END__\\n'; else cd "$d" && { printf '\\n__BMX_CONF__\\n'; for f in qemu-server/*.conf lxc/*.conf; do [ -f "$f" ] && printf '%s %s\\n' "$f" "$(base64 -w0 "$f")"; done; printf '__BMX_END__\\n'; }; fi`;
+/** Values from the record file reach a shell line only after being checked again (review 0.3.4 F L6). */
+const safeName = (node: string) => {
+  if (!NODE_NAME.test(node)) throw new Error("the node name in BossMox's record isn't valid");
+  return node;
+};
 const MOVE_LINE = (node: string, to: string, type: GuestType, id: number) => {
+  safeName(node);
+  safeName(to);
+  if (!Number.isInteger(id) || id < 1 || !DIR[type]) throw new Error("the guest in BossMox's record isn't valid");
   const from = `/etc/pve/nodes/${node}/${DIR[type]}/${id}.conf`;
   const dest = `/etc/pve/nodes/${to}/${DIR[type]}/${id}.conf`;
   return `[ -f ${dest} ] || {  [ -f ${from} ] && mv ${from} ${dest}; }; [ -f ${dest} ] && [ ! -f ${from} ]`;
 };
-const FOLDER_LINE = (node: string) => `d=/etc/pve/nodes/${node}; [ -d "$d" ] && rm -rf -- "$d"; [ ! -e "$d" ]`;
+const FOLDER_LINE = (node: string) => `d=/etc/pve/nodes/${safeName(node)}; [ -d "$d" ] && rm -rf -- "$d"; [ ! -e "$d" ]`;
 
 export function createRemoveNode(deps: RemoveNodeDeps) {
   const { pve } = deps;
@@ -270,13 +289,34 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
   }
   let pending: { token: string; by: string; until: number; plan: RemovePlan; lost: LostGuest[] } | null = null;
 
-  const running = () => (record?.running ? `BossMox is removing ${record.node} from the cluster.` : null);
+  /** Claimed before the first wait, so a second click or tab can't start it twice (review 0.3.4 S M1). */
+  let starting = false;
+  /** The sign-in the removal works with: its ticket is kept fresh while it runs (review 0.3.4 G M3). */
+  let active: Session | null = null;
+  const running = () => (record?.running ? `BossMox is removing ${record.node} from the cluster.` : starting ? "BossMox is starting to remove a node." : null);
 
   function allowed(session: Session, finishing = false) {
     if (session.username !== "root@pam") throw new HttpError(403, "Removing a node needs root@pam: it uses a root console on a live node. Sign in as root to do this.");
     const other = running() ?? deps.busy();
     if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
     if (!finishing && record?.result === "stopped") throw new HttpError(409, `Removing ${record.node} stopped part way. Finish that first.`);
+  }
+
+  /**
+   * The reason the node isn't gone, or null: the majority, the node offline, nothing answering at its address, HA done
+   * bringing its guests back. Read again by Finish before any step up to the removal itself (review 0.3.4 F H1).
+   */
+  async function notGone(session: Session, node: string, address: string): Promise<string | null> {
+    const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket);
+    if (status.find((s) => s.type === "cluster")?.quorate !== 1) return "The cluster doesn't have its majority.";
+    const me = status.find((s) => s.type === "node" && s.name === node);
+    if (me?.online === 1) return `${node} is online again.`;
+    const port = Number(deps.nodeList().urls.find((u) => u.hostname.replace(/^\[|\]$/g, "") === address)?.port) || 8006;
+    if (address && (await deps.answers(address, port))) return `Something answers at ${node}'s address (${address}) again.`;
+    const ha = await pve.get<{ type?: string; sid?: string; node?: string }[]>("/cluster/ha/status/current", session.ticket);
+    const stuck = ha.filter((h) => h.type === "service" && h.node === node).map((h) => h.sid ?? "");
+    if (stuck.length) return `HA is still bringing ${stuck.join(", ")} back from ${node}.`;
+    return null;
   }
 
   /** Everything Remove will do, or the reason it won't. Read fresh each time. */
@@ -296,7 +336,8 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (me.online === 1) throw new HttpError(400, `${node} is online. Empty it (Empty this node) and shut it down first, then remove it.`);
     const live = status.filter((s) => s.type === "node" && s.online === 1).map((s) => s.name ?? "");
     if (!live.length) throw new HttpError(400, "No node is online to do this from.");
-    const q = await pve.get<Record<string, unknown>>("/cluster/config/qdevice", t).catch(() => ({}));
+    // A tie-breaker that can't be read isn't taken as none (review 0.3.4 G M1).
+    const q = await pve.get<Record<string, unknown>>("/cluster/config/qdevice", t);
     if (q && Object.keys(q).length)
       throw new HttpError(
         400,
@@ -319,7 +360,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
 
     const [storages, replication, resources] = await Promise.all([
       pve.get<StorageConfig[]>("/storage", t),
-      pve.get<Replication[]>("/cluster/replication", t).catch(() => []),
+      pve.get<Replication[]>("/cluster/replication", t),
       pve.get<{ type?: string; node?: string; mem?: number; maxmem?: number }[]>("/cluster/resources?type=node", t).catch(() => []),
     ]);
     const free = (n: string) => {
@@ -331,16 +372,20 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const lost = guests.filter((g) => g.fate === "lost").map((g) => ({ id: g.id, type: g.type, name: g.name, config: configs.find((c) => c.id === g.id)?.config ?? "" }));
 
     const rules: RulePlan[] = [];
-    const ruleList = await pve.get<{ rule?: string; type?: string; nodes?: string }[]>("/cluster/ha/rules", t).catch(() => null);
+    // Proxmox VE 8 has no rules (it answers 501): only then are its groups read instead (review 0.3.4 G M1).
+    const ruleList = await pve.get<{ rule?: string; type?: string; nodes?: string }[]>("/cluster/ha/rules", t).catch((err) => {
+      if (err instanceof PveError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    });
     if (ruleList) {
       for (const r of ruleList)
-        if (r.rule && r.type === "node-affinity" && r.nodes?.split(",").some((x) => x.split(":")[0] === node))
+        if (r.rule && r.type === "node-affinity" && r.nodes?.split(",").some((x) => x.trim().split(":")[0] === node))
           rules.push({ kind: "rule", id: r.rule, type: r.type, nodes: withoutNode(r.nodes, node) });
     } else {
       // Proxmox VE 8 keeps HA groups instead of rules.
-      const groups = await pve.get<{ group?: string; nodes?: string }[]>("/cluster/ha/groups", t).catch(() => []);
+      const groups = await pve.get<{ group?: string; nodes?: string }[]>("/cluster/ha/groups", t);
       for (const g of groups) {
-        if (!g.group || !g.nodes?.split(",").some((x) => x.split(":")[0] === node)) continue;
+        if (!g.group || !g.nodes?.split(",").some((x) => x.trim().split(":")[0] === node)) continue;
         const left = withoutNode(g.nodes, node);
         if (!left) throw new HttpError(400, `HA group ${g.group} has only ${node} in it. Give it another node in Proxmox's HA screen first.`);
         rules.push({ kind: "group", id: g.group, nodes: left });
@@ -369,8 +414,15 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       throw new HttpError(400, "That plan has expired. Open Remove from the cluster again.");
     }
     if (confirm.toLowerCase() !== p.plan.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
-    // Read again: things may have changed while the person read the plan.
-    const fresh = await makePlan(session, p.plan.node);
+    pending = null;
+    starting = true;
+    let fresh: { plan: RemovePlan; lost: LostGuest[] };
+    try {
+      // Read again: things may have changed while the person read the plan.
+      fresh = await makePlan(session, p.plan.node);
+    } finally {
+      starting = false;
+    }
     const shape = (x: RemovePlan) =>
       JSON.stringify({ ...x, live: [...x.live].sort(), guests: x.guests.map((g) => ({ ...g, targets: [...g.targets].sort(), to: undefined, why: g.fate === "replica" ? "" : g.why })) });
     if (shape(fresh.plan) !== shape(p.plan)) {
@@ -412,17 +464,48 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     return null;
   }
 
-  /** Takes up a removal that stopped part way. */
-  async function finish(session: Session) {
+  /** Takes up a removal that stopped part way, confirmed with the node's name, once the node is still gone (review 0.3.4 F H1). */
+  async function finish(session: Session, confirm: string) {
     allowed(session, true);
     const r = record;
     if (r?.result !== "stopped") throw new HttpError(400, "There's no removal waiting to be finished.");
+    if (confirm.toLowerCase() !== r.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+    if (r.steps.find((s) => s.key === "node")?.state !== "ok") {
+      starting = true;
+      let why: string | null;
+      try {
+        why = await notGone(session, r.node, r.plan.address);
+      } finally {
+        starting = false;
+      }
+      if (why) throw new HttpError(409, `${why} Remove is only for a node that's gone. If ${r.node} is back to stay, set this removal aside (Discard).`);
+    }
     r.running = true;
     r.result = null;
     r.error = null;
     for (const s of r.steps) if (s.state === "failed") s.state = "todo";
     deps.save(r);
     void work(session, r).catch((err: Error) => stop(r, err.message));
+    return null;
+  }
+
+  /** Sets a stopped removal aside, while the node is still a member: for a node that came back (review 0.3.4 F L7). */
+  async function discard(session: Session, confirm: string) {
+    allowed(session, true);
+    const r = record;
+    if (r?.result !== "stopped") throw new HttpError(400, "There's no removal to set aside.");
+    if (confirm.toLowerCase() !== r.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
+    if (r.steps.find((s) => s.key === "node")?.state === "ok") throw new HttpError(400, `${r.node} is already out of the cluster, so this removal can only be finished.`);
+    r.result = "discarded";
+    r.error = null;
+    deps.save(r);
+    deps.audit("node-remove-discard", session.username, {
+      node: r.node,
+      done: r.steps
+        .filter((s) => s.state === "ok")
+        .map((s) => s.key)
+        .join(","),
+    });
     return null;
   }
 
@@ -434,13 +517,23 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
   }
 
   async function work(session: Session, r: RemoveRecord) {
+    active = session;
+    try {
+      await steps(session, r);
+    } finally {
+      active = null;
+    }
+  }
+
+  async function steps(session: Session, r: RemoveRecord) {
     const { node } = r;
-    const t = session.ticket;
     for (const s of r.steps) {
       if (s.state === "ok") continue;
+      if (session.ended) return stop(r, `${session.username} signed out before: ${s.text}. Finish carries on from there.`);
       s.state = "doing";
       deps.save(r);
-      const failed = await doStep(session, t, r, s.key).catch((err: Error) => err.message || "it failed");
+      // The ticket is read for each step: it's renewed while the removal runs.
+      const failed = await doStep(session, session.ticket, r, s.key).catch((err: Error) => err.message || "it failed");
       if (failed) {
         s.state = "failed";
         return stop(r, `${s.text}: ${failed}. Nothing after it was done. Finish tries it again.`);
@@ -465,7 +558,10 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (kind === "guest") {
       const g = p.guests.find((x) => String(x.id) === id);
       if (!g?.to || !NODE_NAME.test(g.to)) return "BossMox lost track of where it goes";
-      const at = (await liveNow())[0];
+      const live = await liveNow();
+      if (live.includes(node)) return `${node} is online again, so its guests' settings stay`;
+      if (!live.includes(g.to)) return `${g.to} isn't online`;
+      const at = live[0];
       if (!at) return "no node is online";
       const res = await deps.console(at, session, MOVE_LINE(node, g.to, g.type, g.id));
       return res.exitCode === 0 ? null : "its settings file didn't move";
@@ -487,12 +583,14 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       const path = `${base}/${encodeURIComponent(id)}`;
       const list = await pve.get<{ rule?: string; group?: string; nodes?: string }[]>(base, t);
       const now = list.find((x) => (x.rule ?? x.group) === id);
-      if (now?.nodes?.split(",").some((x) => x.split(":")[0] === node)) {
-        if (rule.nodes) await pve.put<null>(path, session, rule.kind === "rule" ? { type: rule.type ?? "node-affinity", nodes: rule.nodes } : { nodes: rule.nodes });
+      if (now?.nodes?.split(",").some((x) => x.trim().split(":")[0] === node)) {
+        // From the list as it is now, so a node added to it since isn't dropped (review 0.3.4 G M6).
+        const left = withoutNode(now.nodes, node);
+        if (left) await pve.put<null>(path, session, rule.kind === "rule" ? { type: rule.type ?? "node-affinity", nodes: left } : { nodes: left });
         else await pve.delete<null>(path, session);
       }
       const after = (await pve.get<{ rule?: string; group?: string; nodes?: string }[]>(base, t)).find((x) => (x.rule ?? x.group) === id);
-      return after?.nodes?.split(",").some((x) => x.split(":")[0] === node) ? "Proxmox still has the node in it" : null;
+      return after?.nodes?.split(",").some((x) => x.trim().split(":")[0] === node) ? "Proxmox still has the node in it" : null;
     }
     if (kind === "storage") {
       const s = p.storages.find((x) => x.id === id);
@@ -500,7 +598,8 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       const path = `/storage/${encodeURIComponent(id)}`;
       const now = (await pve.get<StorageConfig[]>("/storage", t)).find((x) => x.storage === id);
       if (now?.nodes?.split(",").some((n) => n.trim() === node)) {
-        if (s.nodes) await pve.put<null>(path, session, { nodes: s.nodes });
+        const left = withoutNode(now.nodes, node);
+        if (left) await pve.put<null>(path, session, { nodes: left });
         else await pve.delete<null>(path, session);
       }
       const after = (await pve.get<StorageConfig[]>("/storage", t)).find((x) => x.storage === id);
@@ -565,6 +664,8 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       pve.get<StatusEntry[]>("/cluster/status", session.ticket),
       pve.get<Record<string, unknown>[]>("/cluster/config/nodes", session.ticket).catch(() => []),
     ]);
+    // A member that's off may be reached by an address only it knows: nothing is judged until every member is on (review 0.3.4 S L4).
+    if (status.some((s) => s.type === "node" && s.online !== 1)) return [];
     const known = new Set<string>(status.flatMap((s) => (s.ip ? [s.ip] : [])));
     for (const m of members) for (const [k, v] of Object.entries(m)) if (/^ring\d+_addr$/.test(k) && typeof v === "string") known.add(v);
     const out: string[] = [];
@@ -582,9 +683,10 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (session.username !== "root@pam") throw new HttpError(403, "Changing BossMox's node list needs root@pam.");
     if (confirm !== address) throw new HttpError(400, "It wasn't confirmed.");
     if (!(await strays(session)).includes(address)) throw new HttpError(400, `${address} isn't an address in BossMox's node list without a node.`);
+    if (deps.nodeList().urls.length < 2) throw new HttpError(400, `${address} is the only address in BossMox's node list, so it stays.`);
     return { note: dropAddress(session, address) };
   }
 
   const job = () => (record ? { ...record, lost: record.lost.map((g) => ({ id: g.id, name: g.name })) } : null);
-  return { plan, start, finish, job, running, strays, drop };
+  return { plan, start, finish, discard, job, running, strays, drop, session: () => active };
 }

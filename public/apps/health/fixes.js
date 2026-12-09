@@ -227,6 +227,26 @@ onClick("nodedrop", (d) => {
 // Removing a node that stopped part way: Nodes' Remove window shows where it stopped, with Finish.
 onClick("rmwatch", () => emit("remove-node-watch"));
 onClick("sdwatch", () => emit("shutdown-watch"));
+// HA turned off for the whole cluster with nothing to put it back (review 0.3.4 F L12).
+onClick("haarm", () =>
+  confirmAction(
+    "Turn HA back on for the whole cluster?",
+    "HA starts watching every node again: a guest under HA is restarted or moved if its node fails. Each node must be up and in the cluster.",
+    "Turn HA back on",
+    async () => {
+      try {
+        const res = await post("api/action/ha-arm", { server: onlineNodes()[0], confirm: "arm" });
+        if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+        const body = await res.json();
+        if (!res.ok) return dialog(`<h3>HA is still off</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+        dialog(`<h3>HA is turning back on</h3><p>It takes about half a minute. Health check shows it once it's on.</p>${closeRow}`);
+        emit("health-changed", { drop: true });
+      } catch (err) {
+        dialog(`<h3>HA is still off</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+      }
+    },
+  ),
+);
 onClick("mfnet", (d) => {
   if (d.mfnet) {
     my.moveFix.net = d.mfnet;

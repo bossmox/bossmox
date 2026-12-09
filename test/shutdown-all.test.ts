@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Session } from "../src/auth.js";
+import { PveError } from "../src/pve.js";
 import { createShutdownAll, guestStorages, type ShutdownDeps, type ShutdownRecord, selfDisks } from "../src/shutdown-all.js";
 
 const root = { username: "root@pam", ticket: "t" } as unknown as Session;
@@ -58,6 +59,18 @@ function makeLab(opts: { selfHa?: boolean; disarm?: boolean } = {}) {
     savedAtLast: null as ShutdownRecord | null,
     failMove: false,
     onHaStop: null as null | (() => void),
+    /** HA's stop request refused: the shutdown stops at that step. */
+    failHaStop: false,
+    /** BossMox hasn't restarted since its cloud-init drive moved: the old volume is still open and can't be deleted. */
+    holdOpen: false,
+    /** Proxmox's HA status without its fencing entry, as just after power on. */
+    hideFencing: false,
+    /** /cluster/ha/rules fails with a 500. */
+    rulesFail: false,
+    /** Nothing answers once every node is off (BossMox outside the cluster). */
+    deadWhenAllOff: false,
+    /** Proxmox refuses to shut this node down. */
+    refusePower: "" as string,
   };
   return lab;
 }
@@ -66,7 +79,8 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
   const guest = (id: number) => lab.guests.find((g) => g.id === id) as Guest;
   const vol = (v: string) => v.split(",")[0] as string;
   const get = async (path: string): Promise<unknown> => {
-    if (path === "/cluster/status") return [{ type: "cluster", name: lab.cluster, quorate: lab.quorate ? 1 : 0 }, ...[...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0 }))];
+    if (path === "/cluster/status" && lab.deadWhenAllOff && ![...lab.online.values()].some(Boolean)) throw new Error("connect ECONNREFUSED");
+    if (path === "/cluster/status") return [{ type: "cluster", name: lab.cluster, quorate: lab.quorate ? 1 : 0 }, ...[...lab.online].map(([name, on]) => ({ type: "node", name, online: on ? 1 : 0, ip: `10.0.0.${name.slice(1)}` }))];
     if (path === "/cluster/ceph/metadata") {
       if (lab.ceph) return { mon: { "n1:x": { hostname: "n1" } } };
       throw new Error("not installed");
@@ -75,14 +89,18 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
     if (path === "/cluster/ha/resources") return lab.ha.map((h) => ({ ...h }));
     if (path.startsWith("/cluster/ha/resources/")) return { ...lab.ha.find((h) => h.sid === decodeURIComponent(path.split("/").pop() as string)), digest: "d", type: "vm" };
     if (path === "/cluster/ha/status") return [{ name: "current" }, { name: "manager_status" }, ...(lab.canDisarm ? [{ name: "disarm-ha" }, { name: "arm-ha" }] : [])];
-    if (path === "/cluster/ha/status/current") return [{ type: "quorum" }, ...(lab.ha.length || lab.armed !== "armed" ? [{ type: "fencing", "armed-state": lab.armed }] : [])];
-    if (path === "/cluster/ha/rules") return lab.rules.map((r) => ({ ...r }));
+    if (path === "/cluster/ha/status/current") return [{ type: "quorum" }, ...(!lab.hideFencing && (lab.ha.length || lab.armed !== "armed") ? [{ type: "fencing", "armed-state": lab.armed }] : [])];
+    if (path === "/cluster/ha/rules") {
+      if (lab.rulesFail) throw new PveError(500, "rules unreadable");
+      return lab.rules.map((r) => ({ ...r }));
+    }
     if (path === "/storage")
       return [
         { storage: "SAN", type: "lvm", shared: 1 },
         { storage: "local", type: "dir" },
+        { storage: "nas", type: "nfs" },
       ];
-    let m = path.match(/^\/nodes\/(\w+)\/(qemu|lxc)\/(\d+)\/config$/);
+    let m = path.match(/^\/nodes\/(\w+)\/(qemu|lxc)\/(\d+)\/config\?current=1$/) ?? path.match(/^\/nodes\/(\w+)\/(qemu|lxc)\/(\d+)\/config$/);
     if (m) {
       if (!lab.online.get(m[1] as string)) throw new Error("node is off");
       return { ...guest(Number(m[3])).config };
@@ -93,8 +111,10 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
       return [
         { storage: "local", type: "dir", active: 1, enabled: 1, avail: lab.localAvail },
         { storage: "SAN", type: "lvm", active: lab.san.size >= 0 ? 1 : 0, enabled: 1, avail: 50 * 1024 ** 3, shared: 1 },
+        { storage: "nas", type: "nfs", active: 1, enabled: 1, avail: 50 * 1024 ** 3, shared: 1 },
       ];
-    if (path === "/nodes/n1/storage/SAN/content?vmid=100") return [...lab.san].filter((v) => v.startsWith("SAN:vm-100")).map((volid) => ({ volid }));
+    m = path.match(/^\/nodes\/n1\/storage\/(\w+)\/content\?vmid=100$/);
+    if (m) return [...lab.san].filter((v) => v.startsWith(`${m?.[1]}:`) && v.includes("100")).map((volid) => ({ volid }));
     if (/\/tasks\/.+\/status$/.test(path)) return { status: "stopped", exitstatus: path.includes("FAIL") ? "move failed" : "OK" };
     throw new Error(`unexpected GET ${path}`);
   };
@@ -107,14 +127,15 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
       const old = vol(g.config[form.disk as string] as string);
       const rest = (g.config[form.disk as string] as string).slice(old.length);
       const base = old.split(/[:/]/).pop()?.replace(".qcow2", "") as string;
-      const next = form.storage === "local" ? `local:100/${base}.qcow2` : `${form.storage}:${base}`;
+      const next = form.storage === "local" ? `local:100/${base}.qcow2` : form.storage === "nas" ? `nas:100/${base}.${form.format === "qcow2" ? "qcow2" : "raw"}` : `${form.storage}:${base}`;
+      if (form.storage === "nas") lab.san.add(next);
       if (form.storage === "SAN") {
         if (lab.san.has(next)) return "UPID:n1:FAIL";
         lab.san.add(next);
       }
       g.config[form.disk as string] = next + rest;
       // A running VM keeps its old cloud-init volume open, so it's left behind.
-      if (old.startsWith("SAN:") && !old.includes("cloudinit")) lab.san.delete(old);
+      if ((old.startsWith("SAN:") || old.startsWith("nas:")) && !old.includes("cloudinit")) lab.san.delete(old);
       return "UPID:n1:move";
     }
     if (path === "/cluster/ha/status/disarm-ha") {
@@ -133,6 +154,7 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
     }
     const power = path.match(/^\/nodes\/(\w+)\/status$/);
     if (power) {
+      if (power[1] === lab.refusePower) throw new Error("refused by the test");
       if (power[1] === "n1") lab.savedAtLast = structuredClone(saved());
       lab.online.set(power[1] as string, false);
       for (const g of lab.guests) if (g.node === power[1]) g.status = "stopped";
@@ -148,6 +170,8 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
       return null;
     }
     if (path === "/cluster/ha/rules") {
+      // Proxmox refuses a rule naming a guest that isn't in HA.
+      for (const sid of String(form.resources).split(",")) if (!lab.ha.some((h) => h.sid === sid)) throw new Error(`${sid} isn't in HA`);
       lab.rules.push({ ...form });
       return null;
     }
@@ -160,6 +184,7 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
       const sid = decodeURIComponent(res[1] as string);
       const h = lab.ha.find((x) => x.sid === sid);
       if (!h) throw new Error("no such resource");
+      if (lab.failHaStop && form.state === "stopped") throw new Error("HA refused");
       h.state = form.state as string;
       const g = guest(Number(sid.split(":")[1]));
       if (form.state === "stopped") {
@@ -194,8 +219,9 @@ function fakePve(lab: Lab, saved: () => ShutdownRecord | null) {
         .filter((r) => r.resources);
       return null;
     }
-    const content = path.match(/^\/nodes\/n1\/storage\/SAN\/content\/(.+)$/);
+    const content = path.match(/^\/nodes\/n1\/storage\/\w+\/content\/(.+)$/);
     if (content) {
+      if (lab.holdOpen && decodeURIComponent(content[1] as string).includes("cloudinit")) throw new Error("volume is in use");
       lab.san.delete(decodeURIComponent(content[1] as string));
       return "UPID:n1:imgdel";
     }
@@ -222,6 +248,7 @@ function setup(lab: Lab, over: Partial<ShutdownDeps> & { record?: ShutdownRecord
     wait: async (ms) => {
       clock += ms;
     },
+    listHosts: () => ["10.0.0.1", "10.0.0.2", "10.0.0.3"],
     ...over,
   };
   const sa = createShutdownAll(deps);
@@ -446,7 +473,7 @@ test("a step that fails stops the shutdown there; Finish carries on, Start them 
   assert.ok(!lab.calls.some((c) => c.includes("/status {")), "no node was touched");
   await assert.rejects(s.sa.plan(root), /stopped part way/);
   lab.failMove = false;
-  await s.sa.finish(root);
+  await s.sa.finish(root, "bmx8lab");
   await s.settle();
   r = s.sa.job() as ShutdownRecord;
   assert.equal(r.result, "off", r.error ?? "");
@@ -503,4 +530,174 @@ test("nothing else starts while it runs, and it waits for the rest (R5)", async 
   await assert.rejects(s.sa.plan(root), /shutting everything down/);
   await s.settle();
   assert.equal(s.sa.running(), null);
+});
+
+// Review 0.3.4 fixes: each test fails with its fix undone.
+
+test("a second click can't start it twice: the first claims it before any wait (review 0.3.4 S M1)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  const [a, b] = await Promise.allSettled([s.sa.start(root, p.token, "bmx8lab"), s.sa.start(root, p.token, "bmx8lab")]);
+  assert.equal(a.status, "fulfilled");
+  assert.equal(b.status, "rejected");
+  await s.settle();
+  assert.equal(lab.calls.filter((c) => c.startsWith("POST /nodes/n3/stopall")).length, 1, "the guests were shut down once");
+});
+
+test("Start them again doesn't wait for a node removed from the cluster since (review 0.3.4 F M1)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  await shutDown(lab, s);
+  lab.online.set("n1", true);
+  lab.online.set("n2", true);
+  assert.match((await s.sa.waitingFor(root)) ?? "", /Waiting for n3 .*remove it/);
+  lab.online.delete("n3");
+  assert.equal(await s.sa.waitingFor(root), null);
+});
+
+test("undo before BossMox restarted: guests come back first, its open cloud-init volume is a note (review 0.3.4 F M2)", async () => {
+  const lab = makeLab();
+  lab.failHaStop = true;
+  lab.holdOpen = true;
+  const s = setup(lab);
+  await shutDown(lab, s);
+  assert.equal(s.sa.job()?.result, "stopped");
+  lab.failHaStop = false;
+  await s.sa.restore(root);
+  await s.settle();
+  const r = s.sa.job() as ShutdownRecord;
+  assert.equal(r.result, "started", r.error ?? "");
+  assert.equal(lab.guests.find((g) => g.id === 101)?.status, "running");
+  assert.equal(lab.ha.find((h) => h.sid === "vm:102")?.state, "started");
+  assert.match(r.notes.join(" "), /couldn't be deleted yet/);
+  assert.equal(lab.guests[0]?.config.scsi0, "SAN:vm-100-disk-0,aio=native,size=1G", "the disk that could go back did");
+});
+
+test("Finish is confirmed with the cluster's name and redoes the guests started since (review 0.3.4 F M3)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  lab.refusePower = "n2";
+  // The shutdown stops at the last node instead: make it refuse, so Finish has work left.
+  lab.refusePower = "n1";
+  await s.sa.start(root, p.token, "bmx8lab");
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "stopped");
+  await assert.rejects(s.sa.finish(root, "nope"), /wasn't confirmed/);
+  // Someone started a guest on BossMox's node meanwhile.
+  lab.guests.push({ id: 104, type: "qemu", name: "late", node: "n1", status: "running", config: { name: "late" } });
+  lab.refusePower = "";
+  await s.sa.finish(root, "BMX8LAB");
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "off", s.sa.job()?.error ?? "");
+  assert.ok(
+    lab.calls.some((c) => c.startsWith("POST /nodes/n1/stopall") && c.includes('"vms":"104"')),
+    "the guest started since was shut down by the guests step, not just with its node",
+  );
+  assert.ok(s.sa.job()?.plan.guests.some((g) => g.id === 104 && g.running), "and is started again by Start them again");
+});
+
+test("Finish refuses when BossMox's VM moved to another node (review 0.3.4 G M5)", async () => {
+  const lab = makeLab();
+  lab.failMove = true;
+  const s = setup(lab);
+  await shutDown(lab, s);
+  (lab.guests[0] as Guest).node = "n2";
+  await assert.rejects(s.sa.finish(root, "bmx8lab"), /BossMox's VM is on n2 now/);
+});
+
+test("refused when BossMox's node list can't reach its own node once the others are off (review 0.3.4 F M4)", async () => {
+  const lab = makeLab();
+  const s = setup(lab, { listHosts: () => ["10.0.0.2", "10.0.0.3"] });
+  await assert.rejects(s.sa.plan(root), /node list doesn't have n1's own address \(10\.0\.0\.1\)/);
+});
+
+test("Start them again never takes a missing HA state as armed (review 0.3.4 G H3)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  await shutDown(lab, s);
+  for (const n of ["n1", "n2", "n3"]) lab.online.set(n, true);
+  lab.hideFencing = true;
+  await s.sa.restore(root);
+  await s.settle();
+  const r = s.sa.job() as ShutdownRecord;
+  assert.equal(r.result, "stopped");
+  assert.match(r.error ?? "", /didn't say whether HA is on/);
+  assert.equal(lab.armed, "disarmed");
+});
+
+test("two running guests with BossMox's network address, or BossMox in a container: refused (review 0.3.4 G H1)", async () => {
+  const lab = makeLab();
+  lab.guests.push({ id: 109, type: "qemu", name: "copy", node: "n2", status: "running", config: { name: "copy", net0: `virtio=${MAC},bridge=vmbr0` } });
+  await assert.rejects(setup(lab).sa.plan(root), /bossmox and copy both have BossMox's network address/);
+  const lab2 = makeLab({ selfHa: false });
+  (lab2.guests[0] as Guest).config.net0 = "virtio=AA:AA:AA:AA:AA:AA";
+  lab2.guests.push({ id: 110, type: "lxc", name: "bmxct", node: "n1", status: "running", config: { hostname: "bmxct", net0: `name=eth0,hwaddr=${MAC}` } });
+  await assert.rejects(setup(lab2).sa.plan(root), /runs in the container bmxct/);
+});
+
+test("an HA rules list that can't be read refuses, instead of losing BossMox's rules (review 0.3.4 G M1)", async () => {
+  const lab = makeLab();
+  lab.rulesFail = true;
+  await assert.rejects(setup(lab).sa.plan(root), /rules unreadable/);
+});
+
+test("BossMox's qcow2 disk goes back as qcow2 (review 0.3.4 G M4)", async () => {
+  const lab = makeLab({ selfHa: false });
+  (lab.guests[0] as Guest).config = { name: "bossmox", onboot: "1", net0: `virtio=${MAC},bridge=vmbr0`, scsi0: "nas:100/vm-100-disk-0.qcow2,size=1G" };
+  lab.san.add("nas:100/vm-100-disk-0.qcow2");
+  const s = setup(lab);
+  await shutDown(lab, s);
+  for (const n of ["n1", "n2", "n3"]) lab.online.set(n, true);
+  await s.sa.restore(root);
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
+  assert.ok(lab.calls.some((c) => c.includes("move_disk") && c.includes('"storage":"nas"') && c.includes('"format":"qcow2"')));
+  assert.equal(lab.guests[0]?.config.scsi0, "nas:100/vm-100-disk-0.qcow2,size=1G");
+});
+
+test("BossMox outside the cluster: no false 'didn't power off' note, and a refused node is noted (review 0.3.4 F L11, G M5)", async () => {
+  const lab = makeLab({ selfHa: false });
+  lab.deadWhenAllOff = true;
+  const s = setup(lab, { macs: () => new Set(["aa:aa:aa:aa:aa:aa"]) });
+  await shutDown(lab, s);
+  assert.equal(s.sa.job()?.result, "off");
+  assert.deepEqual(s.sa.job()?.notes, []);
+  const lab2 = makeLab({ selfHa: false });
+  lab2.refusePower = "n2";
+  const s2 = setup(lab2, { macs: () => new Set(["aa:aa:aa:aa:aa:aa"]) });
+  await shutDown(lab2, s2);
+  assert.match(s2.sa.job()?.notes.join(" ") ?? "", /Proxmox refused to shut down n2: refused by the test/);
+});
+
+test("a rule made again names only the guests still in HA (review 0.3.4 G L6)", async () => {
+  const lab = makeLab();
+  lab.ha.push({ sid: "vm:105", state: "started" });
+  lab.rules = [{ rule: "pair", type: "node-affinity", resources: "vm:100,vm:105", nodes: "n1", order: 1, digest: "x" }];
+  const s = setup(lab);
+  await shutDown(lab, s);
+  // vm:105 left HA while the cluster was off; Proxmox deleted the rule with it.
+  lab.ha = lab.ha.filter((h) => h.sid !== "vm:105");
+  lab.rules = [];
+  for (const n of ["n1", "n2", "n3"]) lab.online.set(n, true);
+  await s.sa.restore(root);
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
+  assert.equal(lab.rules.find((r) => r.rule === "pair")?.resources, "vm:100");
+});
+
+test("signing out stops it at the next step, and the job's sign-in is kept fresh meanwhile (review 0.3.4 G M3)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  const me = { username: "root@pam", ticket: "t" } as unknown as Session;
+  await s.sa.start(me, p.token, "bmx8lab");
+  assert.equal(s.sa.session(), me, "its sign-in is the busy one");
+  (me as { ended?: boolean }).ended = true;
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "stopped");
+  assert.match(s.sa.job()?.error ?? "", /signed out before/);
+  assert.equal(s.sa.session(), null);
+  assert.ok(!lab.calls.some((c) => c.includes("/status {")), "no node was shut down");
 });

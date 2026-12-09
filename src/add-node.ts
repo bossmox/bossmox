@@ -87,7 +87,11 @@ export function createAddNode(deps: AddNodeDeps) {
   let pending: Pending | null = null;
   let job: AddNodeJob | null = null;
 
-  const running = () => (job?.running ? `BossMox is adding ${job.node} to the cluster.` : null);
+  /** Claimed before the first wait, so a second click or tab can't join twice (review 0.3.4 S M1). */
+  let starting = false;
+  /** The sign-in the join is followed with: its ticket is kept fresh meanwhile (review 0.3.4 G M3). */
+  let active: Session | null = null;
+  const running = () => (job?.running ? `BossMox is adding ${job.node} to the cluster.` : starting ? "BossMox is starting to add a node." : null);
 
   function allowed(session: Session) {
     if (session.username !== "root@pam") throw new HttpError(403, "Proxmox only lets root@pam add a node to a cluster. Sign in as root to do this.");
@@ -206,11 +210,26 @@ export function createAddNode(deps: AddNodeDeps) {
     }
     if (confirm.toLowerCase() !== p.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
     if (!clusterPassword) throw new HttpError(400, "Type the cluster's root password.");
+    starting = true;
+    try {
+      return await joinClaimed(session, p, clusterPassword);
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function joinClaimed(session: Session, p: Pending, clusterPassword: string) {
     // Checked against the cluster first, so a typo is a plain message, not a failed join on the new node.
     try {
-      await pve.login("root@pam", clusterPassword);
+      const login = await pve.login("root@pam", clusterPassword);
+      // Proxmox's join takes the password alone: root with a one-time code would fail there (review 0.3.4 G L2).
+      if (login.needsCode) throw new HttpError(400, "root@pam on this cluster uses a one-time code, which a join can't take. Turn it off for root until the node has joined.");
     } catch (err) {
-      if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw new HttpError(400, "That isn't the cluster's root password.");
+      if (err instanceof HttpError) throw err;
+      if (err instanceof PveError && (err.status === 401 || err.status === 403)) {
+        deps.audit("node-join-refused", session.username, { node: p.node, why: "cluster root password" });
+        throw new HttpError(400, "That isn't the cluster's root password.");
+      }
       throw new HttpError(502, "BossMox couldn't check the cluster's root password.");
     }
     // Things may have changed while the person read step 2.
@@ -240,6 +259,7 @@ export function createAddNode(deps: AddNodeDeps) {
       const why = err instanceof PveReply ? err.reason : err instanceof PinError ? err.message : "the new node couldn't be reached";
       j.error = `${node} couldn't join: ${why}`;
       s1.text = j.error;
+      deps.audit("node-join-failed", session.username, { node, why });
       throw new HttpError(502, j.error);
     } finally {
       // The join call has returned: the cluster's password goes now, before any waiting.
@@ -248,11 +268,16 @@ export function createAddNode(deps: AddNodeDeps) {
     s1.state = "ok";
     s1.text = `${node} asked to join through ${through.name}`;
     deps.audit("node-join", session.username, { node, address: p.to.host, links: links.map((l) => `${l.link}=${l.address}`).join(",") });
-    void follow(session, j, node, p.to, through.name).catch((err: Error) => {
-      j.running = false;
-      j.result ??= "failed";
-      j.error ??= err.message;
-    });
+    active = session;
+    void follow(session, j, node, p.to, through.name)
+      .finally(() => {
+        active = null;
+      })
+      .catch((err: Error) => {
+        j.running = false;
+        j.result ??= "failed";
+        j.error ??= err.message;
+      });
     return null;
   }
 
@@ -350,5 +375,5 @@ export function createAddNode(deps: AddNodeDeps) {
     return { note: r.note ?? null };
   }
 
-  return { look, check, join, job: () => job, running, unlisted, list };
+  return { look, check, join, job: () => job, running, unlisted, list, session: () => active };
 }

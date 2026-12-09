@@ -92,6 +92,8 @@ function healthFix(f) {
       return b(`data-rmwatch="1"`);
     case "shutdown-watch":
       return b(`data-sdwatch="1"`);
+    case "ha-arm":
+      return b(`data-haarm="1"`);
     default:
       return "";
   }

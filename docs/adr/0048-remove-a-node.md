@@ -28,3 +28,8 @@ The lab (0.3.4 item 3, "Lab answers") showed what's left to handle once a node i
 - One more thing a person no longer needs a root console for.
 - BossMox runs root shell lines through a node's console, as it already does for updates and maintenance mode. The lines are fixed text with checked names and numeric ids (rule R2).
 - BossMox can't prove a node is really off rather than cut off. The "gone" checks and the warning on starting moved guests are its answer; a plain guest is never started for the person.
+
+## After the 0.3.4 release review
+
+- Finish repeats the "gone" checks before any step up to removing the node, and is confirmed with the node's name. A node that came back can't have its guests' settings moved or be removed as a member.
+- Discard sets a stopped removal aside while the node is still a member (typed name, audited). What was done stays done.

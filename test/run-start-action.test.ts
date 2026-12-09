@@ -230,11 +230,102 @@ test("Keep this address is confirmed with the VM it names and carries no address
 
 test("a plain restart isn't sent while a run or move is going (review 0.3.3 G M4)", async () => {
   const sent: string[] = [];
-  const action = clusterActions({ jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
+  const action = clusterActions({ clusterChanging: () => null, jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
   assert.ok(action);
   await assert.rejects(
     Promise.resolve().then(() => action("n1", { username: "root@pam" } as unknown as Session, { confirm: "reboot" })),
     /moving guests/,
   );
   assert.deepEqual(sent, []);
+});
+
+test("restarts, single moves, upgrades, HA and the tie-breaker wait while Add, Remove or Shut down everything runs (review 0.3.4 S M2)", async () => {
+  const sent: string[] = [];
+  const pve = { post: async (p: string) => void sent.push(p), get: async () => [] };
+  const actions = clusterActions({
+    clusterChanging: () => "BossMox is removing bmx8-node4 from the cluster.",
+    jobs: { busy: () => null },
+    pve,
+    ha: { protect: async () => sent.push("protect"), unprotect: async () => sent.push("unprotect"), recover: async () => sent.push("recover") },
+    upgradeFixes: { pin: async () => sent.push("pin"), lvm: async () => sent.push("lvm") },
+    upgradeSources: { busy: () => false, switchNode: async () => sent.push("sources"), undo: async () => sent.push("undo") },
+    tieBreaker: { prepare: async () => sent.push("tiebreaker") },
+  } as never);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  for (const [name, body] of [
+    ["restart-server", { confirm: "reboot" }],
+    ["move-guest", { guest: "101", type: "qemu", target: "n2", confirm: "101" }],
+    ["ha-protect", { id: 101 }],
+    ["ha-unprotect", { id: 101 }],
+    ["ha-recover", { id: 101 }],
+    ["upgrade-pin", { confirm: "n1" }],
+    ["upgrade-fix-lvm", { confirm: "x" }],
+    ["upgrade-sources", { confirm: "n1" }],
+    ["upgrade-sources-undo", { confirm: "n1" }],
+    ["tiebreaker-prepare", { address: "10.0.0.9", confirm: "10.0.0.9" }],
+  ] as const)
+    await assert.rejects(
+      Promise.resolve().then(() => actions[name]?.("n1", who, body)),
+      /removing bmx8-node4/,
+      name,
+    );
+  assert.deepEqual(sent, [], "nothing was done");
+});
+
+test("Add, Remove and Shut down everything don't start under a channel switch (review 0.3.4 G H6)", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  const started: string[] = [];
+  const actions = clusterActions({
+    jobs: { currentRun: null, runState: { starting: false } },
+    clusterChanging: () => null,
+    addNode: { running: () => null, join: async () => started.push("join") },
+    removeNode: { running: () => null, start: async () => started.push("remove"), finish: async () => started.push("finish") },
+    shutdownAll: { running: () => null, start: async () => started.push("shutdown"), finish: async () => started.push("sdfinish"), restore: async () => started.push("restore") },
+    nodeUpgrade: { running: () => null },
+    upgradeSources: { busy: () => false },
+    pve: {
+      get: async () => {
+        await held;
+        return [];
+      },
+      put: async () => null,
+      post: async () => null,
+    },
+  } as never);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const switching = Promise.resolve(actions["update-channel"]?.("n1", who, { channel: "free" })).catch(() => null);
+  await new Promise((r) => setImmediate(r));
+  for (const name of ["add-node-join", "remove-node-start", "remove-node-finish", "shutdown-start", "shutdown-finish", "shutdown-restore"])
+    await assert.rejects(
+      Promise.resolve().then(() => actions[name]?.("n1", who, {})),
+      /switching a node's update channel/,
+      name,
+    );
+  assert.deepEqual(started, []);
+  release();
+  await switching;
+});
+
+test("Turn HA back on: root@pam, confirmed, and not while a shutdown record waits for Start them again (review 0.3.4 F L12)", async () => {
+  const sent: string[] = [];
+  let record: unknown = null;
+  const actions = clusterActions({
+    clusterChanging: () => null,
+    shutdownAll: { job: () => record },
+    pve: { post: async (p: string) => void sent.push(p) },
+    audit: () => {},
+  } as never);
+  const root = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const arm = (who: Session, body: Record<string, unknown>) => Promise.resolve().then(() => actions["ha-arm"]?.("n1", who, body));
+  await assert.rejects(arm({ username: "admin@pve" } as unknown as Session, { confirm: "arm" }), /root@pam/);
+  await assert.rejects(arm(root, {}), /wasn't confirmed/);
+  record = { result: "off" };
+  await assert.rejects(arm(root, { confirm: "arm" }), /Start them again/);
+  assert.deepEqual(sent, []);
+  record = null;
+  await arm(root, { confirm: "arm" });
+  assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
 });

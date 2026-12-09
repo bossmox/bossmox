@@ -30,3 +30,10 @@ What the lab showed (0.3.4 item 4, "Lab answers"), on Proxmox VE 9.3:
 - Guests with Start at boot turn on by themselves when their node and storage are back. BossMox lists them in the confirm instead of changing their settings.
 - While HA is disarmed nothing protects HA guests. Start them again re-arms it first.
 - Needs `disarm-ha` on a cluster with HA guests. BossMox checks for it in the API rather than by version (the lab has it on Proxmox VE 9.3.1, pve-ha-manager 5.2.8; the first version with it isn't checked). Clusters without it are refused with the reason when HA has guests.
+
+## After the 0.3.4 release review
+
+- Finish is confirmed with the cluster's name and doesn't trust steps marked done: it repeats the ones that can be (stopping guests, HA, the nodes) and refuses if BossMox's VM moved node.
+- Start them again brings the guests back first and BossMox's own disks after, so an undo before BossMox restarted isn't held up by its own open cloud-init volume (kept as a note instead). It doesn't wait for a node removed from the cluster since.
+- A missing HA state is never taken as armed. The plan refuses when BossMox's node list can't reach its own node, and when two running guests have BossMox's network address.
+- Health check shows HA turned off for the whole cluster when there's no shutdown record to put it back, with Turn HA back on.

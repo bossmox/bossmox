@@ -66,7 +66,7 @@ function drawStep1() {
   dialog(`<h3>Step 1 of 2: the new node</h3>
     <p>${esc(s.address)} answered${s.name ? ` as <b>${esc(s.name)}</b>` : ""}. Type the root password you set when you installed it. BossMox signs in with it and checks the node is fresh: not in a cluster, no guests, a name no node here has, and this cluster's version of Proxmox VE.</p>
     <details class="hbdetails"><summary>Its certificate</summary><p class="meta">Fingerprint ${esc(s.fingerprint)}. To compare, open the new node's own Proxmox page: the node, then System, then Certificates, pve-ssl.pem.</p></details>
-    <label class="field"><span>The new node's root password</span><input id="annodepw" type="password" autocomplete="off"></label>
+    <label class="field"><span>The new node's root password</span><input id="annodepw" type="password" autocomplete="new-password"></label>
     <p class="meta">If root on the new node signs in with a one-time code, turn that off until it has joined.</p>
     <p id="formerr" class="loginerr" hidden></p>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-ancheck="1">Check it</button></div>`);
@@ -100,7 +100,7 @@ function drawStep2() {
         : ""
     }
     <p>Proxmox joins a node with the cluster's root password, so BossMox hands it to ${esc(c.node)} for the join and forgets it straight after. ${esc(LAN)}</p>
-    <label class="field"><span>The cluster's root password</span><input id="anclusterpw" type="password" autocomplete="off"></label>
+    <label class="field"><span>The cluster's root password</span><input id="anclusterpw" type="password" autocomplete="new-password"></label>
     <label class="field restartname"><span>Type ${esc(c.node)} to confirm</span><input id="anname" autocomplete="off" spellcheck="false"></label>
     <p id="formerr" class="loginerr" hidden></p>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-anjoin="1">Join ${esc(c.node)}</button></div>`);

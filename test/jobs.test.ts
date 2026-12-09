@@ -1250,3 +1250,20 @@ test("Start on guests left off, round 2: a running guest never seen off stays li
     expired.done();
   }
 });
+
+test("runs, moves, maintenance and Start left off wait while Add, Remove or Shut down everything runs (review 0.3.4 S M2)", async () => {
+  const c = cluster();
+  try {
+    c.ctx.changing = () => "BossMox is shutting everything down.";
+    const jobs = createJobs(c.ctx);
+    await assert.rejects(jobs.startRun(person, "restart", "n1", true, {}), /shutting everything down/);
+    await assert.rejects(
+      jobs.startMoveJob(person, async () => null),
+      /shutting everything down/,
+    );
+    await assert.rejects(jobs.startMaintenance({ ...person, username: "root@pam" } as never, "n1"), /shutting everything down/);
+    await assert.rejects(jobs.startLeftOff(person, "n1"), /shutting everything down/);
+  } finally {
+    c.done();
+  }
+});

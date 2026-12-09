@@ -80,6 +80,7 @@ export async function askMoveDisk(slot, only = "") {
   my.editDisk = slot;
   const option = (s) => poolOption(v.node, s).replace("</option>", `${s.shared ? ", every node shares it" : ""}</option>`);
   dialog(`${title}<p>It's ${Number(d.sizeGb)} GB on ${esc(d.storage)}. It's copied to the storage you pick, then the old copy is removed.${v.running ? ` ${esc(v.name)} keeps running while it moves.` : ""}</p>
+    ${v.ha && places.some((s) => !s.shared) ? `<p class="meta">${esc(v.name)} is in HA. On storage only ${esc(v.node)} has, HA can't bring it back on another node if ${esc(v.node)} fails: pick one every node shares to keep it protected.</p>` : ""}
     <p class="loginerr" id="formerr" hidden></p>
     <label class="field"><span>Move it to</span><select id="movestore">${places.map(option).join("")}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-diskmovego="1">Move disk</button></div>`);

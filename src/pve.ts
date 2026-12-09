@@ -39,6 +39,11 @@ export class PveClient {
     private readonly waits = { read: READ_WAIT_MS, write: WRITE_WAIT_MS },
   ) {}
 
+  /** Called when an address was taken out of the list: the one in use may have been it (review 0.3.4 S L8). */
+  listChanged() {
+    if (this.current >= this.config.pveUrls.length) this.current = 0;
+  }
+
   /** The address that last answered. Terminals use it too. */
   get activeUrl(): URL {
     return this.config.pveUrls[this.current] ?? this.config.pveUrl;

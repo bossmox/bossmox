@@ -32,18 +32,30 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const adding = c.addNode.running() ?? c.removeNode.running() ?? c.shutdownAll.running();
     if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
   };
+  /** Add, Remove or Shut down everything going: anything else that changes the cluster waits (R5, review 0.3.4 S M2). */
+  const notWhileNodesChange = () => {
+    const other = c.clusterChanging();
+    if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
+  };
+  /** And those three don't start under a channel switch (review 0.3.4 G H6). */
+  const notWhileSwitching = () => {
+    if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait for that to finish.");
+  };
   /** Passwords for Add a node: a string, at most 512 characters, never kept (R13). */
   const secret = (v: unknown) => (typeof v === "string" && v.length <= 512 ? v : "");
   return {
     "ha-protect": async (_name, who, body) => {
+      notWhileNodesChange();
       await c.ha.protect(who, guestId(body.id));
       return null;
     },
     "ha-unprotect": async (_name, who, body) => {
+      notWhileNodesChange();
       await c.ha.unprotect(who, guestId(body.id));
       return null;
     },
     "ha-recover": async (_name, who, body) => {
+      notWhileNodesChange();
       await c.ha.recover(who, guestId(body.id), text(body.lock, 32));
       return null;
     },
@@ -92,10 +104,12 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       return null;
     },
     "upgrade-fix-lvm": async (_name, who, body) => {
+      notWhileNodesChange();
       await c.upgradeFixes.lvm(who, text(body.confirm, 64));
       return null;
     },
     "upgrade-sources": async (name, who, body) => {
+      notWhileNodesChange();
       // Refused before anything is read from Proxmox, like every other upgrade action.
       if (who.username !== "root@pam") throw new HttpError(403, "This runs in the node's root console. Sign in as root@pam.");
       const version = await pve.get<{ version?: string }>(`/nodes/${encodeURIComponent(name)}/version`, who.ticket);
@@ -108,12 +122,14 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       return null;
     },
     "upgrade-sources-undo": async (name, who, body) => {
+      notWhileNodesChange();
       const r = await c.upgradeSources.undo(who, name, text(body.confirm, 64));
       if (r.error) throw new HttpError(400, r.error);
       return null;
     },
     // No "upgrade-node" here: one node is upgraded by a run of one node, with the run's checks (ADR 0044).
     "upgrade-pin": async (name, who, body) => {
+      notWhileNodesChange();
       await c.upgradeFixes.pin(who, name, text(body.confirm, 64));
       return null;
     },
@@ -138,13 +154,17 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       return null;
     },
     "tiebreaker-prepare": async (_name, who, body) => {
+      notWhileNodesChange();
       await c.tieBreaker.prepare(who, text(body.address, 64), text(body.confirm, 64));
       return null;
     },
     // Nodes → Add a node (ADR 0047): read the certificate, check the node with its root password, then join.
     "add-node-look": (_name, who, body) => c.addNode.look(who, text(body.address, 300)),
     "add-node-check": (_name, who, body) => c.addNode.check(who, text(body.address, 300), text(body.fingerprint, 95), secret(body.nodePassword)),
-    "add-node-join": (_name, who, body) => c.addNode.join(who, text(body.token, 64), secret(body.clusterPassword), text(body.confirm, 64)),
+    "add-node-join": (_name, who, body) => {
+      notWhileSwitching();
+      return c.addNode.join(who, text(body.token, 64), secret(body.clusterPassword), text(body.confirm, 64));
+    },
     // Health check: a cluster node BossMox's node list is missing. Confirmed with its name.
     "node-list-add": (_name, who, body) => c.addNode.list(who, text(body.node, 64), text(body.confirm, 64)),
     // Remove from the cluster (ADR 0048): the plan, then the removal confirmed with the node's name.
@@ -153,14 +173,40 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       const raw = body.to && typeof body.to === "object" && !Array.isArray(body.to) ? (body.to as Record<string, unknown>) : {};
       const to: Record<string, string> = {};
       for (const [k, v] of Object.entries(raw).slice(0, 500)) if (/^\d{1,9}$/.test(k) && typeof v === "string" && NODE_NAME.test(v)) to[k] = v;
+      notWhileSwitching();
       return c.removeNode.start(who, text(body.token, 64), text(body.confirm, 64), to);
     },
-    "remove-node-finish": (_name, who) => c.removeNode.finish(who),
+    "remove-node-finish": (_name, who, body) => {
+      notWhileSwitching();
+      return c.removeNode.finish(who, text(body.confirm, 64));
+    },
+    // A stopped removal of a node that came back: set aside, confirmed with the node's name (review 0.3.4 F L7).
+    "remove-node-discard": (_name, who, body) => c.removeNode.discard(who, text(body.confirm, 64)),
     // Nodes → Shut down everything (ADR 0050): root@pam only, confirmed with the cluster's name.
     "shutdown-plan": (_name, who) => c.shutdownAll.plan(who),
-    "shutdown-start": (_name, who, body) => c.shutdownAll.start(who, text(body.token, 64), text(body.confirm, 64)),
-    "shutdown-finish": (_name, who) => c.shutdownAll.finish(who),
-    "shutdown-restore": (_name, who) => c.shutdownAll.restore(who),
+    "shutdown-start": (_name, who, body) => {
+      notWhileSwitching();
+      return c.shutdownAll.start(who, text(body.token, 64), text(body.confirm, 64));
+    },
+    "shutdown-finish": (_name, who, body) => {
+      notWhileSwitching();
+      return c.shutdownAll.finish(who, text(body.confirm, 64));
+    },
+    "shutdown-restore": (_name, who) => {
+      notWhileSwitching();
+      return c.shutdownAll.restore(who);
+    },
+    // Health check: HA turned off for the whole cluster with no shutdown record to put it back (review 0.3.4 F L12).
+    "ha-arm": async (_name, who, body) => {
+      if (who.username !== "root@pam") throw new HttpError(403, "Turning HA back on for the whole cluster needs root@pam.");
+      if (body.confirm !== "arm") throw new HttpError(400, "It wasn't confirmed.");
+      notWhileNodesChange();
+      const r = c.shutdownAll.job();
+      if (r?.result === "off" || r?.result === "stopped") throw new HttpError(409, "Start them again turns HA back on with the rest. Use that instead.");
+      await pve.post<null>("/cluster/ha/status/arm-ha", who, {});
+      audit("ha-arm", who.username, "cluster", {});
+      return null;
+    },
     "node-list-drop": (_name, who, body) => c.removeNode.drop(who, text(body.address, 64), text(body.confirm, 64)),
     "heartbeat-link-add": async (_name, who, body) => {
       notWhileChanging();
@@ -197,6 +243,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       // The browser only sends this after the person types "reboot", so a stray click can't restart a server.
       if (body.confirm !== "reboot") throw new HttpError(400, "The restart wasn't confirmed.");
       // Not under a run or a move that's planning around this node (review 0.3.3 G M4).
+      notWhileNodesChange();
       const other = jobs.busy();
       if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
       return pve.post<null>(`/nodes/${encodeURIComponent(name)}/status`, who, { command: "reboot" });
@@ -219,6 +266,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       const type = body.type;
       if (!/^\d+$/.test(id) || !NODE_NAME.test(target) || (type !== "qemu" && type !== "lxc")) throw new HttpError(400, "That move request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "The move wasn't confirmed.");
+      notWhileNodesChange();
       // HA drops a move request for a guest it's still moving, without a word (lab 2026-12-04, 0.3.3 re-proof): refused
       // here instead. If HA's status can't be read, the move goes ahead as before; the follow below still reports what
       // happened. Only a lost sign-in stops it (fix review 0.3.3, F L).
