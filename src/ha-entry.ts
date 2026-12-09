@@ -43,26 +43,31 @@ export async function readHaEntry(pve: PveClient, ticket: string, sid: string): 
   return { ha, rules };
 }
 
-/** Puts the entry back and the guest back in its rules; null once Proxmox has both. Can run twice. */
+/**
+ * Puts the entry back and the guest back in its rules; null once Proxmox has both. Can run twice. A resource-affinity
+ * rule needs two guests in HA: Proxmox refuses one with fewer (lab 2026-12-09), so it waits for the next guest of it.
+ */
 export async function putBackInHa(pve: PveClient, session: Session, sid: string, entry: HaEntry): Promise<string | null> {
   const resources = await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket);
   if (!resources.some((x) => x.sid === sid)) await pve.post<null>("/cluster/ha/resources", session, { sid, ...entry.ha });
   const inHa = new Set((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).map((x) => x.sid ?? ""));
+  if (!inHa.has(sid)) return "Proxmox doesn't have it in HA";
+  if (!entry.rules.length) return null;
+  const waiting = new Set<string>();
   for (const rule of entry.rules) {
     const now = (await pve.get<Record<string, unknown>[]>("/cluster/ha/rules", session.ticket)).find((x) => x.rule === rule.rule);
-    // Recreated with the guests still in HA only: Proxmox refuses a rule naming one that isn't (review 0.3.4 G L6).
-    if (!now)
-      await pve.post<null>("/cluster/ha/rules", session, {
-        ...rule,
-        resources: listOf(rule.resources)
-          .filter((x) => x === sid || inHa.has(x))
-          .join(","),
-      });
-    else if (!listOf(now.resources).includes(sid))
+    if (!now) {
+      // Recreated with the guests still in HA only: Proxmox refuses a rule naming one that isn't (review 0.3.4 G L6).
+      const members = listOf(rule.resources).filter((x) => x === sid || inHa.has(x));
+      if (rule.type === "resource-affinity" && members.length < 2) {
+        waiting.add(rule.rule as string);
+        continue;
+      }
+      await pve.post<null>("/cluster/ha/rules", session, { ...rule, resources: members.join(",") });
+    } else if (!listOf(now.resources).includes(sid))
       await pve.put<null>(`/cluster/ha/rules/${enc(String(rule.rule))}`, session, { type: String(now.type ?? rule.type), resources: [...listOf(now.resources), sid].join(",") });
   }
-  if (!(await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).some((x) => x.sid === sid)) return "Proxmox doesn't have it in HA";
   const rules = await pve.get<Record<string, unknown>[]>("/cluster/ha/rules", session.ticket).catch(() => []);
-  const left = entry.rules.filter((x) => !rules.some((y) => y.rule === x.rule && listOf(y.resources).includes(sid))).map((x) => x.rule);
+  const left = entry.rules.filter((x) => !waiting.has(x.rule as string) && !rules.some((y) => y.rule === x.rule && listOf(y.resources).includes(sid))).map((x) => x.rule);
   return left.length ? `it isn't in ${left.join(", ")}` : null;
 }
