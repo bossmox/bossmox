@@ -956,3 +956,18 @@ test("Proxmox listing nodes and guests in another order isn't a change: the shut
   await s.settle();
   assert.equal(s.sa.job()?.result, "off", s.sa.job()?.error ?? "");
 });
+
+test("a stopped Remove holding guests out of HA: Start them again waits; Shut down everything doesn't (review 0.3.4 i L2)", async () => {
+  const lab = makeLab();
+  let held: string | null = "Removing n4 stopped part way, with guests HA had frozen there. Finish it or set it aside (Discard) first.";
+  const s = setup(lab, { restoreHeld: () => held });
+  await shutDown(lab, s);
+  lab.online.set("n1", true);
+  lab.online.set("n2", true);
+  lab.online.set("n3", true);
+  await assert.rejects(s.sa.restore(root), /Removing n4 stopped part way/);
+  held = null;
+  await s.sa.restore(root);
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
+});

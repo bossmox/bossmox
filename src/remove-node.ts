@@ -351,7 +351,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const onIt = ha.filter((h) => h.type === "service" && h.node === node);
     // HA turned off can't let go of them either (lab 2026-12-09).
     if (onIt.length && haOffNow(ha))
-      return `HA is turned off for the whole cluster, or still turning back on, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), then Finish.`;
+      return `HA is turned off for the whole cluster, or still turning back on, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), or wait a minute if it's turning on, then Finish.`;
     // Frozen ones the plan has are Remove's to move; one HA is letting go of is part way through that (review 0.3.4 h M3).
     const stuck = onIt.filter((h) => !((h.state === "freeze" || h.state === "deleting") && handled.has(h.sid ?? ""))).map((h) => h.sid ?? "");
     if (stuck.length) return `HA is still bringing ${stuck.join(", ")} back from ${node}.`;
@@ -394,7 +394,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (onIt.length && haOffNow(ha))
       throw new HttpError(
         409,
-        `HA is turned off for the whole cluster, or still turning back on, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), then remove ${node}.`,
+        `HA is turned off for the whole cluster, or still turning back on, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), or wait a minute if it's turning on, then remove ${node}.`,
       );
     // A frozen guest stays frozen on a node that's gone: HA never brings it back, so Remove moves it (lab 2026-12-09).
     const letting = onIt.filter((h) => h.state === "deleting").map((h) => h.sid ?? "");
@@ -584,10 +584,15 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       starting = true;
       try {
         const where = new Map((await pve.get<{ vmid?: number; node?: string }[]>("/cluster/resources?type=vm", session.ticket)).map((x) => [Number(x.vmid), x.node ?? ""]));
+        // As it was only with the node back on: otherwise HA could start it elsewhere, unfenced (review 0.3.4 i H1).
+        const back = (await pve.get<StatusEntry[]>("/cluster/status", session.ticket)).some((s) => s.type === "node" && s.name === r.node && s.online === 1);
         for (const g of frozen) {
+          // Deleted meanwhile (outside BossMox): nothing to put back in HA (review 0.3.4 i, Gemini M2).
+          if (!where.has(g.id)) continue;
+
           const entry = g.ha as HaEntry;
           // Still on the node: as it was. Moved already: stopped, as Remove would have put it back.
-          const failed = await putBackInHa(pve, session, sidOf(g), where.get(g.id) === r.node ? entry : stoppedCopy(entry));
+          const failed = await putBackInHa(pve, session, sidOf(g), back && where.get(g.id) === r.node ? entry : stoppedCopy(entry));
           if (failed) throw new HttpError(502, `${g.name} couldn't go back in HA (${failed}), so the removal isn't set aside. Try again.`);
         }
       } finally {
@@ -654,8 +659,12 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
   async function letGo(session: Session, sid: string, node: string): Promise<string | null> {
     const read = () => pve.get<HaStatus[]>("/cluster/ha/status/current", session.ticket);
     const held = (status: HaStatus[]) => status.some((h) => h.type === "service" && h.sid === sid && h.node === node);
-    const off = "HA is turned off, or still turning back on, so it can't let go of it. Turn HA back on (Health check)";
-    if (haOffNow(await read())) return off;
+    const off = "HA is turned off, or still turning back on, so it can't let go of it. Turn HA back on (Health check), or wait a minute if it's turning on";
+    const first = await read();
+    if (haOffNow(first)) return off;
+    // HA has it on another node: it left the gone node by itself, so its entry stays (review 0.3.4 i M1).
+    const at = first.find((h) => h.type === "service" && h.sid === sid)?.node;
+    if (at && at !== node) return null;
     if ((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).some((x) => x.sid === sid)) await pve.delete<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session);
     const wait = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     const until = deps.now() + HA_LET_GO_MS;
@@ -675,7 +684,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const { node, plan: p } = r;
     const [kind, id] = [key.split(":")[0], key.slice(key.indexOf(":") + 1)];
     const liveNow = async () => {
-      const status = await pve.get<StatusEntry[]>("/cluster/status", t);
+      const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket);
       return status.filter((e) => e.type === "node" && e.online === 1).map((e) => e.name ?? "");
     };
     if (kind === "guest") {
@@ -691,8 +700,13 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
         const held = await letGo(session, sidOf(g), node);
         if (held) return held;
         // The wait can be long: checked again right before the move (review 0.3.4 h M2).
-        if ((await liveNow()).includes(node)) return `${node} is online again, so its guests' settings stay`;
+        const after = await liveNow();
+        if (after.includes(node)) return `${node} is online again, so its guests' settings stay. Discard puts ${g.name} back in HA`;
+        if (!after.includes(g.to)) return `${g.to} isn't online`;
       }
+      // Already on a live node (moved before, or HA brought it back itself): nothing to move (review 0.3.4 i M1).
+      const on = (await pve.get<{ vmid?: number; node?: string }[]>("/cluster/resources?type=vm", t)).find((x) => Number(x.vmid) === g.id)?.node;
+      if (on && on !== node && live.includes(on)) return null;
       const res = await deps.console(at, session, MOVE_LINE(node, g.to, g.type, g.id));
       return res.exitCode === 0 ? null : "its settings file didn't move";
     }
@@ -700,7 +714,13 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (kind === "ha-back") {
       const g = p.guests.find((x) => String(x.id) === id);
       if (!g?.ha) return "BossMox lost track of it";
-      return putBackInHa(pve, session, sidOf(g), stoppedCopy(g.ha));
+      // Started by the person meanwhile: its state goes back as it was, so HA doesn't stop it (review 0.3.4 i L1).
+      const now = (await pve.get<{ vmid?: number; status?: string }[]>("/cluster/resources?type=vm", t)).find((x) => Number(x.vmid) === g.id);
+      const failed = await putBackInHa(pve, session, sidOf(g), now?.status === "running" ? g.ha : stoppedCopy(g.ha));
+      if (failed) return failed;
+      // Put back where HA has it now, never on the gone node (review 0.3.4 i L3).
+      const status = await pve.get<HaStatus[]>("/cluster/ha/status/current", t);
+      return status.some((h) => h.type === "service" && h.sid === sidOf(g) && h.node === node) ? `HA still has it on ${node}` : null;
     }
     if (kind === "ha-out") {
       const g = p.guests.find((x) => String(x.id) === id);

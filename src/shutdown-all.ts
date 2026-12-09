@@ -51,6 +51,8 @@ export interface ShutdownDeps {
   busy(): string | null;
   /** The MAC addresses of BossMox's own network cards: the VM with one of them is BossMox. */
   macs(): Set<string>;
+  /** Why Start them again must wait (a stopped Remove holding guests out of HA), or null (review 0.3.4 h L6, i L2). */
+  restoreHeld?(): string | null;
   /** Nodes BossMox shut down or put in maintenance on purpose: they may be off. */
   offOnPurpose(ticket: string): Promise<Set<string>>;
   load(): ShutdownRecord | null;
@@ -759,6 +761,8 @@ export function createShutdownAll(deps: ShutdownDeps) {
     allowed(session);
     const r = record;
     if (!r || r.result === "started" || r.result === null) throw new HttpError(400, "There's nothing to start again.");
+    const held = deps.restoreHeld?.();
+    if (held) throw new HttpError(409, held);
     starting = true;
     let why: string | null;
     try {

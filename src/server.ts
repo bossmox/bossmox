@@ -639,8 +639,9 @@ const shutdownAll = createShutdownAll({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running() ?? removeNode.running() ?? removeNode.holdsHa();
+    return addNode.running() ?? removeNode.running();
   },
+  restoreHeld: () => removeNode.holdsHa(),
   macs: ownMacs,
   listHosts: () => config.pveUrls.map((u) => u.hostname),
   lookup: async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address),

@@ -169,7 +169,7 @@ export async function watchRemoveNode() {
         ? `<p class="meta">Only root@pam can finish it or set it aside.</p>${closeRow}`
         : j.result === "stopped"
           ? `<p class="loginerr">${esc(j.error ?? "")}</p>
-          <p class="meta">Finish checks again that ${esc(j.node)} is gone.${canDiscard ? ` If ${esc(j.node)} is back to stay, Discard sets this removal aside; what was done stays done. A guest whose settings already moved to another node stays there: don't start it while ${esc(j.node)} runs, or two copies could write the same disk.` : ""}</p>
+          <p class="meta">Finish checks again that ${esc(j.node)} is gone.${canDiscard ? ` If ${esc(j.node)} is back to stay, Discard sets this removal aside; what was done stays done, except that guests taken out of HA go back in. A guest whose settings already moved to another node stays there: don't start it while ${esc(j.node)} runs, or two copies could write the same disk.` : ""}</p>
           <label class="field restartname"><span>Type ${esc(j.node)} to confirm</span><input id="rmfinname" autocomplete="off" spellcheck="false"></label><p id="formerr" class="loginerr" hidden></p>
           <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${canDiscard ? `<button class="btn" data-rmdiscard="1">Discard</button>` : ""}<button class="btn danger" data-rmfinish="1">Finish</button></div>`
           : closeRow

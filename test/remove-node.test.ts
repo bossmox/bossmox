@@ -45,7 +45,7 @@ interface Opts {
   /** web (101, moves) and files (104, lost) are under HA, frozen on the gone node (lab 2026-12-09). */
   frozen?: boolean;
   /** HA never lets go of a guest whose entry was deleted. */
-  haHolds?: boolean;
+  haHolds?: boolean | string;
   /** The gone node is online again once backup, the last guest moved, is back in HA. */
   backAfterPutBack?: boolean;
   /** HA has a frozen guest on the gone node whose settings aren't there. */
@@ -110,7 +110,7 @@ function lab(o: Opts = {}) {
   if (o.pair) st.rules.push({ rule: "pair", type: "resource-affinity", affinity: "negative", resources: "vm:101,vm:107" } as (typeof st.rules)[0]);
   /** HA's manager, once per read: an entry deleted is let go of; one added is placed where its config is. */
   const crm = () => {
-    for (const [sid, v] of Object.entries(st.svc)) if (v.state === "deleting" && !o.haHolds) delete st.svc[sid];
+    for (const [sid, v] of Object.entries(st.svc)) if (v.state === "deleting" && !(o.haHolds === true || o.haHolds === sid)) delete st.svc[sid];
   };
   const whereIs = (id: string) =>
     Object.keys(st.files)
@@ -841,7 +841,7 @@ test("HA has a frozen guest on the node whose settings aren't there: refused, no
 test("a frozen guest with HA turned off: the plan says to turn HA back on, then remove", async () => {
   await assert.rejects(
     lab({ frozen: true, haDisarmed: true }).rn.plan(root, GONE),
-    /HA is turned off for the whole cluster, or still turning back on, so vm:101, vm:104, vm:107 can't be taken off bmx8-node4\. Turn HA back on first \(Health check\), then remove bmx8-node4\./,
+    /HA is turned off for the whole cluster, or still turning back on, so vm:101, vm:104, vm:107 can't be taken off bmx8-node4\. Turn HA back on first \(Health check\), or wait a minute if it's turning on, then remove bmx8-node4\./,
   );
 });
 
@@ -878,7 +878,7 @@ test("a lost guest is taken out of HA even when HA's status doesn't show it for 
   assert.ok(!st.ha.some((x) => x.sid === "vm:104"), "files is out of HA");
 });
 
-test("two frozen guests sharing a resource-affinity rule: it comes back once both are in HA, as Proxmox needs (lab 2026-12-09)", async () => {
+test("two frozen guests sharing a resource-affinity rule: each goes back in it", async () => {
   const { st, rn } = lab({ frozen: true, pair: true });
   const p = await rn.plan(root, GONE);
   await rn.start(root, p.token, GONE, {});
@@ -902,4 +902,62 @@ test("HA still turning back on: refused, and HA's wait reads again between tries
   await rn.start(root, p.token, GONE, {});
   await settle(rn);
   assert.ok(st.sleeps >= 20, `it waited between reads (${st.sleeps})`);
+});
+
+test("Discard with the node still gone puts a guest HA would start back stopped; with it back on, as it was (review 0.3.4 i H1)", async () => {
+  for (const back of [false, true]) {
+    const o = { frozen: true, haHolds: "vm:107" } as Parameters<typeof lab>[0] & {};
+    const { st, rn } = lab(o);
+    const p = await rn.plan(root, GONE);
+    await rn.start(root, p.token, GONE, {});
+    await settle(rn);
+    assert.match(rn.job()?.error ?? "", /backup \(107\).*HA hasn't let go/);
+    assert.ok(!st.ha.some((x) => x.sid === "vm:107"), "taken out of HA");
+    if (back) o.online = true;
+    await rn.discard(root, GONE);
+    assert.deepEqual(
+      st.ha.find((x) => x.sid === "vm:107"),
+      back ? { sid: "vm:107" } : { sid: "vm:107", state: "stopped" },
+      back ? "node back: as it was" : "node still gone: stopped",
+    );
+  }
+});
+
+test("a frozen guest HA has brought back to another node by itself keeps its HA entry, and isn't moved (review 0.3.4 i M1)", async () => {
+  const { st, rn } = lab({ frozen: true });
+  const p = await rn.plan(root, GONE);
+  await rn.start(root, p.token, GONE, {});
+  // The node came and went; HA fenced it and brought backup to node2.
+  st.files["/etc/pve/nodes/bmx8-node2/qemu-server/107.conf"] = st.files[`/etc/pve/nodes/${GONE}/qemu-server/107.conf`] as string;
+  delete st.files[`/etc/pve/nodes/${GONE}/qemu-server/107.conf`];
+  st.svc["vm:107"] = { node: "bmx8-node2", state: "started" };
+  await settle(rn);
+  assert.equal(rn.job()?.result, "removed", rn.job()?.error ?? "");
+  assert.ok(!st.deletes.includes("/cluster/ha/resources/vm%3A107"), "its entry wasn't deleted");
+  assert.equal(st.svc["vm:107"]?.state, "started");
+});
+
+test("signing out while HA lets go stops the step (review 0.3.4 h M4)", async () => {
+  const { st, rn, deps } = lab({ frozen: true, haHolds: true });
+  const p = await rn.plan(root, GONE);
+  const me = { ...root } as Session;
+  deps.sleep = async () => {
+    st.sleeps += 1;
+    if (st.sleeps === 3) (me as { ended?: boolean }).ended = true;
+  };
+  await rn.start(me, p.token, GONE, {});
+  await settle(rn);
+  assert.match(rn.job()?.error ?? "", /signed out while HA let go of it/);
+  assert.ok(st.sleeps < 10);
+});
+
+test("Discard skips a frozen guest deleted outside BossMox instead of jamming (review 0.3.4 i, Gemini M2)", async () => {
+  const { st, rn } = lab({ frozen: true, haHolds: "vm:107" });
+  const p = await rn.plan(root, GONE);
+  await rn.start(root, p.token, GONE, {});
+  await settle(rn);
+  delete st.files[`/etc/pve/nodes/${GONE}/qemu-server/107.conf`];
+  await rn.discard(root, GONE);
+  assert.equal(rn.job()?.result, "discarded");
+  assert.ok(!st.ha.some((x) => x.sid === "vm:107"));
 });
