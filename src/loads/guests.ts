@@ -1,6 +1,7 @@
 /** Reading guests: the overview every window starts from, and what a restore or a new guest can use. (ADR 0046: moved out of server.ts, given what it reads.) */
 
 import { installerLabel } from "../create.js";
+import { takesSnapshots } from "../hardware.js";
 import { type Guest, type Overview, type RawConfig, type RawResource, type RawSnapshot, buildOverview } from "../model.js";
 import { type Preferences, scheduleWarnings } from "../preferences.js";
 import type { PveClient } from "../pve.js";
@@ -17,6 +18,7 @@ export interface RawStorage {
   enabled?: number;
   avail?: number;
   shared?: number;
+  type?: string;
 }
 export const usable = (s: RawStorage) => s.active !== 0 && s.enabled !== 0;
 
@@ -72,7 +74,7 @@ export function createGuestsLoads(d: GuestsLoadDeps) {
     );
     return {
       nextId: String(nextId),
-      storages: disks.filter(usable).map((s) => ({ name: s.storage, freeGb: Math.round((s.avail ?? 0) / 1024 ** 3) })),
+      storages: disks.filter(usable).map((s) => ({ name: s.storage, freeGb: Math.round((s.avail ?? 0) / 1024 ** 3), shared: s.shared === 1, snapshots: takesSnapshots(kind, s.type ?? "") })),
       installers: files.flat().map((f) => ({ volid: f.volid, label: installerLabel(f.volid) })),
       mediaStorages: media.filter(usable).map((s) => s.storage),
       bridges: bridges.map((b) => b.iface),

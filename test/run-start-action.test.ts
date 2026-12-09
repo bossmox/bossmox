@@ -4,7 +4,7 @@ import { clusterActions } from "../src/actions/cluster.js";
 import type { Session } from "../src/auth.js";
 
 /** What run-start hands the run engine, with everything else stood in. */
-function start(body: Record<string, unknown>) {
+function start(body: Record<string, unknown>, adding: string | null = null, removing: string | null = null, shutting: string | null = null) {
   const calls: { kind: string; server: string; confirmed: boolean; only: string }[] = [];
   const roots: unknown[] = [];
   const jobs = {
@@ -14,7 +14,7 @@ function start(body: Record<string, unknown>) {
       return "run:1";
     },
   };
-  const action = clusterActions({ jobs } as never)["run-start"];
+  const action = clusterActions({ jobs, addNode: { running: () => adding }, removeNode: { running: () => removing }, shutdownAll: { running: () => shutting } } as never)["run-start"];
   assert.ok(action);
   const who = { username: "root@pam", ticket: "t" } as unknown as Session;
   return { calls, roots, done: Promise.resolve().then(() => action("n1", who, body, "1.2.3.4")) };
@@ -38,6 +38,24 @@ test("Upgrade this node is confirmed with the node's own name, not the cluster r
   assert.deepEqual(cluster.calls, [{ kind: "upgrade", server: "", confirmed: true, only: "" }], "Upgrade all nodes is unchanged");
 });
 
+test("a run doesn't start while a node is joining the cluster (R5, ADR 0047)", async () => {
+  const busy = start({ kind: "update", confirm: "confirm" }, "BossMox is adding bmx8-node4 to the cluster.");
+  await assert.rejects(busy.done, /adding bmx8-node4/);
+  assert.deepEqual(busy.calls, [], "the run was never asked for");
+});
+
+test("a run doesn't start while a node is being removed (R5, ADR 0048)", async () => {
+  const busy = start({ kind: "update", confirm: "confirm" }, null, "BossMox is removing bmx8-node4 from the cluster.");
+  await assert.rejects(busy.done, /removing bmx8-node4/);
+  assert.deepEqual(busy.calls, [], "the run was never asked for");
+});
+
+test("a run doesn't start while everything is shutting down or starting again (R5, ADR 0050)", async () => {
+  const busy = start({ kind: "update", confirm: "confirm" }, null, null, "BossMox is shutting everything down.");
+  await assert.rejects(busy.done, /shutting everything down/);
+  assert.deepEqual(busy.calls, [], "the run was never asked for");
+});
+
 test("one node only for an upgrade or an update (ADR 0045), and only a valid node name", async () => {
   const one = start({ kind: "update", only: "n2", confirm: "N2" });
   await one.done;
@@ -50,9 +68,12 @@ test("one node only for an upgrade or an update (ADR 0045), and only a valid nod
 
 test("a channel switch or update check waits for a run, an upgrade or a sources change (design rule R5)", async () => {
   const posts: string[] = [];
-  const make = (state: { run?: boolean; upgrading?: string | null; sources?: boolean }) =>
+  const make = (state: { run?: boolean; upgrading?: string | null; sources?: boolean; adding?: string; removing?: string; shutting?: string }) =>
     clusterActions({
       jobs: { currentRun: state.run ? { running: true } : null, runState: { starting: false } },
+      addNode: { running: () => state.adding ?? null },
+      removeNode: { running: () => state.removing ?? null },
+      shutdownAll: { running: () => state.shutting ?? null },
       nodeUpgrade: { running: () => state.upgrading ?? null },
       upgradeSources: { busy: () => state.sources ?? false },
       pve: {
@@ -68,6 +89,9 @@ test("a channel switch or update check waits for a run, an upgrade or a sources 
     [{ run: true }, /A run is going/],
     [{ upgrading: "n2" }, /n2 is being upgraded/],
     [{ sources: true }, /changing a node's update sources/],
+    [{ adding: "BossMox is adding bmx8-node4 to the cluster." }, /adding bmx8-node4/],
+    [{ removing: "BossMox is removing bmx8-node4 from the cluster." }, /removing bmx8-node4/],
+    [{ shutting: "BossMox is starting the cluster's guests again." }, /starting the cluster's guests again/],
   ] as const) {
     await assert.rejects(call(make(state), "check-updates"), why);
     await assert.rejects(call(make(state), "update-channel", { channel: "free" }), why);
@@ -117,6 +141,9 @@ test("Start again with a lower Keep free: one of the choices, the setting's own 
   const seen: (number | undefined)[] = [];
   const make = (canChange: boolean) =>
     clusterActions({
+      addNode: { running: () => null },
+      removeNode: { running: () => null },
+      shutdownAll: { running: () => null },
       pve: { get: async () => (canChange ? { "/": { "Sys.Modify": 1 } } : { "/": {} }) },
       jobs: {
         startRun: async (_s: Session, _k: string, _sv: string, _c: boolean, _ch: unknown, _o: string, keep?: number) => {
@@ -148,6 +175,9 @@ test("a run doesn't start while a node's update channel is being switched (R5, b
   let reads = 0;
   const actions = clusterActions({
     jobs: { currentRun: null, runState: { starting: false }, startRun: async () => "run:1" },
+    addNode: { running: () => null },
+    removeNode: { running: () => null },
+    shutdownAll: { running: () => null },
     nodeUpgrade: { running: () => null },
     upgradeSources: { busy: () => false },
     pve: {
@@ -200,11 +230,118 @@ test("Keep this address is confirmed with the VM it names and carries no address
 
 test("a plain restart isn't sent while a run or move is going (review 0.3.3 G M4)", async () => {
   const sent: string[] = [];
-  const action = clusterActions({ jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
+  const action = clusterActions({ clusterChanging: () => null, jobs: { busy: () => "BossMox is moving guests." }, pve: { post: async (p: string) => void sent.push(p) } } as never)["restart-server"];
   assert.ok(action);
   await assert.rejects(
     Promise.resolve().then(() => action("n1", { username: "root@pam" } as unknown as Session, { confirm: "reboot" })),
     /moving guests/,
   );
   assert.deepEqual(sent, []);
+});
+
+test("restarts, single moves, upgrades, HA and the tie-breaker wait while Add, Remove or Shut down everything runs (review 0.3.4 S M2)", async () => {
+  const sent: string[] = [];
+  const pve = { post: async (p: string) => void sent.push(p), get: async () => [] };
+  const actions = clusterActions({
+    clusterChanging: () => "BossMox is removing bmx8-node4 from the cluster.",
+    jobs: { busy: () => null },
+    pve,
+    ha: { protect: async () => sent.push("protect"), unprotect: async () => sent.push("unprotect"), recover: async () => sent.push("recover") },
+    upgradeFixes: { pin: async () => sent.push("pin"), lvm: async () => sent.push("lvm") },
+    upgradeSources: { busy: () => false, switchNode: async () => sent.push("sources"), undo: async () => sent.push("undo") },
+    tieBreaker: { prepare: async () => sent.push("tiebreaker") },
+  } as never);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  for (const [name, body] of [
+    ["restart-server", { confirm: "reboot" }],
+    ["move-guest", { guest: "101", type: "qemu", target: "n2", confirm: "101" }],
+    ["ha-protect", { id: 101 }],
+    ["ha-unprotect", { id: 101 }],
+    ["ha-recover", { id: 101 }],
+    ["upgrade-pin", { confirm: "n1" }],
+    ["upgrade-fix-lvm", { confirm: "x" }],
+    ["upgrade-sources", { confirm: "n1" }],
+    ["upgrade-sources-undo", { confirm: "n1" }],
+    ["tiebreaker-prepare", { address: "10.0.0.9", confirm: "10.0.0.9" }],
+  ] as const)
+    await assert.rejects(
+      Promise.resolve().then(() => actions[name]?.("n1", who, body)),
+      /removing bmx8-node4/,
+      name,
+    );
+  assert.deepEqual(sent, [], "nothing was done");
+});
+
+test("Add, Remove and Shut down everything don't start under a channel switch (review 0.3.4 G H6)", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  const started: string[] = [];
+  const actions = clusterActions({
+    jobs: { currentRun: null, runState: { starting: false } },
+    clusterChanging: () => null,
+    addNode: { running: () => null, join: async () => started.push("join") },
+    removeNode: { running: () => null, start: async () => started.push("remove"), finish: async () => started.push("finish") },
+    shutdownAll: { running: () => null, start: async () => started.push("shutdown"), finish: async () => started.push("sdfinish"), restore: async () => started.push("restore") },
+    nodeUpgrade: { running: () => null },
+    upgradeSources: { busy: () => false },
+    pve: {
+      get: async () => {
+        await held;
+        return [];
+      },
+      put: async () => null,
+      post: async () => null,
+    },
+  } as never);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const switching = Promise.resolve(actions["update-channel"]?.("n1", who, { channel: "free" })).catch(() => null);
+  await new Promise((r) => setImmediate(r));
+  for (const name of ["add-node-join", "remove-node-start", "remove-node-finish", "shutdown-start", "shutdown-finish", "shutdown-restore"])
+    await assert.rejects(
+      Promise.resolve().then(() => actions[name]?.("n1", who, {})),
+      /switching a node's update channel/,
+      name,
+    );
+  assert.deepEqual(started, []);
+  release();
+  await switching;
+});
+
+test("Turn HA back on: root@pam, confirmed, and not while a shutdown record waits for Start them again (review 0.3.4 F L12)", async () => {
+  const sent: string[] = [];
+  let record: unknown = null;
+  let away: string[] = [];
+  let busy: string | null = null;
+  const actions = clusterActions({
+    clusterChanging: () => null,
+    jobs: { currentRun: null, runState: { starting: false }, busy: () => busy },
+    addNode: { running: () => null },
+    removeNode: { running: () => null },
+    nodeUpgrade: { running: () => null },
+    upgradeSources: { busy: () => false },
+    shutdownAll: { job: () => record, running: () => null, away: async () => away },
+    pve: { post: async (p: string) => void sent.push(p) },
+    audit: () => {},
+  } as never);
+  const root = { username: "root@pam", ticket: "t" } as unknown as Session;
+  const arm = (who: Session, body: Record<string, unknown>) => Promise.resolve().then(() => actions["ha-arm"]?.("n1", who, body));
+  await assert.rejects(arm({ username: "admin@pve" } as unknown as Session, { confirm: "arm" }), /root@pam/);
+  await assert.rejects(arm(root, {}), /wasn't confirmed/);
+  record = { result: "off" };
+  await assert.rejects(arm(root, { confirm: "arm" }), /Start them again/);
+  assert.deepEqual(sent, []);
+  // A node that isn't coming back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
+  away = ["n3"];
+  await arm(root, { confirm: "arm" });
+  assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
+  sent.length = 0;
+  away = [];
+  record = null;
+  busy = "BossMox is moving guests off n2.";
+  await assert.rejects(arm(root, { confirm: "arm" }), /moving guests off n2/);
+  busy = null;
+  await arm(root, { confirm: "arm" });
+  assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
 });

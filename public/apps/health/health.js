@@ -84,6 +84,16 @@ function healthFix(f) {
       return b(`data-leftover="1"`);
     case "ha-recover":
       return b(`data-harecover="${f.vmids[0]}" data-hanode="${esc(f.node)}"`);
+    case "node-list":
+      return b(`data-nodelist="${esc(f.node)}"`);
+    case "node-list-drop":
+      return b(`data-nodedrop="${esc(f.address)}"`);
+    case "remove-finish":
+      return b(`data-rmwatch="1"`);
+    case "shutdown-watch":
+      return b(`data-sdwatch="1"`);
+    case "ha-arm":
+      return b(`data-haarm="1"`);
     default:
       return "";
   }

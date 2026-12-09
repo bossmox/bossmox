@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { snapshotFix, addDiskForm, addNicForm, bootDisk, growForm, pickAddresses, readDisks, readNics, removeDiskForm, removeNicForm } from "../src/hardware.js";
+import {
+  snapshotFix,
+  addDiskForm,
+  addNicForm,
+  bootDisk,
+  growForm,
+  moveDiskForm,
+  pickAddresses,
+  readDisks,
+  readNics,
+  removeDiskForm,
+  removeNicForm,
+  snapshotMoves,
+  takesSnapshots,
+} from "../src/hardware.js";
 
 const vm = {
   boot: "order=scsi0;ide2",
@@ -163,4 +177,33 @@ test("an older VM's boot disk is protected too: legacy bootdisk, or the first di
   const bare = { scsi1: "local-lvm:vm-2-disk-1,size=8G", scsi0: "local-lvm:vm-2-disk-0,size=32G", sata0: "local-lvm:vm-2-disk-2,size=8G" };
   assert.equal(bootDisk("qemu", bare), "scsi0", "nothing says, so the first disk is the one it boots");
   assert.equal(bootDisk("qemu", { boot: "order=net0", scsi0: "local-lvm:vm-3-disk-0" }), "", "a boot order without a disk means network boot");
+});
+
+test("move a disk: the form Proxmox takes, and its refusals said first (ADR 0049)", () => {
+  const GB = 1024 ** 3;
+  const lvm = { storage: "ISCSI_SHARE", type: "lvm", active: 1, enabled: 1, avail: 40 * GB };
+  const dir = { storage: "nas", type: "nfs", active: 1, enabled: 1, avail: 400 * GB };
+  const idle = { running: false, snapshots: 0 };
+  assert.deepEqual(moveDiskForm("qemu", vm, "scsi1", lvm, { running: true, snapshots: 0 }), { disk: "scsi1", storage: "ISCSI_SHARE", delete: "1" }, "a running VM moves live");
+  assert.deepEqual(moveDiskForm("qemu", vm, "scsi0", dir, idle), { disk: "scsi0", storage: "nas", delete: "1", format: "qcow2" }, "a folder or share gets qcow2, so snapshots work");
+  assert.deepEqual(moveDiskForm("lxc", ct, "mp0", lvm, idle), { volume: "mp0", storage: "ISCSI_SHARE", delete: "1" });
+  const refused = (fn: () => unknown, words: RegExp) => assert.throws(fn, (e: Error) => words.test(e.message));
+  refused(() => moveDiskForm("lxc", ct, "rootfs", lvm, { running: true, snapshots: 0 }), /Shut the container down first/);
+  refused(() => moveDiskForm("qemu", vm, "scsi0", lvm, { running: false, snapshots: 2 }), /has snapshots/);
+  refused(() => moveDiskForm("qemu", vm, "scsi0", { ...lvm, avail: 10 * GB }, idle), /10 GB free, and the disk is 32 GB/);
+  refused(() => moveDiskForm("qemu", vm, "scsi0", { ...lvm, storage: "local" }, idle), /already on local/);
+  refused(() => moveDiskForm("qemu", vm, "scsi0", undefined, idle), /isn't on this guest's node/);
+  refused(() => moveDiskForm("qemu", vm, "scsi0", { ...lvm, active: 0 }, idle), /isn't available on this node/);
+  refused(() => moveDiskForm("qemu", vm, "ide2", lvm, idle), /doesn't exist/);
+  refused(() => moveDiskForm("qemu", vm, "net0", lvm, idle), /doesn't exist/);
+  refused(() => moveDiskForm("lxc", { rootfs: "local:200/a.raw,size=8G", mp1: "/srv/data,mp=/data" }, "mp1", lvm, idle), /folder on the node itself/);
+});
+
+test("move a disk for snapshots: only the disks on storage that can't take them (ADR 0049)", () => {
+  assert.equal(takesSnapshots("qemu", "dir"), true, "a VM's disk on a folder is made qcow2");
+  assert.equal(takesSnapshots("lxc", "dir"), false);
+  assert.equal(takesSnapshots("lxc", "lvmthin"), true);
+  assert.equal(takesSnapshots("qemu", "lvm"), false);
+  assert.deepEqual(snapshotMoves("qemu", vm, { local: "dir", "local-lvm": "lvm" }), ["scsi1"]);
+  assert.deepEqual(snapshotMoves("lxc", ct, { local: "dir" }), ["rootfs", "mp0"]);
 });

@@ -1,6 +1,6 @@
 {
   "name": "bossmox",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "BossMox: management app for Proxmox Virtual Environment",
   "license": "AGPL-3.0-only",
@@ -25,6 +25,6 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "ws": "8.22.1"
+    "ws": "8.23.1"
   }
 }

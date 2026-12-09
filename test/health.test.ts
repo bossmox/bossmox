@@ -272,3 +272,58 @@ test("BossMox's address: Keep this address offered only where it can work, and g
   assert.match(at({ state: "container" }).detail, /only offered for the VM install/);
   assert.equal(by(buildHealth({ ...base(), ownDhcp: false }), "own-address")!.status, "ok");
 });
+
+test("a cluster node missing from BossMox's node list: one item each, with Add as its fix (ADR 0047)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("unlisted-")).length, 0);
+  const checks = buildHealth({ ...base(), unlisted: [{ name: "pve-node4", address: "10.0.0.4" }] });
+  const item = by(checks, "unlisted-pve-node4");
+  assert.equal(item?.status, "warn");
+  assert.match(item?.detail ?? "", /pve-node4 \(10\.0\.0\.4\) is in the cluster/);
+  assert.deepEqual(item?.fix, { kind: "node-list", label: "Add pve-node4", node: "pve-node4" });
+});
+
+test("a node list address no node has, and a removal stopped part way: an item each, with its fix (ADR 0048)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("stray-") || c.id === "remove-stopped").length, 0);
+  const checks = buildHealth({ ...base(), strays: ["10.0.30.249"], removeStopped: { node: "bmx8-node4", error: "Remove bmx8-node4's folder: it failed." } });
+  const stray = by(checks, "stray-10.0.30.249");
+  assert.equal(stray?.status, "warn");
+  assert.deepEqual(stray?.fix, { kind: "node-list-drop", label: "Take 10.0.30.249 out", address: "10.0.30.249" });
+  const stopped = by(checks, "remove-stopped");
+  assert.equal(stopped?.title, "Removing bmx8-node4 stopped part way");
+  assert.deepEqual(stopped?.fix, { kind: "remove-finish", label: "Finish", node: "bmx8-node4" });
+});
+
+test("Shut down everything: the cluster off waiting for Start them again, or stopped part way (ADR 0050)", () => {
+  assert.equal(buildHealth(base()).filter((c) => c.id.startsWith("shutdown-")).length, 0);
+  const at = Date.UTC(2026, 11, 9, 18, 2);
+  const off = by(buildHealth({ ...base(), shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 14, error: "" } }), "shutdown-off");
+  assert.equal(off?.title, "The cluster was shut down by root@pam on 2026-12-09 18:02 UTC");
+  assert.match(off?.detail ?? "", /^14 guests were running\. Start them again/);
+  assert.deepEqual(off?.fix, { kind: "shutdown-watch", label: "Start them again" });
+  const stopped = by(buildHealth({ ...base(), shutdown: { result: "stopped", phase: "restore", by: "root@pam", at, running: 1, error: "Start web: web didn't start." } }), "shutdown-stopped");
+  assert.equal(stopped?.title, "Starting everything again stopped part way");
+  assert.equal(stopped?.detail, "Start web: web didn't start.");
+  assert.deepEqual(stopped?.fix, { kind: "shutdown-watch", label: "See what's left" });
+});
+
+test("HA turned off for the whole cluster with no shutdown record: shown, with Turn HA back on (review 0.3.4 F L12)", () => {
+  const off = by(buildHealth({ ...base(), haDisarmed: true }), "ha-disarmed");
+  assert.equal(off?.title, "HA is turned off for the whole cluster");
+  assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
+  const at = Date.UTC(2026, 11, 9);
+  assert.equal(
+    by(buildHealth({ ...base(), haDisarmed: true, shutdown: { result: "off", phase: "shutdown", by: "root@pam", at, running: 1, error: "" } }), "ha-disarmed"),
+    undefined,
+    "Start them again turns it on",
+  );
+});
+
+test("HA off with a shutdown record and a node that isn't back: Turn HA back on, and no guest count for other accounts (review 0.3.4 round 2)", () => {
+  const at = Date.UTC(2026, 11, 9);
+  const shutdown = { result: "off" as const, phase: "shutdown" as const, by: "someone else", at, running: -1, error: "", away: ["n3"] };
+  const off = by(buildHealth({ ...base(), haDisarmed: true, shutdown }), "ha-disarmed");
+  assert.equal(off?.title, "HA is turned off, and n3 isn't back yet");
+  assert.equal(off?.status, "warn", "nodes are away for a while in every power-on");
+  assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
+  assert.match(by(buildHealth({ ...base(), shutdown }), "shutdown-off")?.detail ?? "", /^Start them again/);
+});

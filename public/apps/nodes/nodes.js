@@ -133,7 +133,11 @@ export function renderServers() {
     <span class="dot ${n.online ? "running" : "warn"}"></span><b>${esc(n.name)}</b><small>${n.online ? `${n.cpuPct}% busy, ${n.memPct}% memory` : "Offline"}</small></button>`,
     )
     .join("");
-  list.innerHTML = rows + rolling;
+  // Add a node (ADR 0047): root@pam only, and a cluster only; the server checks both and says why.
+  const add = `<button class="btn rollbtn" data-addnode="1">Add a node</button>`;
+  // Shut down everything (ADR 0050): root@pam only; the server checks and says why. It also opens Start them again.
+  const off = `<button class="btn rollbtn" data-shutall="1">Shut down everything</button>`;
+  list.innerHTML = rows + rolling + add + off;
   if (my.serverTab === "overview") renderServerDetail();
 }
 
@@ -229,7 +233,7 @@ export function renderServerDetail() {
   box.innerHTML = `
     <div class="head"><div><h2>${esc(my.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
-      <div class="actions"><button class="btn" data-nodeconsole="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(my.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${knownMoves()?.down?.[my.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(my.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(my.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}</div></div>
+      <div class="actions"><button class="btn" data-nodeconsole="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(my.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${knownMoves()?.down?.[my.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(my.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(my.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}${node && !node.online ? `<button class="btn danger" data-rmnode="${esc(my.server)}">Remove from the cluster</button>` : ""}</div></div>
     ${downLine(my.server)}${leftOffLine(my.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],

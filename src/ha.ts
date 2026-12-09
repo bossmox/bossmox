@@ -12,12 +12,15 @@ import { tieBreakerVotes, type RawTask } from "./server-detail.js";
 
 export interface HaProblem {
   text: string;
-  /** A fix BossMox already has: take the disc out. */
-  fix?: "eject";
+  /** A fix BossMox already has: take the disc out, or move the disk to storage every node shares (ADR 0049). */
+  fix?: "eject" | "move";
+  /** The disk to move, for the move fix. */
+  slot?: string;
 }
 
 const QEMU_DISK = /^(scsi|virtio|sata|ide)\d+$|^(efidisk|tpmstate)0$/;
 const LXC_DISK = /^rootfs$|^mp\d+$/;
+const MOVABLE = /^(scsi|virtio|sata|ide)\d+$|^rootfs$|^mp\d+$/;
 
 /** Every disk and disc must be on storage every node can reach; a disc on a node's own storage can be ejected. */
 export function diskProblems(type: "qemu" | "lxc", config: RawConfig, shared: Set<string>, node: string): HaProblem[] {
@@ -36,7 +39,11 @@ export function diskProblems(type: "qemu" | "lxc", config: RawConfig, shared: Se
     const storage = vol.split(":")[0] as string;
     if (shared.has(storage)) continue;
     if (cdrom) out.push({ text: `The disc ${vol.split(/[:/]/).pop()} is on ${storage}, which only ${node} has. Take it out first.`, fix: "eject" });
-    else out.push({ text: `Its disk ${slot} is on ${storage}, which only ${node} has. HA needs every disk on storage all the nodes share.` });
+    else {
+      const text = `Its disk ${slot} is on ${storage}, which only ${node} has. HA needs every disk on storage all the nodes share.`;
+      // Firmware and TPM disks aren't on the Hardware tab, so only ordinary disks get the button.
+      out.push(MOVABLE.test(slot) ? { text, fix: "move", slot } : { text });
+    }
   }
   return out;
 }

@@ -191,6 +191,7 @@ test("a single Move is refused while HA is still moving that guest, before anyth
       },
     },
     jobs: { followSingleMove: () => "bossmox-move-1" },
+    clusterChanging: () => null,
   };
   const move = clusterActions(c as never)["move-guest"];
   assert.ok(move);
@@ -259,6 +260,7 @@ test("a single Move goes ahead when HA's status can't be read, but not with a lo
       },
     },
     jobs: { followSingleMove: (_s: unknown, _f: string, _m: unknown, upid: string) => upid },
+    clusterChanging: () => null,
   };
   const move = clusterActions(c as never)["move-guest"];
   assert.ok(move);

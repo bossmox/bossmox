@@ -41,6 +41,7 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     overview,
     pve,
     snapshotFixFor,
+    snapshotMovesFor,
     updateView,
     viewerOf,
     help,
@@ -109,6 +110,29 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const job = c.heartbeat.job();
       // Who started it is a username; only that person sees it (review 2, S6).
       return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+    },
+    // Add a node's progress (ADR 0047), and cluster nodes missing from BossMox's node list (for Health check).
+    "/api/add-node": async (_route, session, _params, _req, res) => {
+      const job = c.addNode.job();
+      // The steps name addresses and the node list: root@pam only, like the other two (R11, review 0.3.4 S L1).
+      if (session.username !== "root@pam") return json(res, 200, { job: job && { node: job.node, running: job.running, result: job.result }, unlisted: [] });
+      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
+    },
+    // Remove from the cluster's progress (ADR 0048). What was on the node is shown to root@pam only (R11).
+    "/api/remove-node": async (_route, session, _params, _req, res) => {
+      const job = c.removeNode.job();
+      if (!job) return json(res, 200, { job: null });
+      if (session.username !== "root@pam") return json(res, 200, { job: { node: job.node, running: job.running, result: job.result } });
+      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+    },
+    // Shut down everything's progress and record (ADR 0050). The guests and steps are shown to root@pam only (R11).
+    "/api/shutdown": async (_route, session, _params, _req, res) => {
+      const job = c.shutdownAll.job();
+      if (!job) return json(res, 200, { job: null });
+      const brief = { running: job.running, result: job.result, phase: job.phase, by: job.by === session.username ? job.by : "Someone else", startedAt: job.startedAt };
+      if (session.username !== "root@pam") return json(res, 200, { job: brief });
+      const waiting = job.result === "off" || job.result === "stopped" ? await c.shutdownAll.waitingFor(session).catch((err: Error) => err.message) : null;
+      return json(res, 200, { job: { ...job, ...brief }, waiting });
     },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });
@@ -246,8 +270,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const { path } = guestPath(name, { guest: params.get("guest"), type: params.get("type") });
       const feature = await pve.get<{ hasFeature?: number }>(`${path}/feature?feature=snapshot`, session.ticket);
-      if (feature.hasFeature === 1 || params.get("type") !== "qemu") return json(res, 200, { supported: feature.hasFeature === 1, fix: [] });
-      return json(res, 200, { supported: false, fix: await snapshotFixFor(name, path, session.ticket) });
+      if (feature.hasFeature === 1) return json(res, 200, { supported: true, fix: [], move: [] });
+      const fix = params.get("type") === "qemu" ? await snapshotFixFor(name, path, session.ticket) : [];
+      // Converting in place isn't enough: offer moving the disks that sit on storage that can't snapshot (ADR 0049).
+      return json(res, 200, { supported: false, fix, move: fix.length ? [] : await snapshotMovesFor(name, path, params.get("type") === "lxc" ? "lxc" : "qemu", session.ticket) });
     },
     "/api/reboot-plan": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";

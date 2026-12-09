@@ -97,10 +97,12 @@ export interface JobsContext {
   upgrade?: Pick<RunUpgrade, "plan" | "run">;
   /** A node being upgraded on its own, outside a run: runs and moves wait for it (it may restart that node). */
   upgrading?: () => string | null;
+  /** Add, Remove or Shut down everything going: runs, moves, maintenance and restarts wait for it (R5, review 0.3.4 S M2). */
+  changing?: () => string | null;
 }
 
 /** The MAC addresses of this BossMox's own network cards: the VM that has one of them is BossMox itself. */
-function ownMacs(): Set<string> {
+export function ownMacs(): Set<string> {
   return new Set(
     Object.values(networkInterfaces())
       .flat()
@@ -709,6 +711,8 @@ export function createJobs(ctx: JobsContext) {
   function notWhileUpgrading() {
     const node = ctx.upgrading?.();
     if (node) throw new HttpError(409, `BossMox is upgrading ${node} to a new Proxmox VE version. Wait for that to finish.`);
+    const changing = ctx.changing?.();
+    if (changing) throw new HttpError(409, `${changing} Wait for that to finish.`);
   }
 
   /** A run or a move that's going, in words, or null: the one-node upgrade waits for either (it restarts a node). */
@@ -1414,6 +1418,13 @@ export function createJobs(ctx: JobsContext) {
     readNetCheck,
     batchFor,
     downOnPurpose,
+    /** A removed node's records (guests away from it, down on purpose, left off) go with it (ADR 0048). */
+    forgetNode: (node: string) => {
+      delete moveRecord.away[node];
+      if (moveRecord.down) delete moveRecord.down[node];
+      if (moveRecord.leftOff) delete moveRecord.leftOff[node];
+      saveMoveRecord();
+    },
     haMaintenance,
     startMaintenance,
     endMaintenance,

@@ -35,9 +35,16 @@ export interface Fix {
     | "ha-policy"
     | "leftover"
     | "ha-recover"
-    | "keep-address";
+    | "keep-address"
+    | "node-list"
+    | "node-list-drop"
+    | "remove-finish"
+    | "shutdown-watch"
+    | "ha-arm";
   label: string;
   node?: string;
+  /** node-list-drop: the address to take out. */
+  address?: string;
   channel?: string;
   vmids?: number[];
   /** The leftover disks a Remove offers, each named so the person sees exactly what goes. */
@@ -84,6 +91,16 @@ export interface HealthInput {
   linkMissing?: string[];
   /** Days left on BossMox's own certificate. */
   certDaysLeft?: number | null;
+  /** Cluster nodes BossMox's node list doesn't have (ADR 0047): added in Proxmox, or a join BossMox didn't finish listing. */
+  unlisted?: { name: string; address: string }[];
+  /** Addresses in BossMox's node list no cluster node has, where nothing answers (ADR 0048). */
+  strays?: string[];
+  /** A Remove from the cluster that stopped part way. */
+  removeStopped?: { node: string; error: string } | null;
+  /** Shut down everything (ADR 0050): off and waiting for Start them again, or stopped part way. */
+  shutdown?: { result: "off" | "stopped"; phase: "shutdown" | "restore"; by: string; at: number; running: number; error: string; away?: string[] } | null;
+  /** HA turned off for the whole cluster (disarm-ha). */
+  haDisarmed?: boolean;
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
   versions?: { node: string; version: string }[];
   /** Today, for end-of-life dates; tests pass a fixed one. */
@@ -276,6 +293,73 @@ export function buildHealth(h: HealthInput): Check[] {
       title: "Some nodes can't send alerts to BossMox for email",
       detail: `${h.linkMissing.join(", ")} ${h.linkMissing.length === 1 ? "hasn't" : "haven't"} been given BossMox's certificate, so ${h.linkMissing.length === 1 ? "its" : "their"} alerts can't reach it. In Settings, choose Change under Alerts and save again as root@pam.`,
       fix: { kind: "settings" as const, label: "Open Settings" },
+    });
+  for (const n of h.unlisted ?? [])
+    add({
+      id: `unlisted-${n.name}`,
+      group: "Nodes",
+      status: "warn",
+      title: `BossMox doesn't use ${n.name} to reach Proxmox`,
+      detail: `${n.name} (${n.address}) is in the cluster, but not in BossMox's node list, so BossMox can't turn to it when the nodes it does list are down.`,
+      fix: { kind: "node-list" as const, label: `Add ${n.name}`, node: n.name },
+    });
+  for (const a of h.strays ?? [])
+    add({
+      id: `stray-${a}`,
+      group: "Nodes",
+      status: "warn",
+      title: `BossMox's node list has ${a}, which no node has`,
+      detail: `Nothing answers at ${a} and no cluster node uses it: most likely a node that was removed. BossMox keeps trying it when other nodes are slow to answer.`,
+      fix: { kind: "node-list-drop" as const, label: `Take ${a} out`, address: a },
+    });
+  if (h.removeStopped)
+    add({
+      id: "remove-stopped",
+      group: "Nodes",
+      status: "warn",
+      title: `Removing ${h.removeStopped.node} stopped part way`,
+      detail: h.removeStopped.error,
+      fix: { kind: "remove-finish" as const, label: "Finish", node: h.removeStopped.node },
+    });
+  if (h.shutdown?.result === "off")
+    add({
+      id: "shutdown-off",
+      group: "Nodes",
+      status: "warn",
+      title: `The cluster was shut down by ${h.shutdown.by} on ${new Date(h.shutdown.at).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+      // -1: not said to accounts other than root@pam.
+      detail: `${h.shutdown.running < 0 ? "" : `${h.shutdown.running} guest${h.shutdown.running === 1 ? " was" : "s were"} running. `}Start them again turns HA back on, puts BossMox back where it was and starts what was running.`,
+      fix: { kind: "shutdown-watch" as const, label: "Start them again" },
+    });
+  if (h.shutdown?.result === "stopped")
+    add({
+      id: "shutdown-stopped",
+      group: "Nodes",
+      status: "warn",
+      title: h.shutdown.phase === "restore" ? "Starting everything again stopped part way" : "Shutting everything down stopped part way",
+      detail: h.shutdown.error,
+      fix: { kind: "shutdown-watch" as const, label: "See what's left" },
+    });
+  // Turned off with no shutdown record to put it back (review 0.3.4 F L12): with one, Start them again does it.
+  // Or with one, when a node isn't back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
+  if (h.haDisarmed && h.shutdown?.away?.length)
+    add({
+      id: "ha-disarmed",
+      group: "Nodes",
+      // A warning: during a normal power-on nodes are away for a while (review 0.3.4 round 3).
+      status: "warn",
+      title: `HA is turned off, and ${h.shutdown.away.join(", ")}${h.shutdown.away.length > 1 ? " aren't" : " isn't"} back yet`,
+      detail: `If ${h.shutdown.away.length > 1 ? "one is" : "it's"} gone for good, turn HA back on, then remove it (Nodes → Remove from the cluster): Remove moves its guests to the other nodes, stopped. Then Start them again starts them.`,
+      fix: { kind: "ha-arm" as const, label: "Turn HA back on" },
+    });
+  else if (h.haDisarmed && !h.shutdown)
+    add({
+      id: "ha-disarmed",
+      group: "Nodes",
+      status: "bad",
+      title: "HA is turned off for the whole cluster",
+      detail: "No guest is restarted or moved if its node fails, until HA is turned back on.",
+      fix: { kind: "ha-arm" as const, label: "Turn HA back on" },
     });
   if (h.certDaysLeft !== undefined && h.certDaysLeft !== null && h.certDaysLeft < 30)
     add({

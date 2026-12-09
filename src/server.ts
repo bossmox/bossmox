@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
@@ -10,15 +11,21 @@ import { Terminals, type TermProxy } from "./terminal.js";
 import type { RawConfig, RawResource } from "./model.js";
 import { FILE_STORAGE } from "./create.js";
 import { hostIsValid, StorageError } from "./storage.js";
-import { pickAddresses, snapshotFix, HardwareError } from "./hardware.js";
+import { pickAddresses, snapshotFix, snapshotMoves, HardwareError } from "./hardware.js";
 import { networkInterfaces } from "node:os";
 import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
 import { buildHealth, type HealthInput } from "./health.js";
 import { canChangeCluster, preferencesPath, readPreferences, type Preferences } from "./preferences.js";
-import { settingsPath } from "./settings.js";
+import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
+import { createAddNode } from "./add-node.js";
+import { createRemoveNode, keepLostIn, readRemoveRecord } from "./remove-node.js";
+import { createShutdownAll, readShutdownRecord } from "./shutdown-all.js";
+import { writeJsonAtomic } from "./json-file.js";
+import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
+import tls from "node:tls";
 import { movesPath } from "./moves.js";
-import { createJobs } from "./jobs.js";
+import { createJobs, ownMacs } from "./jobs.js";
 import { props } from "./recommended.js";
 import { runsPath } from "./run.js";
 import { pageModules } from "./page-files.js";
@@ -120,7 +127,22 @@ sessions.onEnd = (session) => {
 // A move job keeps its person's Proxmox login renewed, like an open console does.
 // So does a one-node upgrade: it carries on after its person signs out, like a run's node under way, and must not fail
 // part way because nobody kept the login fresh.
-sessions.isBusy = (session) => terminals.hasOpen(session) || session === jobs.moveJob.session || session === jobs.runState.session || session === nodeUpgrade.session();
+sessions.isBusy = (session) =>
+  terminals.hasOpen(session) ||
+  session === jobs.moveJob.session ||
+  session === jobs.runState.session ||
+  session === nodeUpgrade.session() ||
+  // Add, Remove and Shut down everything keep working with the page closed (review 0.3.4 G M3).
+  session === addNode.session() ||
+  session === removeNode.session() ||
+  session === shutdownAll.session();
+/**
+ * Add, Remove or Shut down everything going, in words, or null. Every other action that changes the cluster refuses
+ * while one is (R5 both ways, review 0.3.4 S M2); those three check the others themselves.
+ */
+function clusterChanging(): string | null {
+  return addNode.running() ?? removeNode.running() ?? shutdownAll.running();
+}
 setInterval(() => void sessions.tick().catch((err: Error) => console.error("Session check failed:", err.message)), 60 * 1000).unref();
 const secureCookie = Boolean(config.tls) || config.behindProxy;
 // The __Host- prefix stops a sibling site or another port from setting this cookie over the real one.
@@ -215,7 +237,8 @@ const ha = createHa({
     if (jobs.currentRun?.running || jobs.runState.starting) return "A run";
     if (jobs.moveRecord.job?.running || jobs.moveJob.starting) return "A move";
     const node = nodeUpgrade.running();
-    return node ? `The upgrade of ${node}` : null;
+    if (node) return `The upgrade of ${node}`;
+    return clusterChanging();
   },
 });
 
@@ -235,6 +258,7 @@ const jobs = createJobs({
   upgrade: { plan: (s) => runUpgrade.plan(s), run: (s, n) => runUpgrade.run(s, n) },
   // Called only once someone acts, after nodeUpgrade below exists.
   upgrading: () => nodeUpgrade.running(),
+  changing: () => clusterChanging(),
 });
 
 /** Checks GitHub for a newer BossMox every 6 hours while it's on (ADR 0019). A copy with no version never checks. */
@@ -265,7 +289,7 @@ const nodeUpgrade = createNodeUpgrade({
   reboot: (session, node) => rebootAndWait(pve, session, node),
   sources: upgradeSources,
   audit: (event, who, detail) => audit(event, who, "settings", detail),
-  busy: () => jobs.busy(),
+  busy: () => jobs.busy() ?? clusterChanging(),
 });
 const runUpgrade = createRunUpgrade({ pve, sources: upgradeSources, nodes: nodeUpgrade, ready: () => upgradeReady.view() });
 updates.start();
@@ -392,7 +416,7 @@ async function loadHealth(session: Session) {
   const data = await overview(session);
   const online = data.nodes.filter((n) => n.online).map((n) => n.name);
   const weekAgo = Date.now() / 1000 - 7 * 86400;
-  const [status, nodeConfig, qdevice, backupJobs, tasks, details, maps, network, options, haResources, leftover, heartbeatView, alertsView] = await Promise.all([
+  const [status, nodeConfig, qdevice, backupJobs, tasks, details, maps, network, options, haResources, leftover, haArmed, heartbeatView, alertsView] = await Promise.all([
     pve.get<{ type?: string; quorate?: number }[]>("/cluster/status", t).catch(() => []),
     pve.get<{ node?: string; quorum_votes?: string | number }[]>("/cluster/config/nodes", t).catch(() => []),
     pve.get<Record<string, unknown>>("/cluster/config/qdevice", t).catch(() => ({})),
@@ -410,6 +434,10 @@ async function loadHealth(session: Session) {
     pve.get<Record<string, unknown>>("/cluster/options", t).catch((): Record<string, unknown> => ({})),
     pve.get<{ sid?: string }[]>("/cluster/ha/resources", t).catch(() => []),
     leftoverDisks(data.vms, t),
+    pve
+      .get<{ type?: string; "armed-state"?: string }[]>("/cluster/ha/status/current", t)
+      .then((all) => all.find((x) => x.type === "fencing")?.["armed-state"] ?? null)
+      .catch(() => null),
     heartbeat.view(session).catch(() => null),
     alerts.view(session).catch(() => null),
   ]);
@@ -435,6 +463,32 @@ async function loadHealth(session: Session) {
         : null),
     linkMissing: alertsView?.kind === "email" ? alertLink.missing(data.nodes.map((n) => n.name)) : [],
     certDaysLeft: certDaysLeft(),
+    // Fixed by root@pam only, and they name node addresses (review 0.3.4 G M2).
+    unlisted: session.username === "root@pam" ? await addNode.unlisted(session).catch(() => []) : [],
+    strays: session.username === "root@pam" ? await removeNode.strays(session).catch(() => []) : [],
+    // The step's own words name guests, nodes and volumes: root sees them, other accounts only the state (review 0.3.4 S L2).
+    removeStopped: (() => {
+      const r = removeNode.job();
+      return r?.result === "stopped" ? { node: r.node, error: session.username === "root@pam" ? (r.error ?? "") : "" } : null;
+    })(),
+    shutdown: (() => {
+      const r = shutdownAll.job();
+      if (r?.result !== "off" && r?.result !== "stopped") return null;
+      const root = session.username === "root@pam";
+      // Other accounts see that it happened, not who did it or what ran (review 0.3.4 round 2), as /api/shutdown shows them.
+      return {
+        result: r.result,
+        phase: r.phase,
+        by: root || r.by === session.username ? r.by : "someone else",
+        at: r.startedAt,
+        running: root ? r.plan.guests.filter((g) => g.running).length : -1,
+        error: root ? (r.error ?? "") : "",
+        // root@pam only: it comes with a root-only fix (review 0.3.4 round 3).
+        away: root ? r.plan.nodes.filter((n) => data.nodes.some((x) => x.name === n && !x.online)) : [],
+      };
+    })(),
+    // Not while Shut down everything runs: it turned HA off on purpose (review 0.3.4 round 2).
+    haDisarmed: !shutdownAll.running() && (haArmed === "disarmed" || haArmed === "disarming"),
     versions: details.flatMap((d) => (d?.summary && d.summary.proxmoxVersion !== "Unknown" ? [{ node: d.name, version: d.summary.proxmoxVersion }] : [])),
     channels: details.flatMap((d) => (d?.channel ? [{ node: d.name, ...d.channel }] : [])),
     updates: details.flatMap((d) => (d?.updates ? [{ node: d.name, total: d.updates.total }] : [])),
@@ -483,16 +537,130 @@ async function snapshotFixFor(node: string, path: string, ticket: string): Promi
   return snapshotFix(config as Parameters<typeof snapshotFix>[0], Object.fromEntries(storages.map((s) => [s.storage, s.type ?? ""])));
 }
 
+async function snapshotMovesFor(node: string, path: string, type: "qemu" | "lxc", ticket: string): Promise<string[]> {
+  const [config, storages] = await Promise.all([pve.get<RawConfig>(`${path}/config`, ticket), pve.get<{ storage: string; type?: string }[]>(`/nodes/${encodeURIComponent(node)}/storage`, ticket)]);
+  return snapshotMoves(type, config as Parameters<typeof snapshotMoves>[1], Object.fromEntries(storages.map((s) => [s.storage, s.type ?? ""])));
+}
+
 /** Whether a storage keeps VM disks as files, from the node's own list, which only shows what the person can use. */
 async function keepsFiles(node: string, storage: string, ticket: string): Promise<boolean> {
   const list = await pve.get<{ storage: string; type?: string }[]>(`/nodes/${encodeURIComponent(node)}/storage`, ticket);
   return FILE_STORAGE.has(list.find((s) => s.storage === storage)?.type ?? "");
 }
 
+/**
+ * Nodes → Add a node (ADR 0047). Refused while anything else is changing the cluster (R5); the node list it adds to is
+ * this process's own, so the new node is used at once, and saved where BossMox owns the list.
+ */
+const addNode = createAddNode({
+  pve,
+  probe,
+  call: pinnedCall,
+  verifies: (host, port, ca) =>
+    new Promise((resolve) => {
+      const socket = tls.connect({ ...tlsTarget(host), port, ca, timeout: 8000 }, () => {
+        socket.destroy();
+        resolve(socket.authorized);
+      });
+      socket.once("error", () => resolve(false));
+      socket.once("timeout", () => resolve(false));
+    }),
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return removeNode.running() ?? shutdownAll.running();
+  },
+  nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
+  addToList: (url) => {
+    // Two adds of one node at once (Health and a join) mustn't list it twice (review 0.3.4 G L3).
+    if (!config.pveUrls.some((u) => u.origin === url.origin)) config.pveUrls.push(url);
+  },
+  ownsList: listOwnedBySettings,
+  saveList: (urls) => updateSettings(process.env, { PVE_URL: urls }),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+});
+
+/**
+ * Nodes → Remove from the cluster (ADR 0048). Refused while anything else is changing the cluster (R5). Its record and
+ * the configs of guests lost with a node sit beside BossMox's settings.
+ */
+const REMOVE_FILE = path.join(path.dirname(settingsPath(process.env)), "remove-node.json");
+const LOST_FILE = path.join(path.dirname(settingsPath(process.env)), "removed-guests.json");
+const removeNode = createRemoveNode({
+  pve,
+  console: (node, session, line) => rootConsole(node, session, line),
+  answers: (host, port) =>
+    probe(host, port).then(
+      () => true,
+      () => false,
+    ),
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return addNode.running() ?? shutdownAll.running();
+  },
+  nodeList: () => ({ urls: config.pveUrls }),
+  dropFromList: (host) => {
+    const i = config.pveUrls.findIndex((u) => u.hostname.replace(/^\[|\]$/g, "") === host);
+    if (i >= 0) config.pveUrls.splice(i, 1);
+    pve.listChanged();
+  },
+  ownsList: listOwnedBySettings,
+  saveList: (urls) => updateSettings(process.env, { PVE_URL: urls }),
+  forgetNode: (node) => jobs.forgetNode(node),
+  load: () => readRemoveRecord(REMOVE_FILE),
+  save: (r) => writeJsonAtomic(REMOVE_FILE, r),
+  keepLost: (node, at, lost) => keepLostIn(LOST_FILE, node, at, lost),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  now: () => Date.now(),
+});
+
+/**
+ * Nodes → Shut down everything (ADR 0050). Refused while anything else is changing the cluster (R5). Its record sits
+ * beside BossMox's settings, so Start them again has it when BossMox comes back with its node.
+ */
+const SHUTDOWN_FILE = path.join(path.dirname(settingsPath(process.env)), "shutdown.json");
+const shutdownAll = createShutdownAll({
+  pve,
+  busy: () => {
+    const other = jobs.busy();
+    if (other) return other;
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return addNode.running() ?? removeNode.running();
+  },
+  restoreHeld: () => removeNode.holdsHa(),
+  macs: ownMacs,
+  listHosts: () => config.pveUrls.map((u) => u.hostname),
+  lookup: async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address),
+  offOnPurpose: async (ticket) => new Set((await jobs.downOnPurpose(ticket)).keys()),
+  load: () => readShutdownRecord(SHUTDOWN_FILE),
+  save: (r) => writeJsonAtomic(SHUTDOWN_FILE, r),
+  audit: (event, who, detail) => audit(event, who, "settings", detail),
+  now: () => Date.now(),
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+});
+
 /** What the action modules get from the server (review #61). The preferences live here, so they're read and set through it. */
 const actionContext = {
   pve,
   jobs,
+  clusterChanging,
+  addNode,
+  removeNode,
+  shutdownAll,
   heartbeat,
   ha,
   tieBreaker,
@@ -793,6 +961,9 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  addNode,
+  removeNode,
+  shutdownAll,
   ownAddressFor,
   ownAddressFromDhcp,
   FULL_LOG,
@@ -820,6 +991,7 @@ const routeContext = {
   overview,
   pve,
   snapshotFixFor,
+  snapshotMovesFor,
   updateView,
   proxmoxNotice,
   upgradeReady,

@@ -1,7 +1,7 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { confirmAction, dialog } from "../../core/dialog.js";
+import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { drawHealthCheck, loadHealthCheck } from "./health.js";
@@ -169,6 +169,33 @@ export async function confirmKeepAddress() {
   );
 }
 
+async function addToNodeList(n) {
+  dialog(`<h3>Adding ${esc(n)}</h3><p>Checking its certificate. This can take a minute.</p>`);
+  try {
+    const res = await post("api/action/node-list-add", { server: onlineNodes()[0], node: n, confirm: n });
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    const body = await res.json();
+    if (!res.ok) return dialog(`<h3>${esc(n)} wasn't added</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+    dialog(`<h3>${esc(n)} is in BossMox's node list</h3>${body.task?.note ? `<p>${esc(body.task.note)}</p>` : ""}${closeRow}`);
+    emit("health-changed", { drop: true });
+  } catch (err) {
+    dialog(`<h3>${esc(n)} wasn't added</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}
+
+async function dropFromNodeList(a) {
+  try {
+    const res = await post("api/action/node-list-drop", { server: onlineNodes()[0], address: a, confirm: a });
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    const body = await res.json();
+    if (!res.ok) return dialog(`<h3>${esc(a)} is still in the list</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+    dialog(`<h3>${esc(a)} is out of BossMox's node list</h3>${body.task?.note ? `<p>${esc(body.task.note)}</p>` : ""}${closeRow}`);
+    emit("health-changed", { drop: true });
+  } catch (err) {
+    dialog(`<h3>${esc(a)} is still in the list</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+  }
+}
+
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("movefix", () => moveFix());
 onClick("keepaddr", () => confirmKeepAddress());
@@ -179,6 +206,47 @@ onClick("leftover", (d) => {
   }
 });
 onClick("logo", () => removeLeftover());
+// A cluster node BossMox's node list doesn't have (ADR 0047): checked against the cluster's certificate first.
+onClick("nodelist", (d) => {
+  if (d.nodelist) {
+    const n = d.nodelist;
+    return confirmAction(
+      `Add ${n} to BossMox's node list?`,
+      `BossMox first checks ${n}'s certificate against the cluster's own. Then, when the nodes it already lists are down, it can reach Proxmox through ${n}.`,
+      `Add ${n}`,
+      () => addToNodeList(n),
+    );
+  }
+});
+onClick("nodedrop", (d) => {
+  if (d.nodedrop) {
+    const a = d.nodedrop;
+    return confirmAction(`Take ${a} out of BossMox's node list?`, `No cluster node uses ${a} and nothing answers there. BossMox stops trying it.`, `Take ${a} out`, () => dropFromNodeList(a));
+  }
+});
+// Removing a node that stopped part way: Nodes' Remove window shows where it stopped, with Finish.
+onClick("rmwatch", () => emit("remove-node-watch"));
+onClick("sdwatch", () => emit("shutdown-watch"));
+// HA turned off for the whole cluster with nothing to put it back (review 0.3.4 F L12).
+onClick("haarm", () =>
+  confirmAction(
+    "Turn HA back on for the whole cluster?",
+    "HA starts watching every node again: a guest under HA is restarted or moved if its node fails. A node that went down while HA was off isn't counted as failed: HA leaves its guests frozen there. If it's gone for good, Remove from the cluster moves them. Guests that Shut down everything stopped stay stopped until Start them again.",
+    "Turn HA back on",
+    async () => {
+      try {
+        const res = await post("api/action/ha-arm", { server: onlineNodes()[0], confirm: "arm" });
+        if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+        const body = await res.json();
+        if (!res.ok) return dialog(`<h3>HA is still off</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+        dialog(`<h3>HA is turning back on</h3><p>It takes about half a minute. Health check shows it once it's on.</p>${closeRow}`);
+        emit("health-changed", { drop: true });
+      } catch (err) {
+        dialog(`<h3>HA is still off</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
+      }
+    },
+  ),
+);
 onClick("mfnet", (d) => {
   if (d.mfnet) {
     my.moveFix.net = d.mfnet;
