@@ -29,4 +29,4 @@ What the lab showed (0.3.4 item 4, "Lab answers"), on Proxmox VE 9.3:
 - A whole-cluster power-off without a root console, and without fencing.
 - Guests with Start at boot turn on by themselves when their node and storage are back. BossMox lists them in the confirm instead of changing their settings.
 - While HA is disarmed nothing protects HA guests. Start them again re-arms it first.
-- Needs `disarm-ha` (Proxmox VE 9.x with pve-ha-manager 5.2) on a cluster with HA guests; older clusters with HA are refused with the reason.
+- Needs `disarm-ha` on a cluster with HA guests. BossMox checks for it in the API rather than by version (the lab has it on Proxmox VE 9.3.1, pve-ha-manager 5.2.8; the first version with it isn't checked). Clusters without it are refused with the reason when HA has guests.
