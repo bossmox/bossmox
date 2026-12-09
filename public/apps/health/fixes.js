@@ -231,7 +231,7 @@ onClick("sdwatch", () => emit("shutdown-watch"));
 onClick("haarm", () =>
   confirmAction(
     "Turn HA back on for the whole cluster?",
-    "HA starts watching every node again: a guest under HA is restarted or moved if its node fails. A node that's off now counts as failed: HA moves its guests to the other nodes. Guests that Shut down everything stopped stay stopped until Start them again.",
+    "HA starts watching every node again: a guest under HA is restarted or moved if its node fails. A node that went down while HA was off isn't counted as failed: HA leaves its guests frozen there. If it's gone for good, Remove from the cluster moves them. Guests that Shut down everything stopped stay stopped until Start them again.",
     "Turn HA back on",
     async () => {
       try {

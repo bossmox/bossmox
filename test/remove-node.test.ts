@@ -42,6 +42,10 @@ interface Opts {
   qdeviceFails?: boolean;
   /** HA turned off for the whole cluster (Shut down everything). */
   haDisarmed?: boolean;
+  /** web (101, moves) and files (104, lost) are under HA, frozen on the gone node (lab 2026-12-09). */
+  frozen?: boolean;
+  /** HA never lets go of a guest whose entry was deleted. */
+  haHolds?: boolean;
 }
 
 function lab(o: Opts = {}) {
@@ -54,7 +58,7 @@ function lab(o: Opts = {}) {
       { rule: "web-pref", type: "node-affinity", nodes: "bmx8-node4:2,bmx8-node1" },
       { rule: "only4", type: "node-affinity", nodes: "bmx8-node4" },
       { rule: "apart", type: "resource-affinity", resources: "vm:101,vm:102" },
-    ] as { rule: string; type: string; nodes?: string }[],
+    ] as { rule: string; type: string; nodes?: string; resources?: string }[],
     storage: STORAGE.map((s) => ({ ...s })) as { storage: string; type: string; nodes?: string; shared?: number }[],
     replication: [
       { id: "105-0", guest: 105, target: "bmx8-node2", last_sync: 1_000 - 5 * 60 },
@@ -70,7 +74,29 @@ function lab(o: Opts = {}) {
     lines: [] as string[],
     folderFails: o.folderFails ?? 0,
     deletes: [] as string[],
+    /** HA's entries, and where HA's status has each guest. */
+    ha: (o.frozen
+      ? [
+          { sid: "vm:101", state: "stopped", max_restart: "2", comment: "web tier" },
+          { sid: "vm:104", state: "started" },
+        ]
+      : []) as Record<string, string>[],
+    svc: (o.frozen
+      ? {
+          "vm:101": { node: GONE, state: "freeze" },
+          "vm:104": { node: GONE, state: "freeze" },
+        }
+      : {}) as Record<string, { node: string; state: string }>,
   };
+  if (o.frozen) st.rules.push({ rule: "web-only", type: "node-affinity", nodes: "bmx8-node1,bmx8-node2", resources: "vm:101" } as (typeof st.rules)[0]);
+  /** HA's manager, once per read: an entry deleted is let go of; one added is placed where its config is. */
+  const crm = () => {
+    for (const [sid, v] of Object.entries(st.svc)) if (v.state === "deleting" && !o.haHolds) delete st.svc[sid];
+  };
+  const whereIs = (id: string) =>
+    Object.keys(st.files)
+      .find((k) => new RegExp(`/(qemu-server|lxc)/${id}\\.conf$`).test(k))
+      ?.split("/")[4] ?? "";
   const status = () => [
     { type: "cluster", name: "bmx8lab", quorate: o.quorate === false ? 0 : 1 },
     ...[1, 2, 3].map((n) => ({ type: "node", name: `bmx8-node${n}`, ip: `10.0.30.${243 + n}`, online: 1 })),
@@ -92,11 +118,21 @@ function lab(o: Opts = {}) {
         if (!o.ceph) throw new Error("binary not installed: /usr/bin/ceph-mon");
         return { mon: { [GONE]: { hostname: GONE } } };
       }
-      if (path === "/cluster/ha/status/current")
-        return [
-          ...(o.haDisarmed ? [{ type: "fencing", "armed-state": "disarmed" }] : []),
+      if (path === "/cluster/ha/status/current") {
+        const out = [
+          ...(o.haDisarmed ? [{ type: "fencing", "armed-state": "disarmed" }] : [{ type: "fencing", "armed-state": "armed" }]),
           o.haStuck ? { type: "service", sid: "vm:102", node: GONE } : { type: "service", sid: "vm:102", node: "bmx8-node2" },
+          ...Object.entries(st.svc).map(([sid, v]) => ({ type: "service", sid, ...v })),
         ];
+        crm();
+        return out;
+      }
+      if (path === "/cluster/ha/resources") return st.ha.map((x) => ({ ...x }));
+      if (path.startsWith("/cluster/ha/resources/")) {
+        const it = st.ha.find((x) => x.sid === decodeURIComponent(path.slice("/cluster/ha/resources/".length)));
+        if (!it) throw new Error("404 no such resource");
+        return { ...it, type: "vm", digest: "x" };
+      }
       if (path === "/storage") return st.storage.map((s) => ({ ...s }));
       if (path === "/cluster/replication") {
         if (o.replFails) throw new Error("500 replication unreadable");
@@ -106,6 +142,24 @@ function lab(o: Opts = {}) {
       if (path === "/cluster/ha/rules") return st.rules.map((r) => ({ ...r }));
       throw new Error(`unexpected ${path}`);
     },
+    post: async (path: string, _who: Session, form: Record<string, string>) => {
+      if (path === "/cluster/ha/resources") {
+        assert.ok(!st.ha.some((x) => x.sid === form.sid), "added once");
+        st.ha.push({ ...form } as Record<string, string>);
+        // Like Proxmox: an entry whose old one HA still has stays where HA had it (lab 2026-12-09).
+        const sid = form.sid as string;
+        if (!st.svc[sid]) {
+          const at = whereIs(sid.split(":")[1] as string);
+          st.svc[sid] = { node: at, state: at === GONE ? "freeze" : (form.state ?? "started") };
+        } else st.svc[sid].state = "freeze";
+        return null;
+      }
+      if (path === "/cluster/ha/rules") {
+        st.rules.push({ ...form } as (typeof st.rules)[0]);
+        return null;
+      }
+      throw new Error(`unexpected post ${path}`);
+    },
     put: async (path: string, _who: Session, form: Record<string, string>) => {
       const m = /^\/(cluster\/ha\/rules|storage)\/(.+)$/.exec(path);
       assert.ok(m, path);
@@ -114,8 +168,10 @@ function lab(o: Opts = {}) {
       assert.ok(it);
       if (m[1] === "storage") (st.storage.find((s) => s.storage === it.id) as { nodes?: string }).nodes = form.nodes;
       else {
-        assert.equal(form.type, "node-affinity", "a rule is changed with its type");
-        (st.rules.find((r) => r.rule === it.id) as { nodes?: string }).nodes = form.nodes;
+        const rule = st.rules.find((r) => r.rule === it.id) as { type: string; nodes?: string; resources?: string };
+        assert.equal(form.type, rule.type, "a rule is changed with its type");
+        if (form.nodes !== undefined) rule.nodes = form.nodes;
+        if (form.resources !== undefined) rule.resources = form.resources;
       }
       return null;
     },
@@ -128,6 +184,22 @@ function lab(o: Opts = {}) {
       let m = /^\/cluster\/replication\/(.+)\?force=1$/.exec(path);
       if (m) {
         st.replication = st.replication.filter((r) => r.id !== decodeURIComponent(m?.[1] as string));
+        return null;
+      }
+      m = /^\/cluster\/ha\/resources\/(.+)$/.exec(path);
+      if (m) {
+        const sid = decodeURIComponent(m[1] as string);
+        assert.ok(!o.haDisarmed, "Proxmox never finishes a delete with HA turned off");
+        st.ha = st.ha.filter((x) => x.sid !== sid);
+        // Proxmox takes it out of every rule, and deletes a rule left empty (lab 2026-12-09).
+        for (const r of st.rules as { resources?: string }[])
+          if (r.resources)
+            r.resources = r.resources
+              .split(",")
+              .filter((x) => x !== sid)
+              .join(",");
+        st.rules = st.rules.filter((r) => (r as { resources?: string }).resources !== "");
+        if (st.svc[sid]) st.svc[sid].state = "deleting";
         return null;
       }
       m = /^\/cluster\/ha\/rules\/(.+)$/.exec(path);
@@ -206,6 +278,7 @@ function lab(o: Opts = {}) {
     },
     audit: (event, who, detail) => st.audits.push(`${event} ${who} ${JSON.stringify(detail)}`),
     now: () => (clock += 1000),
+    sleep: async () => {},
   };
   return { st, rn: createRemoveNode(deps), deps };
 }
@@ -613,4 +686,61 @@ test("Finish with HA turned off says to turn it back on (review 0.3.4 round 3)",
   const rec = await stoppedAtFirstGuest();
   const off = lab({ record: structuredClone(rec), haStuck: true, haDisarmed: true });
   await assert.rejects(off.rn.finish(root, GONE), /HA is turned off for the whole cluster.*Turn HA back on first/);
+});
+
+test("a guest HA froze on the gone node: moved, stopped, and given back to HA with its settings and rules (lab 2026-12-09)", async () => {
+  const { st, rn } = lab({ frozen: true });
+  const p = await rn.plan(root, GONE);
+  assert.deepEqual(p.guests.find((g) => g.id === 101)?.ha, {
+    ha: { state: "stopped", max_restart: "2", comment: "web tier" },
+    rules: [
+      { rule: "apart", type: "resource-affinity", resources: "vm:101,vm:102" },
+      { rule: "web-only", type: "node-affinity", resources: "vm:101", nodes: "bmx8-node1,bmx8-node2" },
+    ],
+  });
+  await rn.start(root, p.token, GONE, { 101: "bmx8-node1" });
+  await settle(rn);
+  assert.equal(rn.job()?.result, "removed", rn.job()?.error ?? "");
+  assert.ok(rn.job()?.steps.some((x) => x.text === "Move web (101) to bmx8-node1, stopped, and give it back to HA as it was"));
+  assert.deepEqual(
+    st.ha.find((x) => x.sid === "vm:101"),
+    { sid: "vm:101", state: "stopped", max_restart: "2", comment: "web tier" },
+  );
+  assert.deepEqual(st.svc["vm:101"], { node: "bmx8-node1", state: "stopped" }, "HA has it on the node it moved to, not frozen on the gone one");
+  assert.deepEqual(
+    st.rules
+      .find((r) => r.rule === "apart")
+      ?.resources?.split(",")
+      .sort(),
+    ["vm:101", "vm:102"],
+  );
+  assert.equal(st.rules.find((r) => r.rule === "web-only")?.resources, "vm:101");
+  // files had its disk on the gone node: its settings are kept, and it's out of HA.
+  assert.ok(!st.ha.some((x) => x.sid === "vm:104"));
+  assert.equal(st.svc["vm:104"], undefined);
+});
+
+test("HA that won't let go of a frozen guest stops the removal before its settings move; Finish carries on", async () => {
+  const { st, rn, deps } = lab({ frozen: true, haHolds: true });
+  const p = await rn.plan(root, GONE);
+  await rn.start(root, p.token, GONE, {});
+  await settle(rn);
+  assert.equal(rn.job()?.result, "stopped");
+  assert.match(rn.job()?.error ?? "", /web \(101\).*HA hasn't let go of it yet/);
+  assert.ok(`/etc/pve/nodes/${GONE}/qemu-server/101.conf` in st.files, "its settings stay until HA lets go");
+  const again = createRemoveNode({ ...deps, load: () => st.record });
+  // HA lets go now.
+  delete st.svc["vm:101"];
+  delete st.svc["vm:104"];
+  await again.finish(root, GONE);
+  for (let i = 0; i < 1000 && again.job()?.running; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(again.job()?.result, "removed", again.job()?.error ?? "");
+  assert.equal(st.svc["vm:101"]?.node, "bmx8-node3");
+});
+
+test("a frozen guest with HA turned off: the plan says to turn HA back on, then remove", async () => {
+  await assert.rejects(
+    lab({ frozen: true, haDisarmed: true }).rn.plan(root, GONE),
+    /HA is turned off for the whole cluster, so vm:101, vm:104 can't be taken off bmx8-node4\. Turn HA back on first \(Health check\), then remove bmx8-node4\./,
+  );
 });

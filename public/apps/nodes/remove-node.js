@@ -56,17 +56,24 @@ function drawPlan() {
     g.targets.length > 1
       ? `<select data-rmto="${g.id}" aria-label="Where ${esc(g.name)} goes">${g.targets.map((t) => `<option value="${esc(t)}" ${t === g.to ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`
       : esc(g.to);
+  // A guest HA froze on the node goes back in HA once moved (lab 2026-12-09); with HA set to start it, HA starts it there.
+  const haNote = (g) => (!g.ha ? "" : g.fate === "lost" ? ", taken out of HA" : g.ha.ha.state === "started" ? ", then back in HA, which starts it" : ", then back in HA as it was");
+  const frozen = p.guests.filter((g) => g.ha);
   const parts = [];
+  if (frozen.length)
+    parts.push(
+      `<p class="meta">HA froze ${frozen.map((g) => esc(g.name)).join(", ")} on ${esc(p.node)} and doesn't bring ${plural(frozen.length, "it", "them")} back from a node that's gone. BossMox takes ${plural(frozen.length, "it", "them")} out of HA to move, then puts the HA settings and rules back.</p>`,
+    );
   if (moving.length)
     parts.push(`<p>${plural(moving.length, "This guest's disks are", "These guests' disks are")} on storage other nodes see, so ${plural(moving.length, "it moves", "they move")} over, stopped:</p>
-      <ul class="hblist">${moving.map((g) => `<li>${esc(g.name)} (${g.id}) to ${select(g)}</li>`).join("")}</ul>
+      <ul class="hblist">${moving.map((g) => `<li>${esc(g.name)} (${g.id}) to ${select(g)}${haNote(g)}</li>`).join("")}</ul>
       <p class="meta">Start ${plural(moving.length, "it", "them")} only once ${esc(p.node)} is unplugged or powered off. A guest that isn't in HA has no fencing: if ${esc(p.node)} is only cut off, two copies could write the same disk.</p>`);
   if (replica.length)
     parts.push(`<p>Coming back from ${plural(replica.length, "its replica", "their replicas")}, stopped, as of the last replication:</p>
-      <ul class="hblist">${replica.map((g) => `<li>${esc(g.name)} (${g.id}) on ${esc(g.to)}, ${esc(g.why)}</li>`).join("")}</ul>`);
+      <ul class="hblist">${replica.map((g) => `<li>${esc(g.name)} (${g.id}) on ${esc(g.to)}, ${esc(g.why)}${haNote(g)}</li>`).join("")}</ul>`);
   if (lost.length)
     parts.push(`<p>Lost with ${esc(p.node)}: ${plural(lost.length, "this guest had a disk", "these guests had disks")} on its own storage.</p>
-      <ul class="hblist">${lost.map((g) => `<li>${esc(g.name)} (${g.id}), on ${esc(g.why)}</li>`).join("")}</ul>
+      <ul class="hblist">${lost.map((g) => `<li>${esc(g.name)} (${g.id}), on ${esc(g.why)}${haNote(g)}</li>`).join("")}</ul>
       <p class="meta">BossMox keeps ${plural(lost.length, "its settings", "their settings")} in its records. Restore ${plural(lost.length, "it", "them")} from a backup in Backups.</p>`);
   if (!p.guests.length) parts.push(`<p>No guests are left on ${esc(p.node)}.</p>`);
   const other = [

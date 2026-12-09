@@ -17,6 +17,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import type { Session } from "./auth.js";
+import { listOf, putBackInHa, readHaEntry } from "./ha-entry.js";
 import { HttpError } from "./http-error.js";
 import { type PveClient, PveError } from "./pve.js";
 import { SHARED_TYPES } from "./storage-map.js";
@@ -173,12 +174,6 @@ type Config = Record<string, string | number>;
 const enc = encodeURIComponent;
 const DISK = /^(ide|sata|scsi|virtio)\d+$|^(efidisk|tpmstate)0$|^rootfs$|^mp\d+$/;
 const FILE_TYPES = new Set(["dir", "nfs", "cifs", "glusterfs"]);
-/** HA resource and rule settings BossMox puts back: what Proxmox's create calls take. */
-const HA_FIELDS = ["state", "max_restart", "max_relocate", "comment", "group", "failback"];
-const RULE_FIELDS = ["type", "resources", "nodes", "strict", "affinity", "comment", "disable"];
-
-/** Proxmox VE 8 answers 501 (or 404) for a path it doesn't have, like /cluster/ha/rules. Any other failure is a failure (R12). */
-const missing = (err: unknown) => err instanceof PveError && (err.status === 404 || err.status === 501);
 const isShared = (s: StorageConfig | undefined) => !!s && (SHARED_TYPES.has(s.type ?? "") || s.shared === 1);
 const volumeOf = (value: unknown) => String(value ?? "").split(",")[0] ?? "";
 const storageOf = (volume: string) => (volume.includes(":") ? (volume.split(":")[0] ?? "") : "");
@@ -190,13 +185,6 @@ function sizeGb(value: string): number {
 }
 const isSelf = (config: Config, macs: Set<string>) => Object.entries(config).some(([k, v]) => /^net\d+$/.test(k) && [...macs].some((m) => String(v).toLowerCase().includes(m)));
 const sidOf = (g: { type: GuestType; id: number }) => `${g.type === "lxc" ? "ct" : "vm"}:${g.id}`;
-const listOf = (s: unknown) =>
-  String(s ?? "")
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-const pick = (from: Record<string, unknown>, keys: string[]): Record<string, string> =>
-  Object.fromEntries(keys.filter((k) => from[k] !== undefined && from[k] !== "").map((k) => [k, String(from[k])]));
 
 /** The storages a guest's disks are on: Start them again waits for them. */
 export function guestStorages(config: Config): string[] {
@@ -349,18 +337,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       const sid = sidOf(g);
       let ha: Record<string, string> | null = null;
       let rules: Record<string, string>[] = [];
-      if (haState.has(sid)) {
-        ha = pick(await pve.get<Record<string, unknown>>(`/cluster/ha/resources/${enc(sid)}`, t), HA_FIELDS);
-        // Proxmox VE 8 has groups instead of rules: the group is a setting of the resource, kept above.
-        const all = await pve.get<Record<string, unknown>[]>("/cluster/ha/rules", t).catch((err) => {
-          if (missing(err)) return [];
-          throw err;
-        });
-        rules = all
-          .filter((r) => listOf(r.resources).includes(sid))
-          .map((r) => ({ rule: String(r.rule), ...pick(r, RULE_FIELDS) }))
-          .sort((a, b) => a.rule.localeCompare(b.rule));
-      }
+      if (haState.has(sid)) ({ ha, rules } = await readHaEntry(pve, t, sid));
       self = { id: g.id, name: g.name, node: g.node, ha, rules, disks, storage, format };
     }
     // BossMox's node goes last (Rocky's rule); the others by name.
@@ -749,7 +726,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
     const members = new Set(status.filter((s) => s.type === "node").map((s) => s.name as string));
     const away = r.plan.nodes.filter((n) => members.has(n) && !on.has(n));
     if (away.length)
-      return `Waiting for ${away.join(", ")} to be back on. If ${away.length > 1 ? "one is" : "it's"} gone for good: turn HA back on (Health check) so HA moves its guests off it, remove it (Nodes → Remove from the cluster), then Start them again.`;
+      return `Waiting for ${away.join(", ")} to be back on. If ${away.length > 1 ? "one is" : "it's"} gone for good: turn HA back on (Health check), then remove it (Nodes → Remove from the cluster), which moves its guests to the other nodes, then Start them again.`;
     const need = new Map<string, Set<string>>();
     for (const g of r.plan.guests.filter((x) => x.running && on.has(x.node))) for (const s of g.storages) need.set(g.node, (need.get(g.node) ?? new Set()).add(s));
     if (r.plan.self) for (const d of r.plan.self.disks) need.set(r.plan.self.node, (need.get(r.plan.self.node) ?? new Set()).add(storageOf(d.from)));
@@ -871,29 +848,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       }
       return storageOf(volumeOf((await configOf(session.ticket, s))[d.slot])) === home ? null : `it isn't back on ${home}`;
     }
-    if (key === "self-ha-back" && s?.ha) {
-      const sid = `vm:${s.id}`;
-      const resources = await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket);
-      if (!resources.some((x) => x.sid === sid)) await pve.post<null>("/cluster/ha/resources", session, { sid, ...s.ha });
-      const inHa = new Set((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).map((x) => x.sid ?? ""));
-      for (const rule of s.rules) {
-        const now = (await pve.get<Record<string, unknown>[]>("/cluster/ha/rules", session.ticket)).find((x) => x.rule === rule.rule);
-        // Recreated with the guests still in HA only: Proxmox refuses a rule naming one that isn't (review 0.3.4 G L6).
-        if (!now)
-          await pve.post<null>("/cluster/ha/rules", session, {
-            ...rule,
-            resources: listOf(rule.resources)
-              .filter((x) => x === sid || inHa.has(x))
-              .join(","),
-          });
-        else if (!listOf(now.resources).includes(sid))
-          await pve.put<null>(`/cluster/ha/rules/${enc(String(rule.rule))}`, session, { type: String(now.type ?? rule.type), resources: [...listOf(now.resources), sid].join(",") });
-      }
-      if (!(await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).some((x) => x.sid === sid)) return "Proxmox doesn't have it in HA";
-      const rules = await pve.get<Record<string, unknown>[]>("/cluster/ha/rules", session.ticket).catch(() => []);
-      const missing = s.rules.filter((x) => !rules.some((y) => y.rule === x.rule && listOf(y.resources).includes(sid))).map((x) => x.rule);
-      return missing.length ? `it isn't in ${missing.join(", ")}` : null;
-    }
+    if (key === "self-ha-back" && s?.ha) return putBackInHa(pve, session, `vm:${s.id}`, { ha: s.ha, rules: s.rules });
     if (key === "ha-start") {
       const res = await pve.get<{ sid?: string; state?: string }[]>("/cluster/ha/resources", session.ticket);
       for (const g of ownGuests(p).filter((x) => x.ha)) {

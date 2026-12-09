@@ -18,6 +18,7 @@ import { isIP } from "node:net";
 import type { Session } from "./auth.js";
 import { NODE_NAME } from "./checks.js";
 import { writeJsonAtomic } from "./json-file.js";
+import { type HaEntry, putBackInHa, readHaEntry } from "./ha-entry.js";
 import { HttpError } from "./http-error.js";
 import { SHARED_TYPES } from "./storage-map.js";
 import { type PveClient, PveError } from "./pve.js";
@@ -66,6 +67,8 @@ export interface RemoveNodeDeps {
   keepLost(node: string, at: number, lost: LostGuest[]): void;
   audit(event: string, who: string, detail: Record<string, string | number>): void;
   now(): number;
+  /** Waits between reads of HA's status; tests skip it. */
+  sleep?(ms: number): Promise<void>;
 }
 
 export type GuestType = "qemu" | "lxc";
@@ -80,6 +83,11 @@ export interface GuestPlan {
   to?: string;
   /** For lost: the disks that went with the node. For replica: when it last replicated. */
   why?: string;
+  /**
+   * A guest HA froze on the node (HA was off, or the node shut down with the freeze policy): HA never brings it back
+   * from a node that's gone (lab 2026-12-09, Proxmox VE 9.3). Remove takes it out of HA, moves it, and puts this back.
+   */
+  ha?: HaEntry;
 }
 export interface LostGuest {
   id: number;
@@ -126,6 +134,21 @@ export interface RemoveRecord {
   result: "removed" | "stopped" | "discarded" | null;
   error: string | null;
 }
+
+/** How long a step waits for HA to let go of a guest it deleted: about 10 s on the lab. */
+const HA_LET_GO_MS = 90 * 1000;
+const sidOf = (g: { type: GuestType; id: number }) => `${g.type === "lxc" ? "ct" : "vm"}:${g.id}`;
+interface HaStatus {
+  type?: string;
+  sid?: string;
+  node?: string;
+  state?: string;
+  "armed-state"?: string;
+}
+const haOffNow = (status: HaStatus[]) => {
+  const armed = status.find((h) => h.type === "fencing")?.["armed-state"];
+  return armed === "disarmed" || armed === "disarming";
+};
 
 interface StatusEntry {
   type?: string;
@@ -314,12 +337,13 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (me?.online === 1) return `${node} is online again.`;
     const port = Number(deps.nodeList().urls.find((u) => u.hostname.replace(/^\[|\]$/g, "") === address)?.port) || 8006;
     if (address && (await deps.answers(address, port))) return `Something answers at ${node}'s address (${address}) again.`;
-    const ha = await pve.get<{ type?: string; sid?: string; node?: string }[]>("/cluster/ha/status/current", session.ticket);
-    const stuck = ha.filter((h) => h.type === "service" && h.node === node).map((h) => h.sid ?? "");
-    const fencing = (ha as { type?: string; "armed-state"?: string }[]).find((h) => h.type === "fencing")?.["armed-state"];
-    // HA turned off never moves them: say how (review 0.3.4 round 3).
-    if (stuck.length && (fencing === "disarmed" || fencing === "disarming"))
-      return `HA is turned off for the whole cluster, so it won't bring ${stuck.join(", ")} back from ${node}. Turn HA back on first (Health check), wait about 2 minutes, then Finish.`;
+    const ha = await pve.get<HaStatus[]>("/cluster/ha/status/current", session.ticket);
+    const onIt = ha.filter((h) => h.type === "service" && h.node === node);
+    // HA turned off can't let go of them either (lab 2026-12-09).
+    if (onIt.length && haOffNow(ha))
+      return `HA is turned off for the whole cluster, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), then Finish.`;
+    // Frozen ones are Remove's to move; one HA is letting go of is part way through that.
+    const stuck = onIt.filter((h) => h.state !== "freeze" && h.state !== "deleting").map((h) => h.sid ?? "");
     if (stuck.length) return `HA is still bringing ${stuck.join(", ")} back from ${node}.`;
     return null;
   }
@@ -354,16 +378,18 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const port = Number(deps.nodeList().urls.find((u) => u.hostname.replace(/^\[|\]$/g, "") === address)?.port) || 8006;
     if (address && (await deps.answers(address, port)))
       throw new HttpError(400, `Something still answers at ${node}'s address (${address}). Remove is only for a node that's gone: shut it down first, or unplug it.`);
-    const ha = await pve.get<{ type?: string; sid?: string; node?: string }[]>("/cluster/ha/status/current", t);
-    const stuck = ha.filter((h) => h.type === "service" && h.node === node).map((h) => h.sid ?? "");
-    const fencing = (ha as { type?: string; "armed-state"?: string }[]).find((h) => h.type === "fencing")?.["armed-state"];
-    // HA turned off (Shut down everything) never moves them: say how, or this waits for good (review 0.3.4 round 2).
-    if (stuck.length && (fencing === "disarmed" || fencing === "disarming"))
+    const ha = await pve.get<HaStatus[]>("/cluster/ha/status/current", t);
+    const onIt = ha.filter((h) => h.type === "service" && h.node === node);
+    // With HA turned off (Shut down everything) Proxmox can't take a guest out of HA: its delete waits for good (lab 2026-12-09).
+    if (onIt.length && haOffNow(ha))
       throw new HttpError(
         409,
-        `HA is turned off for the whole cluster, so it won't bring ${stuck.join(", ")} back from ${node}. Turn HA back on first (Health check), wait about 2 minutes for HA to move them, then remove ${node}.`,
+        `HA is turned off for the whole cluster, so ${onIt.map((h) => h.sid).join(", ")} can't be taken off ${node}. Turn HA back on first (Health check), then remove ${node}.`,
       );
+    // A frozen guest stays frozen on a node that's gone: HA never brings it back, so Remove moves it (lab 2026-12-09).
+    const stuck = onIt.filter((h) => h.state !== "freeze").map((h) => h.sid ?? "");
     if (stuck.length) throw new HttpError(409, `HA is still bringing ${stuck.join(", ")} back from ${node}. That takes about 2 minutes after a node goes down: try again then.`);
+    const frozen = new Set(onIt.map((h) => h.sid ?? ""));
 
     const read = await deps.console(live[0] as string, session, LIST_LINE(node));
     const listing = between(read.output, "__BMX_CONF__", "__BMX_END__");
@@ -381,6 +407,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     };
     live.sort((a, b) => free(b) - free(a));
     const guests = guestFates(node, configs, storages, replication, live, deps.now());
+    for (const g of guests) if (frozen.has(sidOf(g))) g.ha = await readHaEntry(pve, t, sidOf(g));
     const lost = guests.filter((g) => g.fate === "lost").map((g) => ({ id: g.id, type: g.type, name: g.name, config: configs.find((c) => c.id === g.id)?.config ?? "" }));
 
     const rules: RulePlan[] = [];
@@ -452,8 +479,15 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     }
     const node = fresh.plan.node;
     const steps: RemoveStep[] = [];
-    for (const g of fresh.plan.guests.filter((x) => x.fate !== "lost")) steps.push({ key: `guest:${g.id}`, text: `Move ${g.name} (${g.id}) to ${g.to}, stopped`, state: "todo" });
+    for (const g of fresh.plan.guests.filter((x) => x.fate !== "lost"))
+      steps.push({
+        key: `guest:${g.id}`,
+        text: g.ha ? `Move ${g.name} (${g.id}) to ${g.to}, stopped, and give it back to HA as it was` : `Move ${g.name} (${g.id}) to ${g.to}, stopped`,
+        state: "todo",
+      });
     if (fresh.lost.length) steps.push({ key: "lost", text: `Keep the settings of ${fresh.lost.map((g) => g.name).join(", ")} in BossMox's records`, state: "todo" });
+    for (const g of fresh.plan.guests.filter((x) => x.fate === "lost" && x.ha))
+      steps.push({ key: `ha-out:${g.id}`, text: `Take ${g.name} (${g.id}) out of HA: it can't run without ${node}`, state: "todo" });
     for (const id of fresh.plan.replication) steps.push({ key: `repl:${id}`, text: `Remove replication job ${id}`, state: "todo" });
     for (const r of fresh.plan.rules) steps.push({ key: `rule:${r.id}`, text: r.nodes ? `Take ${node} out of HA ${r.kind} ${r.id}` : `Remove HA rule ${r.id}, which only had ${node}`, state: "todo" });
     for (const s of fresh.plan.storages)
@@ -571,6 +605,22 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     deps.audit("node-removed", r.by, { node });
   }
 
+  /** Takes a frozen guest out of HA and waits until HA no longer has it on the gone node; null once it hasn't. Can run twice. */
+  async function letGo(t: string, session: Session, sid: string, node: string): Promise<string | null> {
+    const read = () => pve.get<HaStatus[]>("/cluster/ha/status/current", t);
+    const held = (status: HaStatus[]) => status.some((h) => h.type === "service" && h.sid === sid && h.node === node);
+    const now = await read();
+    if (!held(now)) return null;
+    if (haOffNow(now)) return "HA is turned off, so it can't let go of it. Turn HA back on (Health check), then Finish";
+    if ((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t)).some((x) => x.sid === sid)) await pve.delete<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session);
+    const wait = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+    for (let i = 0; i < HA_LET_GO_MS / 3000; i++) {
+      if (!held(await read())) return null;
+      await wait(3000);
+    }
+    return held(await read()) ? "HA hasn't let go of it yet. Finish tries again" : null;
+  }
+
   /** One step, done and read back; null when it's done. Each can run twice. */
   async function doStep(session: Session, t: string, r: RemoveRecord, key: string): Promise<string | null> {
     const { node, plan: p } = r;
@@ -587,8 +637,19 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       if (!live.includes(g.to)) return `${g.to} isn't online`;
       const at = live[0];
       if (!at) return "no node is online";
+      // HA lets go first: an entry added back before that keeps it on the gone node (lab 2026-12-09).
+      if (g.ha) {
+        const held = await letGo(t, session, sidOf(g), node);
+        if (held) return held;
+      }
       const res = await deps.console(at, session, MOVE_LINE(node, g.to, g.type, g.id));
-      return res.exitCode === 0 ? null : "its settings file didn't move";
+      if (res.exitCode !== 0) return "its settings file didn't move";
+      return g.ha ? putBackInHa(pve, session, sidOf(g), g.ha) : null;
+    }
+    if (kind === "ha-out") {
+      const g = p.guests.find((x) => String(x.id) === id);
+      if (!g) return "BossMox lost track of it";
+      return letGo(t, session, sidOf(g), node);
     }
     if (kind === "lost") {
       deps.keepLost(node, r.startedAt, r.lost);
