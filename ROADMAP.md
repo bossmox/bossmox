@@ -10,7 +10,6 @@ Version numbers: fixes to a released version bump the last number; new features 
 
 Changing addresses safely from BossMox, with a way back if the change cuts the connection.
 
-- [Keep this address, in setup](https://github.com/bossmox/bossmox/issues/35)
 - [Change a node's, BossMox's or a VM's address](https://github.com/bossmox/bossmox/issues/36)
 
 ### [Hardware and nodes](https://github.com/bossmox/bossmox/milestone/3)
@@ -18,13 +17,6 @@ Changing addresses safely from BossMox, with a way back if the change cuts the c
 More hardware a guest can use, and growing the cluster after setup.
 
 - [USB passthrough](https://github.com/bossmox/bossmox/issues/37)
-- [Add a node after setup](https://github.com/bossmox/bossmox/issues/38)
-
-### [Code structure](https://github.com/bossmox/bossmox/milestone/6)
-
-Splitting the browser app into modules.
-
-- [Split public/app.js into modules](https://github.com/bossmox/bossmox/issues/60)
 
 ### [Releases and support](https://github.com/bossmox/bossmox/milestone/4)
 
@@ -35,4 +27,4 @@ How BossMox is delivered and supported.
 
 Upgrading Ceph isn't on the roadmap at this time. A cluster that uses Ceph needs Ceph Squid (19.2) before it can upgrade to Proxmox VE 9; BossMox says so and stops, and Ceph is upgraded in Proxmox's own interface.
 
-Help, every option in BossMox and runs that show their progress shipped in [0.3.2](https://github.com/bossmox/bossmox/releases/tag/v0.3.2-preview), VMs and containers side by side in [0.3.1](https://github.com/bossmox/bossmox/releases/tag/v0.3.1-preview), Proxmox upgrades (8 to 9) in [0.3.0](https://github.com/bossmox/bossmox/releases/tag/v0.3.0-preview), email alerts, the update guard and the sponsor link in [0.2.1](https://github.com/bossmox/bossmox/releases/tag/v0.2.1-preview), and cluster resilience in [0.2.0](https://github.com/bossmox/bossmox/releases/tag/v0.2.0-preview). Released work is in the [release notes](https://github.com/bossmox/bossmox/releases), and the reasoning behind each decision is in [docs/adr](docs/adr).
+Shut down everything, Add a node, Remove a node and Move a disk shipped in [0.3.4](https://github.com/bossmox/bossmox/releases/tag/v0.3.4-preview), moves you can follow and one-node actions in [0.3.3](https://github.com/bossmox/bossmox/releases/tag/v0.3.3-preview), help, every option in BossMox and runs that show their progress in [0.3.2](https://github.com/bossmox/bossmox/releases/tag/v0.3.2-preview), VMs and containers side by side in [0.3.1](https://github.com/bossmox/bossmox/releases/tag/v0.3.1-preview), Proxmox upgrades (8 to 9) in [0.3.0](https://github.com/bossmox/bossmox/releases/tag/v0.3.0-preview), email alerts, the update guard and the sponsor link in [0.2.1](https://github.com/bossmox/bossmox/releases/tag/v0.2.1-preview), and cluster resilience in [0.2.0](https://github.com/bossmox/bossmox/releases/tag/v0.2.0-preview). Released work is in the [release notes](https://github.com/bossmox/bossmox/releases), and the reasoning behind each decision is in [docs/adr](docs/adr).
