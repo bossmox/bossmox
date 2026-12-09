@@ -226,6 +226,7 @@ onClick("nodedrop", (d) => {
 });
 // Removing a node that stopped part way: Nodes' Remove window shows where it stopped, with Finish.
 onClick("rmwatch", () => emit("remove-node-watch"));
+onClick("sdwatch", () => emit("shutdown-watch"));
 onClick("mfnet", (d) => {
   if (d.mfnet) {
     my.moveFix.net = d.mfnet;

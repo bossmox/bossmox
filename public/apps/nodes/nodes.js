@@ -135,7 +135,9 @@ export function renderServers() {
     .join("");
   // Add a node (ADR 0047): root@pam only, and a cluster only; the server checks both and says why.
   const add = `<button class="btn rollbtn" data-addnode="1">Add a node</button>`;
-  list.innerHTML = rows + rolling + add;
+  // Shut down everything (ADR 0050): root@pam only; the server checks and says why. It also opens Start them again.
+  const off = `<button class="btn rollbtn" data-shutall="1">Shut down everything</button>`;
+  list.innerHTML = rows + rolling + add + off;
   if (my.serverTab === "overview") renderServerDetail();
 }
 

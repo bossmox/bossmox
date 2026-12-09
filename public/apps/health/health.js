@@ -90,6 +90,8 @@ function healthFix(f) {
       return b(`data-nodedrop="${esc(f.address)}"`);
     case "remove-finish":
       return b(`data-rmwatch="1"`);
+    case "shutdown-watch":
+      return b(`data-sdwatch="1"`);
     default:
       return "";
   }
