@@ -40,6 +40,8 @@ interface Opts {
   /** Reads that fail with a 500. */
   replFails?: boolean;
   qdeviceFails?: boolean;
+  /** HA turned off for the whole cluster (Shut down everything). */
+  haDisarmed?: boolean;
 }
 
 function lab(o: Opts = {}) {
@@ -90,7 +92,11 @@ function lab(o: Opts = {}) {
         if (!o.ceph) throw new Error("binary not installed: /usr/bin/ceph-mon");
         return { mon: { [GONE]: { hostname: GONE } } };
       }
-      if (path === "/cluster/ha/status/current") return o.haStuck ? [{ type: "service", sid: "vm:102", node: GONE }] : [{ type: "service", sid: "vm:102", node: "bmx8-node2" }];
+      if (path === "/cluster/ha/status/current")
+        return [
+          ...(o.haDisarmed ? [{ type: "fencing", "armed-state": "disarmed" }] : []),
+          o.haStuck ? { type: "service", sid: "vm:102", node: GONE } : { type: "service", sid: "vm:102", node: "bmx8-node2" },
+        ];
       if (path === "/storage") return st.storage.map((s) => ({ ...s }));
       if (path === "/cluster/replication") {
         if (o.replFails) throw new Error("500 replication unreadable");
@@ -556,4 +562,39 @@ test("signing out stops the removal at its next step (review 0.3.4 G M3)", async
   await settle(rn);
   assert.equal(rn.job()?.result, "stopped");
   assert.match(rn.job()?.error ?? "", /signed out before/);
+});
+
+// Review 0.3.4 round 2: each test fails with its fix undone.
+
+test("an emptied node can be planned and removed: no guests left is an answer (review 0.3.4 round 2)", async () => {
+  assert.equal(between("x\r\n__BMX_CONF__\r\n__BMX_END__\r\n", "__BMX_CONF__", "__BMX_END__"), "");
+  const l = lab();
+  l.st.files = {};
+  const p = await l.rn.plan(root, GONE);
+  assert.equal(p.guests.length, 0);
+});
+
+test("the node step checks again it's still off: a node that came back stays a member (review 0.3.4 round 2)", async () => {
+  const o: Opts = {};
+  const l = lab(o);
+  l.st.files = {};
+  const p = await l.rn.plan(root, GONE);
+  await l.rn.start(root, p.token, GONE, {});
+  o.online = true;
+  await settle(l.rn);
+  assert.equal(l.rn.job()?.result, "stopped");
+  assert.match(l.rn.job()?.error ?? "", /online again, so it stays a member/);
+  assert.equal(l.st.member, true);
+});
+
+test("Discard asks Proxmox whether it's still a member, not the step's mark (review 0.3.4 round 2)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const gone = lab({ record: structuredClone(rec) });
+  gone.st.member = false;
+  await assert.rejects(gone.rn.discard(root, GONE), /already out of the cluster/);
+  assert.equal(gone.rn.job()?.result, "stopped");
+});
+
+test("HA turned off for the whole cluster: the plan says to turn it back on, not to wait (review 0.3.4 round 2)", async () => {
+  await assert.rejects(lab({ haStuck: true, haDisarmed: true }).rn.plan(root, GONE), /HA is turned off for the whole cluster.*Turn HA back on first/);
 });

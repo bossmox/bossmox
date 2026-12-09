@@ -116,7 +116,8 @@ export function createAddNode(deps: AddNodeDeps) {
   }
 
   async function refuseTieBreaker(session: Session) {
-    const q = await pve.get<Record<string, unknown>>("/cluster/config/qdevice", session.ticket).catch(() => ({}));
+    // A failed read refuses: Proxmox answers {} when there's none (lab 2026-12-09), so an error is never "none" (review 0.3.4 round 2).
+    const q = await pve.get<Record<string, unknown>>("/cluster/config/qdevice", session.ticket);
     if (q && Object.keys(q).length)
       throw new HttpError(
         400,

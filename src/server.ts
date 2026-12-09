@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { lookup as dnsLookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
@@ -473,9 +474,20 @@ async function loadHealth(session: Session) {
     shutdown: (() => {
       const r = shutdownAll.job();
       if (r?.result !== "off" && r?.result !== "stopped") return null;
-      return { result: r.result, phase: r.phase, by: r.by, at: r.startedAt, running: r.plan.guests.filter((g) => g.running).length, error: session.username === "root@pam" ? (r.error ?? "") : "" };
+      const root = session.username === "root@pam";
+      // Other accounts see that it happened, not who did it or what ran (review 0.3.4 round 2), as /api/shutdown shows them.
+      return {
+        result: r.result,
+        phase: r.phase,
+        by: root || r.by === session.username ? r.by : "someone else",
+        at: r.startedAt,
+        running: root ? r.plan.guests.filter((g) => g.running).length : -1,
+        error: root ? (r.error ?? "") : "",
+        away: r.plan.nodes.filter((n) => data.nodes.some((x) => x.name === n && !x.online)),
+      };
     })(),
-    haDisarmed: haArmed === "disarmed" || haArmed === "disarming",
+    // Not while Shut down everything runs: it turned HA off on purpose (review 0.3.4 round 2).
+    haDisarmed: !shutdownAll.running() && (haArmed === "disarmed" || haArmed === "disarming"),
     versions: details.flatMap((d) => (d?.summary && d.summary.proxmoxVersion !== "Unknown" ? [{ node: d.name, version: d.summary.proxmoxVersion }] : [])),
     channels: details.flatMap((d) => (d?.channel ? [{ node: d.name, ...d.channel }] : [])),
     updates: details.flatMap((d) => (d?.updates ? [{ node: d.name, total: d.updates.total }] : [])),
@@ -630,6 +642,7 @@ const shutdownAll = createShutdownAll({
   },
   macs: ownMacs,
   listHosts: () => config.pveUrls.map((u) => u.hostname),
+  lookup: async (host) => (await dnsLookup(host, { all: true })).map((a) => a.address),
   offOnPurpose: async (ticket) => new Set((await jobs.downOnPurpose(ticket)).keys()),
   load: () => readShutdownRecord(SHUTDOWN_FILE),
   save: (r) => writeJsonAtomic(SHUTDOWN_FILE, r),

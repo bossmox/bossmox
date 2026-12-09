@@ -317,3 +317,12 @@ test("HA turned off for the whole cluster with no shutdown record: shown, with T
     "Start them again turns it on",
   );
 });
+
+test("HA off with a shutdown record and a node that isn't back: Turn HA back on, and no guest count for other accounts (review 0.3.4 round 2)", () => {
+  const at = Date.UTC(2026, 11, 9);
+  const shutdown = { result: "off" as const, phase: "shutdown" as const, by: "someone else", at, running: -1, error: "", away: ["n3"] };
+  const off = by(buildHealth({ ...base(), haDisarmed: true, shutdown }), "ha-disarmed");
+  assert.equal(off?.title, "HA is turned off, and n3 isn't back");
+  assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
+  assert.match(by(buildHealth({ ...base(), shutdown }), "shutdown-off")?.detail ?? "", /^Start them again/);
+});

@@ -240,8 +240,9 @@ export function withoutNode(list: string, node: string): string | null {
 
 /** What a console printed between two marker lines. The typed line's echo never matches: there the marker follows a printf. */
 export function between(output: string, start: string, end: string): string | null {
-  const m = new RegExp(`(?:^|\\n)${start}\\n([\\s\\S]*?)\\n${end}(?:\\n|$)`).exec(output.replace(/\r/g, ""));
-  return m ? (m[1] as string) : null;
+  // Nothing between the markers is an empty answer, not a missing one: an emptied node (review 0.3.4 round 2).
+  const m = new RegExp(`(?:^|\\n)${start}\\n(?:([\\s\\S]*?)\\n)?${end}(?:\\n|$)`).exec(output.replace(/\r/g, ""));
+  return m ? (m[1] ?? "") : null;
 }
 
 /** The configs left in a node's folder, read through a live node's console. */
@@ -351,6 +352,13 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       throw new HttpError(400, `Something still answers at ${node}'s address (${address}). Remove is only for a node that's gone: shut it down first, or unplug it.`);
     const ha = await pve.get<{ type?: string; sid?: string; node?: string }[]>("/cluster/ha/status/current", t);
     const stuck = ha.filter((h) => h.type === "service" && h.node === node).map((h) => h.sid ?? "");
+    const fencing = (ha as { type?: string; "armed-state"?: string }[]).find((h) => h.type === "fencing")?.["armed-state"];
+    // HA turned off (Shut down everything) never moves them: say how, or this waits for good (review 0.3.4 round 2).
+    if (stuck.length && (fencing === "disarmed" || fencing === "disarming"))
+      throw new HttpError(
+        409,
+        `HA is turned off for the whole cluster, so it won't bring ${stuck.join(", ")} back from ${node}. Turn HA back on first (Health check), wait about 2 minutes for HA to move them, then remove ${node}.`,
+      );
     if (stuck.length) throw new HttpError(409, `HA is still bringing ${stuck.join(", ")} back from ${node}. That takes about 2 minutes after a node goes down: try again then.`);
 
     const read = await deps.console(live[0] as string, session, LIST_LINE(node));
@@ -495,7 +503,10 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const r = record;
     if (r?.result !== "stopped") throw new HttpError(400, "There's no removal to set aside.");
     if (confirm.toLowerCase() !== r.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
-    if (r.steps.find((s) => s.key === "node")?.state === "ok") throw new HttpError(400, `${r.node} is already out of the cluster, so this removal can only be finished.`);
+    // Proxmox's member list decides, not the step's mark: BossMox may have stopped between removing it and saving (review 0.3.4 round 2).
+    const members = (await pve.get<{ node?: string; name?: string }[]>("/cluster/config/nodes", session.ticket)).map((m) => m.node ?? m.name ?? "");
+    if (r.steps.find((s) => s.key === "node")?.state === "ok" || !members.includes(r.node)) throw new HttpError(400, `${r.node} is already out of the cluster, so this removal can only be finished.`);
+    if (record !== r || r.result !== "stopped") throw new HttpError(409, "The removal changed while BossMox checked. Look again.");
     r.result = "discarded";
     r.error = null;
     deps.save(r);
@@ -608,6 +619,8 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (kind === "node") {
       const members = async () => (await pve.get<{ node?: string; name?: string }[]>("/cluster/config/nodes", t)).map((m) => m.node ?? m.name ?? "");
       if ((await members()).includes(node)) {
+        // Checked again right before: a node that came back during the earlier steps is never removed as a member (review 0.3.4 round 2).
+        if ((await liveNow()).includes(node)) return `${node} is online again, so it stays a member. If it's back to stay, set this removal aside (Discard)`;
         // Proxmox says "Could not kill node (CS_ERR_NOT_EXIST)" for a node that's already off, and that's normal
         // (lab 2026-12-08): the member list read after is what counts.
         await pve.delete<null>(`/cluster/config/nodes/${encodeURIComponent(node)}`, session).catch(() => null);

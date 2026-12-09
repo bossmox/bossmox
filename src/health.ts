@@ -98,7 +98,7 @@ export interface HealthInput {
   /** A Remove from the cluster that stopped part way. */
   removeStopped?: { node: string; error: string } | null;
   /** Shut down everything (ADR 0050): off and waiting for Start them again, or stopped part way. */
-  shutdown?: { result: "off" | "stopped"; phase: "shutdown" | "restore"; by: string; at: number; running: number; error: string } | null;
+  shutdown?: { result: "off" | "stopped"; phase: "shutdown" | "restore"; by: string; at: number; running: number; error: string; away?: string[] } | null;
   /** HA turned off for the whole cluster (disarm-ha). */
   haDisarmed?: boolean;
   /** Each online node's Proxmox version, such as "8.4.21" (ADR 0042). */
@@ -327,7 +327,8 @@ export function buildHealth(h: HealthInput): Check[] {
       group: "Nodes",
       status: "warn",
       title: `The cluster was shut down by ${h.shutdown.by} on ${new Date(h.shutdown.at).toISOString().slice(0, 16).replace("T", " ")} UTC`,
-      detail: `${h.shutdown.running} guest${h.shutdown.running === 1 ? " was" : "s were"} running. Start them again turns HA back on, puts BossMox back where it was and starts what was running.`,
+      // -1: not said to accounts other than root@pam.
+      detail: `${h.shutdown.running < 0 ? "" : `${h.shutdown.running} guest${h.shutdown.running === 1 ? " was" : "s were"} running. `}Start them again turns HA back on, puts BossMox back where it was and starts what was running.`,
       fix: { kind: "shutdown-watch" as const, label: "Start them again" },
     });
   if (h.shutdown?.result === "stopped")
@@ -340,7 +341,17 @@ export function buildHealth(h: HealthInput): Check[] {
       fix: { kind: "shutdown-watch" as const, label: "See what's left" },
     });
   // Turned off with no shutdown record to put it back (review 0.3.4 F L12): with one, Start them again does it.
-  if (h.haDisarmed && !h.shutdown)
+  // Or with one, when a node isn't back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
+  if (h.haDisarmed && h.shutdown?.away?.length)
+    add({
+      id: "ha-disarmed",
+      group: "Nodes",
+      status: "bad",
+      title: "HA is turned off, and " + h.shutdown.away.join(", ") + (h.shutdown.away.length > 1 ? " aren't" : " isn't") + " back",
+      detail: `If ${h.shutdown.away.length > 1 ? "one is" : "it's"} gone for good, turn HA back on so HA moves its guests to the other nodes, then remove it (Nodes → Remove from the cluster), then Start them again. HA starts its own guests when it's back on.`,
+      fix: { kind: "ha-arm" as const, label: "Turn HA back on" },
+    });
+  else if (h.haDisarmed && !h.shutdown)
     add({
       id: "ha-disarmed",
       group: "Nodes",

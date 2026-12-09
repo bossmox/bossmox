@@ -15,6 +15,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import type { Session } from "./auth.js";
 import { HttpError } from "./http-error.js";
 import { type PveClient, PveError } from "./pve.js";
@@ -58,6 +59,8 @@ export interface ShutdownDeps {
   wait(ms: number): Promise<void>;
   /** The hosts in BossMox's node list: once the others are off, it must still reach its own node (review 0.3.4 F M4). */
   listHosts(): string[];
+  /** A host name's addresses, so a node list written with names counts too (review 0.3.4 round 2). */
+  lookup?(host: string): Promise<string[]>;
 }
 
 export type GuestType = "qemu" | "lxc";
@@ -360,8 +363,15 @@ export function createShutdownAll(deps: ShutdownDeps) {
     const last = self?.node ?? null;
     if (last && online.length > 1) {
       const ip = nodeEntries.find((n) => n.name === last)?.ip ?? "";
-      const hosts = deps.listHosts().map((h) => h.replace(/^\[|\]$/g, ""));
-      if (!ip || !hosts.includes(ip))
+      const hosts = deps.listHosts().map((h) => h.replace(/^\[|\]$/g, "").toLowerCase());
+      // Its cluster address, any address on its own network cards, or its name: a list written with names or a
+      // separate management network still reaches it (review 0.3.4 round 2).
+      const own = new Set([ip.toLowerCase()]);
+      const cards = await pve.get<{ address?: string; address6?: string }[]>(`/nodes/${enc(last)}/network`, t).catch(() => []);
+      for (const c of cards) for (const a of [c.address, c.address6]) if (a) own.add(a.toLowerCase());
+      const named = hosts.some((h) => h === last.toLowerCase() || h.startsWith(`${last.toLowerCase()}.`));
+      const resolved = named ? [] : (await Promise.all(hosts.map((h) => (isIP(h) ? [h] : (deps.lookup?.(h).catch(() => []) ?? []))))).flat();
+      if (!named && ![...hosts, ...resolved].some((h) => own.has(h.toLowerCase())))
         throw new HttpError(
           400,
           `BossMox's node list doesn't have ${last}'s own address${ip ? ` (${ip})` : ""}. Once the other nodes are off, BossMox couldn't reach its own node to shut it down. Add it to the node list first (Health check offers it).`,
@@ -460,6 +470,11 @@ export function createShutdownAll(deps: ShutdownDeps) {
     starting = true;
     try {
       const now = await pve.get<Resource[]>("/cluster/resources?type=vm", session.ticket);
+      // What's on now decides what's redone, not the steps' marks (review 0.3.4 round 2).
+      const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket);
+      const quorate = status.find((x) => x.type === "cluster")?.quorate === 1;
+      const othersOn = status.some((x) => x.type === "node" && x.online === 1 && x.name !== r.plan.last && r.plan.nodes.includes(x.name as string));
+      const inHa = new Map((await pve.get<{ sid?: string; state?: string }[]>("/cluster/ha/resources", session.ticket).catch(() => [])).map((x) => [x.sid ?? "", x.state ?? ""]));
       const self = r.plan.self;
       const at = self ? now.find((x) => Number(x.vmid) === self.id)?.node : null;
       if (self && at && at !== r.plan.last)
@@ -468,12 +483,25 @@ export function createShutdownAll(deps: ShutdownDeps) {
       for (const x of now) {
         if (x.status !== "running" || x.template === 1 || (x.type !== "qemu" && x.type !== "lxc") || Number(x.vmid) === self?.id) continue;
         const g = r.plan.guests.find((y) => y.id === Number(x.vmid));
-        if (g && !g.ha) g.running = true;
-        else if (!g) r.plan.guests.push({ id: Number(x.vmid), type: x.type as GuestType, name: x.name ?? `${x.vmid}`, node: x.node ?? "", running: true, ha: null, boot: false, storages: [] });
+        // In HA now: stopped through HA and put back to its state after, like the others (review 0.3.4 round 2).
+        const ha = inHa.get(`${x.type === "lxc" ? "ct" : "vm"}:${x.vmid}`) || null;
+        if (g) {
+          g.running = true;
+          if (ha && ha !== "stopped") g.ha = ha;
+        } else
+          r.plan.guests.push({
+            id: Number(x.vmid),
+            type: x.type as GuestType,
+            name: x.name ?? `${x.vmid}`,
+            node: x.node ?? "",
+            running: true,
+            ha: ha && ha !== "stopped" ? ha : null,
+            boot: false,
+            storages: [],
+          });
       }
-      const nodesDone = r.steps.find((x) => x.key === "nodes")?.state === "ok";
-      // With the other nodes off, the majority is gone and HA can't be changed: only the guests step is repeated then.
-      const redo = nodesDone ? ["guests"] : ["ha-stop", "guests", "disarm", "nodes"];
+      // With the majority HA can be changed, so everything is redone; without it, the guests and any node still on.
+      const redo = quorate ? ["ha-stop", "guests", "disarm", "nodes"] : othersOn ? ["guests", "nodes"] : ["guests"];
       if (!r.steps.some((x) => x.key === "guests") && r.plan.guests.some((g) => g.running && !g.ha && g.id !== self?.id)) {
         const at2 = r.steps.findIndex((x) => x.key === "disarm" || x.key === "nodes" || x.key === "last");
         r.steps.splice(at2 < 0 ? r.steps.length : at2, 0, { key: "guests", text: "Shut down the guests started since", state: "todo" });
@@ -508,10 +536,13 @@ export function createShutdownAll(deps: ShutdownDeps) {
 
   async function steps(session: Session, r: ShutdownRecord) {
     const list = r.phase === "restore" ? (r.restore ?? []) : r.steps;
+    // A guest that won't start doesn't hold back BossMox's own disks and HA entry: the rest goes on, then it stops (review 0.3.4 round 2).
+    let held: string | null = null;
     for (const s of list) {
       if (s.state === "ok") continue;
       // Work stops with the sign-in it runs on (R6); the record says where, and Finish or Start them again carries on.
-      if (session.ended) return stop(r, `${session.username} signed out before: ${s.text}. ${r.phase === "restore" ? "Start them again" : "Finish"} carries on from there.`);
+      // The last node goes regardless: stopping there would leave one node up without its majority (review 0.3.4 round 2).
+      if (session.ended && s.key !== "last") return stop(r, `${session.username} signed out before: ${s.text}. ${r.phase === "restore" ? "Start them again" : "Finish"} carries on from there.`);
       s.state = "doing";
       if (s.key === "last") {
         // BossMox goes down with this node: the record says it's done before the call, as nothing runs after it.
@@ -530,6 +561,12 @@ export function createShutdownAll(deps: ShutdownDeps) {
       }
       deps.save(r);
       const failed = await (r.phase === "restore" ? restoreStep(session, r, s.key) : shutdownStep(session, r, s.key)).catch((err: Error) => err.message || "it failed");
+      if (failed && r.phase === "restore" && (s.key === "start" || s.key === "ha-start")) {
+        s.state = "failed";
+        held ??= `${s.text}: ${failed}. The rest was done. Start them again tries it again.`;
+        deps.save(r);
+        continue;
+      }
       if (failed) {
         s.state = "failed";
         return stop(
@@ -540,6 +577,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       s.state = "ok";
       deps.save(r);
     }
+    if (held) return stop(r, held);
     r.running = false;
     r.result = r.phase === "restore" ? "started" : "off";
     deps.save(r);
@@ -547,9 +585,10 @@ export function createShutdownAll(deps: ShutdownDeps) {
   }
 
   /** Waits for a Proxmox task; a node that's going down may not answer for a while, so errors are read again. */
-  async function waitTask(node: string, upid: string, ticket: string, limitMs: number): Promise<string | null> {
+  async function waitTask(node: string, upid: string, session: Session, limitMs: number): Promise<string | null> {
     for (const until = deps.now() + limitMs; ; await deps.wait(POLL_MS)) {
-      const s = await pve.get<{ status?: string; exitstatus?: string }>(`/nodes/${enc(node)}/tasks/${enc(upid)}/status`, ticket).catch(() => null);
+      // The session's ticket each time: a wait can outlast the ticket it began with (review 0.3.4 round 2).
+      const s = await pve.get<{ status?: string; exitstatus?: string }>(`/nodes/${enc(node)}/tasks/${enc(upid)}/status`, session.ticket).catch(() => null);
       if (s?.status === "stopped") return s.exitstatus === "OK" || s.exitstatus?.startsWith("WARNINGS") ? null : (s.exitstatus ?? "it failed");
       if (deps.now() > until) return "Proxmox took too long";
     }
@@ -587,7 +626,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       if (storageOf(now) !== s.storage) {
         if (now !== d.from) return `it's ${now} now, not ${d.from} as planned`;
         const upid = await pve.post<string>(`/nodes/${enc(s.node)}/qemu/${s.id}/move_disk`, session, { disk: d.slot, storage: s.storage, delete: "1", ...(s.format ? { format: s.format } : {}) });
-        const failed = await waitTask(s.node, upid, session.ticket, MOVE_MS);
+        const failed = await waitTask(s.node, upid, session, MOVE_MS);
         if (failed) return failed;
       }
       if (storageOf(volumeOf((await configOf(session.ticket, s))[d.slot])) !== s.storage) return `it isn't on ${s.storage}`;
@@ -625,7 +664,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
           .map(async ([node, ids]) => ({ node, upid: await pve.post<string>(`/nodes/${enc(node)}/stopall`, session, { vms: ids.join(","), "force-stop": "1", timeout: "180" }) })),
       );
       for (const task of tasks) {
-        const failed = await waitTask(task.node, task.upid, session.ticket, GUESTS_MS);
+        const failed = await waitTask(task.node, task.upid, session, GUESTS_MS);
         if (failed) return `on ${task.node}: ${failed}`;
       }
       const after = await statusOf(session.ticket);
@@ -645,12 +684,19 @@ export function createShutdownAll(deps: ShutdownDeps) {
           await pve.post<null>(`/nodes/${enc(n)}/status`, session, { command: "shutdown" }).catch((err: Error) => {
             r.notes.push(`Proxmox refused to shut down ${n}: ${err.message || "no reason given"}.`);
           });
+      let misses = 0;
       const left = await until(NODES_MS, async () => {
         // BossMox outside the cluster: once every node is off, none answers, and that's the end (review 0.3.4 F L11).
-        const on = await onlineNow().catch((err) => {
-          if (!p.last) return [];
-          throw err;
-        });
+        const on = await onlineNow()
+          .then((x) => {
+            misses = 0;
+            return x;
+          })
+          .catch((err) => {
+            // A Proxmox answer means a node is up; only two reads in a row that reach nothing count (review 0.3.4 round 2).
+            if (!p.last && !(err instanceof PveError) && ++misses >= 2) return [];
+            throw err;
+          });
         const still = on.filter((n) => others.includes(n));
         return still.length ? still.join(", ") : null;
       });
@@ -674,7 +720,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
     const members = new Set(status.filter((s) => s.type === "node").map((s) => s.name as string));
     const away = r.plan.nodes.filter((n) => members.has(n) && !on.has(n));
     if (away.length)
-      return `Waiting for ${away.join(", ")} to be back on. If ${away.length > 1 ? "one is" : "it's"} gone for good, remove it (Nodes → Remove from the cluster), then Start them again.`;
+      return `Waiting for ${away.join(", ")} to be back on. If ${away.length > 1 ? "one is" : "it's"} gone for good: turn HA back on (Health check) so HA moves its guests off it, remove it (Nodes → Remove from the cluster), then Start them again.`;
     const need = new Map<string, Set<string>>();
     for (const g of r.plan.guests.filter((x) => x.running && on.has(x.node))) for (const s of g.storages) need.set(g.node, (need.get(g.node) ?? new Set()).add(s));
     if (r.plan.self) for (const d of r.plan.self.disks) need.set(r.plan.self.node, (need.get(r.plan.self.node) ?? new Set()).add(storageOf(d.from)));
@@ -738,7 +784,9 @@ export function createShutdownAll(deps: ShutdownDeps) {
       return until(ARM_MS, async () => {
         const state = await armedState(session.ticket);
         if (state === "armed") return null;
-        if (state === "disarmed" && !asked) {
+        // With nothing in HA Proxmox may not report a state at all: there's nothing to arm then (review 0.3.4 round 2).
+        if (state === null && !(await pve.get<unknown[]>("/cluster/ha/resources", session.ticket)).length) return null;
+        if ((state === "disarmed" || state === "disarming") && !asked) {
           await pve.post<null>("/cluster/ha/status/arm-ha", session, {});
           asked = true;
         }
@@ -755,10 +803,16 @@ export function createShutdownAll(deps: ShutdownDeps) {
         }
         const path = `/nodes/${enc(l.node)}/storage/${enc(storageOf(l.volume))}/content`;
         const there = async () => (await pve.get<{ volid?: string }[]>(`${path}?vmid=${s.id}`, session.ticket)).some((v) => v.volid === l.volume);
+        const cloudinit = !!s.disks.find((d) => d.from === l.volume)?.cloudinit;
         if (await there()) {
-          const upid = await pve.delete<string | null>(`${path}/${enc(l.volume)}`, session).catch(() => null);
-          if (typeof upid === "string" && upid.startsWith("UPID:")) await waitTask(l.node, upid, session.ticket, ARM_MS);
+          // Only the cloud-init volume is expected to be held open; any other failure stops the step (review 0.3.4 round 2).
+          const upid = await pve.delete<string | null>(`${path}/${enc(l.volume)}`, session).catch((err) => {
+            if (cloudinit) return null;
+            throw err;
+          });
+          if (typeof upid === "string" && upid.startsWith("UPID:")) await waitTask(l.node, upid, session, ARM_MS);
         }
+        if ((await there()) && !cloudinit) return `${l.volume} is still there`;
         // Still open when BossMox hasn't restarted since it moved: kept, and its disk stays where it is (review 0.3.4 F M2).
         if (await there())
           r.notes.push(
@@ -773,12 +827,13 @@ export function createShutdownAll(deps: ShutdownDeps) {
       const home = storageOf(d.from);
       if (storageOf(volumeOf((await configOf(session.ticket, s))[d.slot])) !== home) {
         const left = r.leftovers.find((l) => l.volume === d.from);
+        // Its old volume is still there (kept above): the drive stays put, as the note says.
         if (left && (await pve.get<{ volid?: string }[]>(`/nodes/${enc(left.node)}/storage/${enc(home)}/content?vmid=${s.id}`, session.ticket)).some((v) => v.volid === d.from)) return null;
         const upid = await pve.post<string>(`/nodes/${enc(s.node)}/qemu/${s.id}/move_disk`, session, { disk: d.slot, storage: home, delete: "1", ...(d.format ? { format: d.format } : {}) });
-        const failed = await waitTask(s.node, upid, session.ticket, MOVE_MS);
+        const failed = await waitTask(s.node, upid, session, MOVE_MS);
         if (failed) return failed;
       }
-      return storageOf(volumeOf((await configOf(session.ticket, s))[d.slot])) === home || r.leftovers.some((l) => l.volume === d.from) ? null : `it isn't back on ${home}`;
+      return storageOf(volumeOf((await configOf(session.ticket, s))[d.slot])) === home ? null : `it isn't back on ${home}`;
     }
     if (key === "self-ha-back" && s?.ha) {
       const sid = `vm:${s.id}`;
@@ -834,7 +889,16 @@ export function createShutdownAll(deps: ShutdownDeps) {
     return null;
   }
 
+  /** Planned nodes still members but off, while a shutdown record waits: HA can be turned back on for those (review 0.3.4 round 2). */
+  async function away(session: Session): Promise<string[]> {
+    const r = record;
+    if (!r || (r.result !== "off" && r.result !== "stopped")) return [];
+    const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket);
+    return r.plan.nodes.filter((n) => status.some((x) => x.type === "node" && x.name === n && x.online !== 1));
+  }
+
   return {
+    away,
     plan,
     start,
     finish,

@@ -312,9 +312,15 @@ test("Add, Remove and Shut down everything don't start under a channel switch (r
 test("Turn HA back on: root@pam, confirmed, and not while a shutdown record waits for Start them again (review 0.3.4 F L12)", async () => {
   const sent: string[] = [];
   let record: unknown = null;
+  let away: string[] = [];
   const actions = clusterActions({
     clusterChanging: () => null,
-    shutdownAll: { job: () => record },
+    jobs: { currentRun: null, runState: { starting: false } },
+    addNode: { running: () => null },
+    removeNode: { running: () => null },
+    nodeUpgrade: { running: () => null },
+    upgradeSources: { busy: () => false },
+    shutdownAll: { job: () => record, running: () => null, away: async () => away },
     pve: { post: async (p: string) => void sent.push(p) },
     audit: () => {},
   } as never);
@@ -325,6 +331,12 @@ test("Turn HA back on: root@pam, confirmed, and not while a shutdown record wait
   record = { result: "off" };
   await assert.rejects(arm(root, { confirm: "arm" }), /Start them again/);
   assert.deepEqual(sent, []);
+  // A node that isn't coming back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
+  away = ["n3"];
+  await arm(root, { confirm: "arm" });
+  assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
+  sent.length = 0;
+  away = [];
   record = null;
   await arm(root, { confirm: "arm" });
   assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);

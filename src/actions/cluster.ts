@@ -200,11 +200,13 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     "ha-arm": async (_name, who, body) => {
       if (who.username !== "root@pam") throw new HttpError(403, "Turning HA back on for the whole cluster needs root@pam.");
       if (body.confirm !== "arm") throw new HttpError(400, "It wasn't confirmed.");
+      notWhileChanging();
       notWhileNodesChange();
       const r = c.shutdownAll.job();
-      if (r?.result === "off" || r?.result === "stopped") throw new HttpError(409, "Start them again turns HA back on with the rest. Use that instead.");
+      // With a shutdown record, only for a node that isn't coming back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
+      if ((r?.result === "off" || r?.result === "stopped") && !(await c.shutdownAll.away(who)).length) throw new HttpError(409, "Start them again turns HA back on with the rest. Use that instead.");
+      // Audited by the action route, like every action.
       await pve.post<null>("/cluster/ha/status/arm-ha", who, {});
-      audit("ha-arm", who.username, "cluster", {});
       return null;
     },
     "node-list-drop": (_name, who, body) => c.removeNode.drop(who, text(body.address, 64), text(body.confirm, 64)),

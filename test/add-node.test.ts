@@ -41,6 +41,8 @@ interface Opts {
   neverOnline?: boolean;
   /** The cluster's root@pam uses a one-time code. */
   needsCode?: boolean;
+  /** The tie-breaker read fails. */
+  qdeviceFails?: boolean;
 }
 
 function lab(o: Opts = {}) {
@@ -65,6 +67,7 @@ function lab(o: Opts = {}) {
     get: async (path: string, ticket?: string) => {
       assert.equal(ticket, "T", "cluster reads use the signed-in session");
       if (path === "/cluster/status") return clusterNodes();
+      if (path === "/cluster/config/qdevice" && o.qdeviceFails) throw new PveError(500, "qdevice unreadable");
       if (path === "/cluster/config/qdevice") return o.qdevice ? { State: "Connected", Model: "Net" } : {};
       if (path === "/cluster/config/join") return JOIN_INFO;
       if (path === "/version") return { version: "9.3.1" };
@@ -342,4 +345,13 @@ test("root with a one-time code is refused before the join; refused passwords an
   const third = await steps(refused);
   await assert.rejects(refused.add.join(root, third.checked.token, CLUSTER_PW, "bmx8-node4"), /couldn't join/);
   assert.ok(refused.st.audits.some((a) => a.startsWith("node-join-failed")));
+});
+
+test("a tie-breaker read that fails refuses, never counts as none (review 0.3.4 round 2)", async () => {
+  const o: Opts = {};
+  const l = lab(o);
+  const { checked } = await steps(l);
+  o.qdeviceFails = true;
+  await assert.rejects(l.add.join(root, checked.token, CLUSTER_PW, "bmx8-node4"), /qdevice unreadable/);
+  assert.equal(l.st.joined, false);
 });

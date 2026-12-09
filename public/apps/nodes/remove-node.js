@@ -151,13 +151,16 @@ export async function watchRemoveNode() {
     // Discard only while the node is still a member: once it's out, the removal can only be finished.
     const canDiscard = !(j.steps ?? []).some((s) => s.key === "node" && s.state === "ok");
     my.stopped = j.node;
+    // Other accounts get no steps: they see the state, and that root@pam carries it on (review 0.3.4 round 2).
     const end = done
-      ? j.result === "stopped"
-        ? `<p class="loginerr">${esc(j.error ?? "")}</p>
-          <p class="meta">Finish checks again that ${esc(j.node)} is gone.${canDiscard ? ` If ${esc(j.node)} is back to stay, Discard sets this removal aside; what was done stays done.` : ""}</p>
+      ? j.result === "stopped" && !j.steps
+        ? `<p class="meta">Only root@pam can finish it or set it aside.</p>${closeRow}`
+        : j.result === "stopped"
+          ? `<p class="loginerr">${esc(j.error ?? "")}</p>
+          <p class="meta">Finish checks again that ${esc(j.node)} is gone.${canDiscard ? ` If ${esc(j.node)} is back to stay, Discard sets this removal aside; what was done stays done. A guest whose settings already moved to another node stays there: don't start it while ${esc(j.node)} runs, or two copies could write the same disk.` : ""}</p>
           <label class="field restartname"><span>Type ${esc(j.node)} to confirm</span><input id="rmfinname" autocomplete="off" spellcheck="false"></label><p id="formerr" class="loginerr" hidden></p>
           <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${canDiscard ? `<button class="btn" data-rmdiscard="1">Discard</button>` : ""}<button class="btn danger" data-rmfinish="1">Finish</button></div>`
-        : closeRow
+          : closeRow
       : "";
     dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${end}`);
     if (done) {
