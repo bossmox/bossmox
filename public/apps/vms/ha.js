@@ -5,6 +5,7 @@ import { closeDialog, closeRow, confirmAction, dialog, setPending } from "../../
 import { runAction } from "../../core/tasks.js";
 import { cluster, refresh } from "../../core/live.js";
 import { renderDetail } from "./detail.js";
+import { askMoveDisk } from "./hardware.js";
 import { onClick } from "../../core/events.js";
 import { my } from "./state.js";
 
@@ -37,7 +38,7 @@ export async function askHa(id) {
   if (c.problems.length) {
     const eject = c.problems.some((p) => p.fix === "eject");
     return dialog(
-      `<h3>HA can't keep ${esc(c.name)} running yet</h3>${c.problems.map((p) => `<p class="loginerr">${esc(p.text)}</p>`).join("")}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${eject ? `<button class="btn primary" data-haeject="${id}">Change the disc</button>` : ""}</div>`,
+      `<h3>HA can't keep ${esc(c.name)} running yet</h3>${c.problems.map((p) => `<p class="loginerr">${esc(p.text)}</p>${p.fix === "move" && p.slot ? `<div class="row-end"><button class="btn" data-hamove="${id}" data-haslot="${esc(p.slot)}">Move ${esc(p.slot)} to shared storage</button></div>` : ""}`).join("")}<div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${eject ? `<button class="btn primary" data-haeject="${id}">Change the disc</button>` : ""}</div>`,
     );
   }
   const fencing = c.firstTime
@@ -87,6 +88,15 @@ export async function askHaRecover(id, node) {
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("haswitch", (d) => askHa(Number(d.haswitch)));
 onClick("harecover", (d) => askHaRecover(Number(d.harecover), d.hanode));
+onClick("hamove", (d) => {
+  if (d.hamove) {
+    closeDialog();
+    my.sel = Number(d.hamove);
+    my.tab = "hardware";
+    renderDetail();
+    return askMoveDisk(d.haslot, "shared");
+  }
+});
 onClick("haeject", (d) => {
   if (d.haeject) {
     closeDialog();

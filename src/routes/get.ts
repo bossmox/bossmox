@@ -41,6 +41,7 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     overview,
     pve,
     snapshotFixFor,
+    snapshotMovesFor,
     updateView,
     viewerOf,
     help,
@@ -258,8 +259,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const { path } = guestPath(name, { guest: params.get("guest"), type: params.get("type") });
       const feature = await pve.get<{ hasFeature?: number }>(`${path}/feature?feature=snapshot`, session.ticket);
-      if (feature.hasFeature === 1 || params.get("type") !== "qemu") return json(res, 200, { supported: feature.hasFeature === 1, fix: [] });
-      return json(res, 200, { supported: false, fix: await snapshotFixFor(name, path, session.ticket) });
+      if (feature.hasFeature === 1) return json(res, 200, { supported: true, fix: [], move: [] });
+      const fix = params.get("type") === "qemu" ? await snapshotFixFor(name, path, session.ticket) : [];
+      // Converting in place isn't enough: offer moving the disks that sit on storage that can't snapshot (ADR 0049).
+      return json(res, 200, { supported: false, fix, move: fix.length ? [] : await snapshotMovesFor(name, path, params.get("type") === "lxc" ? "lxc" : "qemu", session.ticket) });
     },
     "/api/reboot-plan": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";

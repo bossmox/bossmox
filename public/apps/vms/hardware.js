@@ -3,7 +3,7 @@ import { $, esc } from "../../core/dom.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { cluster, refresh } from "../../core/live.js";
-import { bridgeOptions, guestBody, planFor, storageOptions } from "../../features/forms.js";
+import { bridgeOptions, guestBody, planFor, poolOption, storageOptions } from "../../features/forms.js";
 import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
 
@@ -50,6 +50,48 @@ export function addDisk() {
   if (!Number.isInteger(sizeGb) || sizeGb < 1) return formError("Enter a whole number of GB.");
   if (v.type === "lxc" && !$("#diskmount").value.trim()) return formError("Enter where it should appear, such as /data.");
   runAction("disk-add", v.node, `Adding a disk to ${v.name}`, { ...guestBody(v), sizeGb, storage: $("#diskstore").value, mount: $("#diskmount")?.value.trim() ?? "" }, after);
+}
+
+const MOVE_FOR = {
+  snapshots: { keep: (s) => s.snapshots, none: "This node has no other storage that can take snapshots of it." },
+  shared: { keep: (s) => s.shared, none: "This node has no storage that every node shares, with room for it." },
+};
+
+/** Move a disk to other storage (ADR 0049). `only` narrows the list for the Snapshots and HA offers. */
+export async function askMoveDisk(slot, only = "") {
+  const v = selected();
+  const d = v?.disks.find((x) => x.slot === slot);
+  if (!v || !d) return;
+  const title = `<h3>Move ${d.boot ? "the boot disk" : `disk ${esc(slot)}`} of ${esc(v.name)}</h3>`;
+  if (v.type === "lxc" && v.running) return dialog(`${title}<p>Shut ${esc(v.name)} down first. Proxmox can't move a running container's disk.</p>${closeRow}`);
+  if (v.snapshots.length)
+    return dialog(
+      `${title}<p>${esc(v.name)} has snapshots, and Proxmox can't move a disk that has them. Delete the snapshots first, or back it up and restore it to the other storage.</p>${closeRow}`,
+    );
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  const rule = MOVE_FOR[only];
+  const places = plan.storages.filter((s) => s.name !== d.storage && s.freeGb >= d.sizeGb && (!rule || rule.keep(s)));
+  if (!places.length) return dialog(`${title}<p>${rule ? rule.none : `${esc(v.node)} has no other storage with room for this ${Number(d.sizeGb)} GB disk.`}</p>${closeRow}`);
+  my.editDisk = slot;
+  const option = (s) => poolOption(v.node, s).replace("</option>", `${s.shared ? ", every node shares it" : ""}</option>`);
+  dialog(`${title}<p>It's ${Number(d.sizeGb)} GB on ${esc(d.storage)}. It's copied to the storage you pick, then the old copy is removed.${v.running ? ` ${esc(v.name)} keeps running while it moves.` : ""}</p>
+    <p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Move it to</span><select id="movestore">${places.map(option).join("")}</select></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-diskmovego="1">Move disk</button></div>`);
+}
+
+export function moveDisk() {
+  const v = selected();
+  const storage = $("#movestore")?.value;
+  if (!v || !storage) return formError("Pick a storage.");
+  // Snapshots and HA asked their storage question before; after the move it's asked again.
+  if (my.snapSupport) delete my.snapSupport[v.id];
+  runAction("disk-move", v.node, `Moving a disk of ${v.name} to ${storage}`, { ...guestBody(v), disk: my.editDisk, storage }, after);
 }
 
 export function askRemoveDisk(slot) {
@@ -175,6 +217,8 @@ onClick("diskgrow", (d) => askGrow(d.diskgrow));
 onClick("growgo", () => growDisk());
 onClick("diskadd", () => askAddDisk());
 onClick("diskaddgo", () => addDisk());
+onClick("diskmove", (d) => askMoveDisk(d.diskmove, d.diskonly ?? ""));
+onClick("diskmovego", () => moveDisk());
 onClick("diskremove", (d) => askRemoveDisk(d.diskremove));
 onClick("diskremovego", (d, t) => {
   if (d.diskremovego) {

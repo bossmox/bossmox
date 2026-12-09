@@ -1,7 +1,7 @@
 import { clonesOf, type RawConfig } from "../model.js";
 import { containerForm, CreateError, discDownload, discForm, vmForm, type CreateInput } from "../create.js";
 import { changesForm, SettingsError } from "../guest-settings.js";
-import { addDiskForm, addNicForm, addressForm, growForm, HardwareError, removeDiskForm, removeNicForm } from "../hardware.js";
+import { addDiskForm, addNicForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -215,6 +215,33 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const unused = Object.entries(after).find(([k, v]) => /^unused\d+$/.test(k) && String(v) === volume)?.[0];
       if (unused) await pve.put<null>(`${path}/config`, who, { delete: unused });
       return null;
+    },
+    "disk-move": async (name, who, body) => {
+      // ADR 0049. The person's own ticket does the move, so Proxmox's permissions decide; the page follows the task.
+      const { path } = guestPath(name, body);
+      const type = kindOf(body);
+      const storage = text(body.storage, 64);
+      if (!STORAGE.test(storage)) throw new HttpError(400, "Pick a storage.");
+      const [config, status, snapshots, storages] = await Promise.all([
+        pve.get<RawConfig>(`${path}/config`, who.ticket),
+        pve.get<{ status?: string }>(`${path}/status/current`, who.ticket),
+        pve.get<{ name: string }[]>(`${path}/snapshot`, who.ticket),
+        pve.get<MoveTarget[]>(`/nodes/${encodeURIComponent(name)}/storage?content=${type === "qemu" ? "images" : "rootdir"}`, who.ticket),
+      ]);
+      let form: Record<string, string>;
+      try {
+        form = moveDiskForm(
+          type,
+          config,
+          text(body.disk, 16),
+          storages.find((s) => s.storage === storage),
+          { running: status.status !== "stopped", snapshots: snapshots.filter((s) => s.name !== "current").length },
+        );
+      } catch (err) {
+        if (err instanceof HardwareError) throw new HttpError(400, err.message);
+        throw err;
+      }
+      return pve.post<string>(`${path}/${type === "qemu" ? "move_disk" : "move_volume"}`, who, form);
     },
     "nic-add": async (name, who, body) => {
       const { path } = guestPath(name, body);

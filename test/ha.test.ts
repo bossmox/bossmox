@@ -16,6 +16,15 @@ test("disks: shared storage passes; a node's own disk, folder or disc doesn't, a
   assert.deepEqual(diskProblems("qemu", { ide0: "ISCSI_SHARE:vm-1-cloudinit,media=cdrom" }, new Set(), "n1"), [], "the cloud-init drive isn't a disc to eject");
 });
 
+test("disks: an ordinary disk on a node's own storage offers the move; a firmware disk doesn't (ADR 0049)", () => {
+  const [disk] = diskProblems("qemu", { scsi0: "local-lvm:vm-1-disk-0,size=8G" }, shared, "n1");
+  assert.equal(disk?.fix, "move");
+  assert.equal(disk?.slot, "scsi0");
+  const [efi] = diskProblems("qemu", { efidisk0: "local-lvm:vm-1-disk-1,size=4M" }, shared, "n1");
+  assert.equal(efi?.fix, undefined, "firmware disks aren't on the Hardware tab");
+  assert.equal(diskProblems("lxc", { rootfs: "local-lvm:vm-2-disk-0,size=8G" }, shared, "n1")[0]?.slot, "rootfs");
+});
+
 test("votes: three, or a tie-breaker's, or HA can't help", () => {
   assert.equal(voteProblem(3, 3), null);
   assert.equal(voteProblem(3, 2), null, "two nodes and a working tie-breaker");

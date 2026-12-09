@@ -10,7 +10,7 @@ import { Terminals, type TermProxy } from "./terminal.js";
 import type { RawConfig, RawResource } from "./model.js";
 import { FILE_STORAGE } from "./create.js";
 import { hostIsValid, StorageError } from "./storage.js";
-import { pickAddresses, snapshotFix, HardwareError } from "./hardware.js";
+import { pickAddresses, snapshotFix, snapshotMoves, HardwareError } from "./hardware.js";
 import { networkInterfaces } from "node:os";
 import { PveClient, PveError, type Identity } from "./pve.js";
 import { plainError } from "./plain-errors.js";
@@ -494,6 +494,11 @@ async function snapshotFixFor(node: string, path: string, ticket: string): Promi
   return snapshotFix(config as Parameters<typeof snapshotFix>[0], Object.fromEntries(storages.map((s) => [s.storage, s.type ?? ""])));
 }
 
+async function snapshotMovesFor(node: string, path: string, type: "qemu" | "lxc", ticket: string): Promise<string[]> {
+  const [config, storages] = await Promise.all([pve.get<RawConfig>(`${path}/config`, ticket), pve.get<{ storage: string; type?: string }[]>(`/nodes/${encodeURIComponent(node)}/storage`, ticket)]);
+  return snapshotMoves(type, config as Parameters<typeof snapshotMoves>[1], Object.fromEntries(storages.map((s) => [s.storage, s.type ?? ""])));
+}
+
 /** Whether a storage keeps VM disks as files, from the node's own list, which only shows what the person can use. */
 async function keepsFiles(node: string, storage: string, ticket: string): Promise<boolean> {
   const list = await pve.get<{ storage: string; type?: string }[]>(`/nodes/${encodeURIComponent(node)}/storage`, ticket);
@@ -910,6 +915,7 @@ const routeContext = {
   overview,
   pve,
   snapshotFixFor,
+  snapshotMovesFor,
   updateView,
   proxmoxNotice,
   upgradeReady,

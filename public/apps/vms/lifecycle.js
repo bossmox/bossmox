@@ -84,9 +84,10 @@ export function askPower(power, id = my.sel) {
 export async function checkSnapshots(v) {
   if (my.snapSupport?.[v.id] !== undefined) return;
   try {
-    const { supported, fix } = await signal(`api/snapshot-support?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
+    const { supported, fix, move } = await signal(`api/snapshot-support?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
     my.snapSupport = { ...my.snapSupport, [v.id]: supported };
     my.snapFix = { ...my.snapFix, [v.id]: fix ?? [] };
+    my.snapMove = { ...my.snapMove, [v.id]: move ?? [] };
     if (my.tab === "snapshots") renderDetail();
   } catch {
     /* Proxmox still refuses in plain view if this check couldn't run. */

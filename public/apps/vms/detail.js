@@ -69,7 +69,7 @@ const TAB = {
   hardware: (v) => {
     const lock = v.template ? "" : "1";
     const disk = (d) =>
-      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.boot ? "" : `<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
+      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.storage.startsWith("/") ? "" : `<button class="btn" data-diskmove="${esc(d.slot)}">Move</button>`}${d.boot ? "" : `<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
     const nic = (n) =>
       `<div class="snap"><div>${esc(n.bridge || "Not connected")}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}<small>${v.type === "lxc" ? `${esc(addrWords(n))}, ` : ""}${esc(n.model)}, ${esc(n.mac)}</small></div><div class="actions">${lock && v.type === "lxc" ? `<button class="btn" data-addrchange="${esc(n.slot)}">Change address</button>` : ""}${lock && v.nics.length > 1 ? `<button class="btn" data-nicremove="${esc(n.slot)}">Remove</button>` : ""}</div></div>`;
     return `${v.configLoaded ? "" : `<p class="meta">Proxmox didn't return this guest's settings.</p>`}
@@ -116,7 +116,12 @@ function agentHelp(v) {
 
 function snapshotAdvice(v) {
   const fix = my.snapFix?.[v.id] ?? [];
-  if (!fix.length) return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.</div></div>`;
+  if (!fix.length) {
+    // Storage on this node that can take snapshots is offered for each disk that's on storage that can't (ADR 0049).
+    const move = (my.snapMove?.[v.id] ?? []).filter((slot) => v.disks.some((d) => d.slot === slot));
+    const buttons = move.map((slot) => `<button class="btn" data-diskmove="${esc(slot)}" data-diskonly="snapshots">Move ${move.length > 1 ? esc(slot) : "it"}</button>`).join("");
+    return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.${move.length ? " Moving the disk to storage that can take them makes snapshots work." : ""}</div>${buttons}</div>`;
+  }
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
 }
 

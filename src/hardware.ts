@@ -85,6 +85,49 @@ export function snapshotFix(config: Config, storageTypes: Record<string, string>
   return convert;
 }
 
+/** Storage that can snapshot a disk of this kind once it's there: a VM's disk moved to a folder or share is made qcow2. */
+export function takesSnapshots(type: "qemu" | "lxc", storageType: string): boolean {
+  return SNAP_POOLS.has(storageType) || (type === "qemu" && FILE_TYPES.has(storageType));
+}
+
+/** The disks whose storage can't take snapshots, offered a move when converting them in place wouldn't do (ADR 0049). */
+export function snapshotMoves(type: "qemu" | "lxc", config: Config, storageTypes: Record<string, string>): string[] {
+  return readDisks(type, config)
+    .filter((d) => d.storage && !takesSnapshots(type, storageTypes[d.storage] ?? ""))
+    .map((d) => d.slot);
+}
+
+/** A storage on the guest's node, as Proxmox lists it there. */
+export interface MoveTarget {
+  storage: string;
+  type?: string;
+  active?: number;
+  enabled?: number;
+  avail?: number;
+}
+
+/**
+ * Move one disk to other storage (ADR 0049). Proxmox's own refusals (a running container, a disk with snapshots) are
+ * said before anything starts. The old copy is removed after the move, as Proxmox's "Delete source" does.
+ */
+export function moveDiskForm(type: "qemu" | "lxc", config: Config, slot: string, target: MoveTarget | undefined, state: { running: boolean; snapshots: number }): Record<string, string> {
+  const value = String(config[slot] ?? "");
+  if (!Object.hasOwn(config, slot) || !(type === "qemu" ? QEMU_DISK : LXC_DISK).test(slot) || value.includes("media=cdrom") || value === "none") throw new HardwareError("That disk doesn't exist.");
+  const volume = value.split(",")[0] ?? "";
+  if (!volume.includes(":")) throw new HardwareError("That's a folder on the node itself, not a disk Proxmox can move.");
+  if (!target || target.enabled === 0) throw new HardwareError("That storage isn't on this guest's node, or it can't hold this kind of disk.");
+  if (target.active === 0) throw new HardwareError(`${target.storage} isn't available on this node right now.`);
+  if (volume.split(":")[0] === target.storage) throw new HardwareError(`It's already on ${target.storage}.`);
+  if (type === "lxc" && state.running) throw new HardwareError("Shut the container down first. Proxmox can't move a running container's disk.");
+  if (state.snapshots > 0) throw new HardwareError("It has snapshots, and Proxmox can't move a disk that has them. Delete the snapshots first, or back it up and restore it to the other storage.");
+  const size = sizeGb(value);
+  if (target.avail !== undefined && size > 0 && target.avail < size * 1024 ** 3)
+    throw new HardwareError(`${target.storage} has ${Math.floor(target.avail / 1024 ** 3)} GB free, and the disk is ${size} GB.`);
+  if (type === "lxc") return { volume: slot, storage: target.storage, delete: "1" };
+  // On a folder or share a raw disk couldn't be snapshotted, so ask for qcow2 as Proxmox's own screen does.
+  return { disk: slot, storage: target.storage, delete: "1", ...(FILE_TYPES.has(target.type ?? "") ? { format: "qcow2" } : {}) };
+}
+
 export function readNics(type: "qemu" | "lxc", config: Config) {
   return Object.entries(config)
     .filter(([k]) => NIC.test(k))
