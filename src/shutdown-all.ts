@@ -474,7 +474,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket);
       const quorate = status.find((x) => x.type === "cluster")?.quorate === 1;
       const othersOn = status.some((x) => x.type === "node" && x.online === 1 && x.name !== r.plan.last && r.plan.nodes.includes(x.name as string));
-      const inHa = new Map((await pve.get<{ sid?: string; state?: string }[]>("/cluster/ha/resources", session.ticket).catch(() => [])).map((x) => [x.sid ?? "", x.state ?? ""]));
+      const inHa = new Map((await pve.get<{ sid?: string; state?: string }[]>("/cluster/ha/resources", session.ticket)).map((x) => [x.sid ?? "", x.state ?? ""]));
       const self = r.plan.self;
       const at = self ? now.find((x) => Number(x.vmid) === self.id)?.node : null;
       if (self && at && at !== r.plan.last)
@@ -484,10 +484,13 @@ export function createShutdownAll(deps: ShutdownDeps) {
         if (x.status !== "running" || x.template === 1 || (x.type !== "qemu" && x.type !== "lxc") || Number(x.vmid) === self?.id) continue;
         const g = r.plan.guests.find((y) => y.id === Number(x.vmid));
         // In HA now: stopped through HA and put back to its state after, like the others (review 0.3.4 round 2).
-        const ha = inHa.get(`${x.type === "lxc" ? "ct" : "vm"}:${x.vmid}`) || null;
+        // "ignored" is a plain guest to HA, as in the plan (review 0.3.4 round 3).
+        const ha = ((s) => (s === "ignored" ? null : s))(inHa.get(`${x.type === "lxc" ? "ct" : "vm"}:${x.vmid}`) || null);
         if (g) {
           g.running = true;
-          if (ha && ha !== "stopped") g.ha = ha;
+          // Out of HA since: a plain guest now, or HA's stop step would wait on it for good (review 0.3.4 round 3).
+          if (!ha) g.ha = null;
+          else if (ha !== "stopped") g.ha = ha;
         } else
           r.plan.guests.push({
             id: Number(x.vmid),
@@ -502,6 +505,17 @@ export function createShutdownAll(deps: ShutdownDeps) {
       }
       // With the majority HA can be changed, so everything is redone; without it, the guests and any node still on.
       const redo = quorate ? ["ha-stop", "guests", "disarm", "nodes"] : othersOn ? ["guests", "nodes"] : ["guests"];
+      // A guest put in HA since needs the HA stop step, before the guests (review 0.3.4 round 3).
+      if (!r.steps.some((x) => x.key === "ha-stop") && r.plan.guests.some((g) => g.running && g.ha && g.ha !== "stopped" && g.id !== self?.id)) {
+        const at3 = r.steps.findIndex((x) => x.key === "guests" || x.key === "disarm" || x.key === "nodes" || x.key === "last");
+        r.steps.splice(at3 < 0 ? r.steps.length : at3, 0, { key: "ha-stop", text: "Stop the HA guests started since", state: "todo" });
+        // And HA turned off before the nodes go, as when the plan had HA guests.
+        if (quorate && !r.steps.some((x) => x.key === "disarm")) {
+          const at4 = r.steps.findIndex((x) => x.key === "nodes" || x.key === "last");
+          r.steps.splice(at4 < 0 ? r.steps.length : at4, 0, { key: "disarm", text: "Turn HA off for the whole cluster, so no node resets itself", state: "todo" });
+          r.plan.disarm = true;
+        }
+      }
       if (!r.steps.some((x) => x.key === "guests") && r.plan.guests.some((g) => g.running && !g.ha && g.id !== self?.id)) {
         const at2 = r.steps.findIndex((x) => x.key === "disarm" || x.key === "nodes" || x.key === "last");
         r.steps.splice(at2 < 0 ? r.steps.length : at2, 0, { key: "guests", text: "Shut down the guests started since", state: "todo" });
@@ -543,6 +557,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       // Work stops with the sign-in it runs on (R6); the record says where, and Finish or Start them again carries on.
       // The last node goes regardless: stopping there would leave one node up without its majority (review 0.3.4 round 2).
       if (session.ended && s.key !== "last") return stop(r, `${session.username} signed out before: ${s.text}. ${r.phase === "restore" ? "Start them again" : "Finish"} carries on from there.`);
+      const before = s.state;
       s.state = "doing";
       if (s.key === "last") {
         // BossMox goes down with this node: the record says it's done before the call, as nothing runs after it.
@@ -561,9 +576,16 @@ export function createShutdownAll(deps: ShutdownDeps) {
       }
       deps.save(r);
       const failed = await (r.phase === "restore" ? restoreStep(session, r, s.key) : shutdownStep(session, r, s.key)).catch((err: Error) => err.message || "it failed");
-      if (failed && r.phase === "restore" && (s.key === "start" || s.key === "ha-start")) {
+      if (failed && r.phase === "restore" && SOFT.includes(s.key)) {
+        // Tried once already: it's left to the person, so Start them again can end (review 0.3.4 round 3).
+        if (before === "failed") {
+          r.notes.push(`${s.text}: ${failed}, again. BossMox left it for you to sort out.`);
+          s.state = "ok";
+          deps.save(r);
+          continue;
+        }
         s.state = "failed";
-        held ??= `${s.text}: ${failed}. The rest was done. Start them again tries it again.`;
+        held ??= `${s.text}: ${failed}. The rest was done. Start them again tries it once more, then leaves it to you.`;
         deps.save(r);
         continue;
       }
@@ -608,6 +630,9 @@ export function createShutdownAll(deps: ShutdownDeps) {
   const armedState = async (t: string) => (await pve.get<HaStatus[]>("/cluster/ha/status/current", t)).find((x) => x.type === "fencing")?.["armed-state"] ?? null;
   const statusOf = async (t: string) => new Map((await pve.get<Resource[]>("/cluster/resources?type=vm", t)).map((r) => [Number(r.vmid), r]));
   const configOf = (t: string, s: SelfPlan) => pve.get<Config>(`/nodes/${enc(s.node)}/qemu/${s.id}/config`, t);
+
+  /** Start them again steps that don't stop the rest when they fail. */
+  const SOFT = ["start", "ha-start", "leftovers"];
 
   /** One shutdown step, done and read back; null when it's done. Each can run twice. */
   async function shutdownStep(session: Session, r: ShutdownRecord, key: string): Promise<string | null> {
@@ -765,7 +790,8 @@ export function createShutdownAll(deps: ShutdownDeps) {
       r.phase = "restore";
       r.restore = restoreSteps(r.plan, r);
     }
-    for (const s of r.restore ?? []) if (s.state === "failed") s.state = "todo";
+    // A guest or leftover step that failed keeps its mark: the second try leaves it to the person (review 0.3.4 round 3).
+    for (const s of r.restore ?? []) if (s.state === "failed" && !SOFT.includes(s.key)) s.state = "todo";
     r.running = true;
     r.result = null;
     r.error = null;
@@ -785,7 +811,13 @@ export function createShutdownAll(deps: ShutdownDeps) {
         const state = await armedState(session.ticket);
         if (state === "armed") return null;
         // With nothing in HA Proxmox may not report a state at all: there's nothing to arm then (review 0.3.4 round 2).
-        if (state === null && !(await pve.get<unknown[]>("/cluster/ha/resources", session.ticket)).length) return null;
+        // Unless BossMox turned it off itself: then it's asked to turn on once first (review 0.3.4 round 3).
+        if (state === null && !(await pve.get<unknown[]>("/cluster/ha/resources", session.ticket)).length) {
+          if (asked || !r.steps.some((x) => x.key === "disarm" && x.state !== "todo")) return null;
+          await pve.post<null>("/cluster/ha/status/arm-ha", session, {});
+          asked = true;
+          return "HA didn't finish turning on";
+        }
         if ((state === "disarmed" || state === "disarming") && !asked) {
           await pve.post<null>("/cluster/ha/status/arm-ha", session, {});
           asked = true;

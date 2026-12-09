@@ -162,7 +162,7 @@ export async function watchRemoveNode() {
           <div class="row-end"><button class="btn" data-dlg="cancel">Close</button>${canDiscard ? `<button class="btn" data-rmdiscard="1">Discard</button>` : ""}<button class="btn danger" data-rmfinish="1">Finish</button></div>`
           : closeRow
       : "";
-    dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${end}`);
+    dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || (j.steps ? "<p>Starting.</p>" : "")}</div>${end}`);
     if (done) {
       setTaskRunning(false);
       my.plan = null;

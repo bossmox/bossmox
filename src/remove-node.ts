@@ -316,6 +316,10 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if (address && (await deps.answers(address, port))) return `Something answers at ${node}'s address (${address}) again.`;
     const ha = await pve.get<{ type?: string; sid?: string; node?: string }[]>("/cluster/ha/status/current", session.ticket);
     const stuck = ha.filter((h) => h.type === "service" && h.node === node).map((h) => h.sid ?? "");
+    const fencing = (ha as { type?: string; "armed-state"?: string }[]).find((h) => h.type === "fencing")?.["armed-state"];
+    // HA turned off never moves them: say how (review 0.3.4 round 3).
+    if (stuck.length && (fencing === "disarmed" || fencing === "disarming"))
+      return `HA is turned off for the whole cluster, so it won't bring ${stuck.join(", ")} back from ${node}. Turn HA back on first (Health check), wait about 2 minutes, then Finish.`;
     if (stuck.length) return `HA is still bringing ${stuck.join(", ")} back from ${node}.`;
     return null;
   }
@@ -487,6 +491,8 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
         starting = false;
       }
       if (why) throw new HttpError(409, `${why} Remove is only for a node that's gone. If ${r.node} is back to stay, set this removal aside (Discard).`);
+      // A Discard may have landed during the checks (review 0.3.4 round 3).
+      if (record !== r || r.result !== "stopped") throw new HttpError(409, "The removal changed while BossMox checked. Look again.");
     }
     r.running = true;
     r.result = null;
@@ -503,9 +509,16 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     const r = record;
     if (r?.result !== "stopped") throw new HttpError(400, "There's no removal to set aside.");
     if (confirm.toLowerCase() !== r.node.toLowerCase()) throw new HttpError(400, "It wasn't confirmed.");
-    // Proxmox's member list decides, not the step's mark: BossMox may have stopped between removing it and saving (review 0.3.4 round 2).
-    const members = (await pve.get<{ node?: string; name?: string }[]>("/cluster/config/nodes", session.ticket)).map((m) => m.node ?? m.name ?? "");
-    if (r.steps.find((s) => s.key === "node")?.state === "ok" || !members.includes(r.node)) throw new HttpError(400, `${r.node} is already out of the cluster, so this removal can only be finished.`);
+    // Claimed while it reads, so a Finish can't start on it meanwhile (review 0.3.4 round 3).
+    starting = true;
+    try {
+      // Proxmox's member list decides, not the step's mark: BossMox may have stopped between removing it and saving (review 0.3.4 round 2).
+      const members = (await pve.get<{ node?: string; name?: string }[]>("/cluster/config/nodes", session.ticket)).map((m) => m.node ?? m.name ?? "");
+      if (r.steps.find((s) => s.key === "node")?.state === "ok" || !members.includes(r.node))
+        throw new HttpError(400, `${r.node} is already out of the cluster, so this removal can only be finished.`);
+    } finally {
+      starting = false;
+    }
     if (record !== r || r.result !== "stopped") throw new HttpError(409, "The removal changed while BossMox checked. Look again.");
     r.result = "discarded";
     r.error = null;

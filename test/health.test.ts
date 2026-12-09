@@ -322,7 +322,8 @@ test("HA off with a shutdown record and a node that isn't back: Turn HA back on,
   const at = Date.UTC(2026, 11, 9);
   const shutdown = { result: "off" as const, phase: "shutdown" as const, by: "someone else", at, running: -1, error: "", away: ["n3"] };
   const off = by(buildHealth({ ...base(), haDisarmed: true, shutdown }), "ha-disarmed");
-  assert.equal(off?.title, "HA is turned off, and n3 isn't back");
+  assert.equal(off?.title, "HA is turned off, and n3 isn't back yet");
+  assert.equal(off?.status, "warn", "nodes are away for a while in every power-on");
   assert.deepEqual(off?.fix, { kind: "ha-arm", label: "Turn HA back on" });
   assert.match(by(buildHealth({ ...base(), shutdown }), "shutdown-off")?.detail ?? "", /^Start them again/);
 });

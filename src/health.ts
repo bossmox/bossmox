@@ -346,9 +346,10 @@ export function buildHealth(h: HealthInput): Check[] {
     add({
       id: "ha-disarmed",
       group: "Nodes",
-      status: "bad",
-      title: "HA is turned off, and " + h.shutdown.away.join(", ") + (h.shutdown.away.length > 1 ? " aren't" : " isn't") + " back",
-      detail: `If ${h.shutdown.away.length > 1 ? "one is" : "it's"} gone for good, turn HA back on so HA moves its guests to the other nodes, then remove it (Nodes → Remove from the cluster), then Start them again. HA starts its own guests when it's back on.`,
+      // A warning: during a normal power-on nodes are away for a while (review 0.3.4 round 3).
+      status: "warn",
+      title: "HA is turned off, and " + h.shutdown.away.join(", ") + (h.shutdown.away.length > 1 ? " aren't" : " isn't") + " back yet",
+      detail: `If ${h.shutdown.away.length > 1 ? "one is" : "it's"} gone for good, turn HA back on so HA moves its guests to the other nodes, then remove it (Nodes → Remove from the cluster), then Start them again, which starts them.`,
       fix: { kind: "ha-arm" as const, label: "Turn HA back on" },
     });
   else if (h.haDisarmed && !h.shutdown)

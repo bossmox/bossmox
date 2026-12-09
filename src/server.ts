@@ -483,7 +483,8 @@ async function loadHealth(session: Session) {
         at: r.startedAt,
         running: root ? r.plan.guests.filter((g) => g.running).length : -1,
         error: root ? (r.error ?? "") : "",
-        away: r.plan.nodes.filter((n) => data.nodes.some((x) => x.name === n && !x.online)),
+        // root@pam only: it comes with a root-only fix (review 0.3.4 round 3).
+        away: root ? r.plan.nodes.filter((n) => data.nodes.some((x) => x.name === n && !x.online)) : [],
       };
     })(),
     // Not while Shut down everything runs: it turned HA off on purpose (review 0.3.4 round 2).

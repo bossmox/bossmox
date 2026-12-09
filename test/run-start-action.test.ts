@@ -313,9 +313,10 @@ test("Turn HA back on: root@pam, confirmed, and not while a shutdown record wait
   const sent: string[] = [];
   let record: unknown = null;
   let away: string[] = [];
+  let busy: string | null = null;
   const actions = clusterActions({
     clusterChanging: () => null,
-    jobs: { currentRun: null, runState: { starting: false } },
+    jobs: { currentRun: null, runState: { starting: false }, busy: () => busy },
     addNode: { running: () => null },
     removeNode: { running: () => null },
     nodeUpgrade: { running: () => null },
@@ -338,6 +339,9 @@ test("Turn HA back on: root@pam, confirmed, and not while a shutdown record wait
   sent.length = 0;
   away = [];
   record = null;
+  busy = "BossMox is moving guests off n2.";
+  await assert.rejects(arm(root, { confirm: "arm" }), /moving guests off n2/);
+  busy = null;
   await arm(root, { confirm: "arm" });
   assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
 });

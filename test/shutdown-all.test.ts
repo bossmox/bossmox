@@ -799,7 +799,8 @@ test("a long wait reads the session's ticket each time (review 0.3.4 round 2)", 
   const p = await s.sa.plan(root);
   await s.sa.start(me, p.token, "bmx8lab");
   await s.settle();
-  assert.equal(lab.taskTickets.at(-1), "t2");
+  // The first wait began with "t"; its next read uses the renewed ticket.
+  assert.deepEqual(lab.taskTickets.slice(0, 2), ["t", "t2"]);
 });
 
 test("BossMox outside the cluster: a Proxmox answer never counts as every node off (review 0.3.4 round 2)", async () => {
@@ -819,6 +820,8 @@ test("Start them again with nothing left in HA: no state to read, nothing to arm
   await shutDown(lab, s);
   assert.equal(s.sa.job()?.result, "off", s.sa.job()?.error ?? "");
   for (const n of ["n1", "n2", "n3"]) lab.online.set(n, true);
+  // And Proxmox reports no state at all (unverified on a real cluster).
+  lab.hideFencing = true;
   await s.sa.restore(root);
   await s.settle();
   assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
@@ -826,6 +829,11 @@ test("Start them again with nothing left in HA: no state to read, nothing to arm
     lab.ha.some((h) => h.sid === "vm:100"),
     "BossMox is back in HA",
   );
+  assert.ok(
+    lab.calls.some((c) => c.startsWith("POST /cluster/ha/status/arm-ha")),
+    "HA was asked to turn on, as BossMox turned it off",
+  );
+  assert.equal(lab.armed, "armed");
 });
 
 test("a guest that won't start doesn't hold back BossMox's disks and HA entry (review 0.3.4 round 2)", async () => {
@@ -844,6 +852,11 @@ test("a guest that won't start doesn't hold back BossMox's disks and HA entry (r
     "BossMox is back in HA",
   );
   assert.equal(lab.guests[0]?.config.scsi0, "SAN:vm-100-disk-0,aio=native,size=1G", "its disk is back");
+  // Once more, then it's left to the person and Start them again ends (review 0.3.4 round 3).
+  await s.sa.restore(root);
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
+  assert.match(s.sa.job()?.notes.join(" ") ?? "", /web didn't start, again\. BossMox left it for you/);
 });
 
 test("Health's away list: Turn HA back on for a node that isn't coming back (review 0.3.4 round 2)", async () => {
@@ -855,7 +868,7 @@ test("Health's away list: Turn HA back on for a node that isn't coming back (rev
   assert.match((await s.sa.waitingFor(root)) ?? "", /turn HA back on \(Health check\)/);
 });
 
-test("a leftover that isn't cloud-init and can't be deleted stops the step (review 0.3.4 round 2)", async () => {
+test("a leftover that isn't cloud-init and can't be deleted stops Start them again once, after the rest (review 0.3.4 rounds 2 and 3)", async () => {
   const lab = makeLab({ selfHa: false });
   const s = setup(lab);
   await shutDown(lab, s);
@@ -870,4 +883,59 @@ test("a leftover that isn't cloud-init and can't be deleted stops the step (revi
   await s2.settle();
   assert.equal(s2.sa.job()?.result, "stopped");
   assert.match(s2.sa.job()?.error ?? "", /refused by the test/);
+  assert.ok(s2.sa.job()?.restore?.some((x) => x.key === "self-ha-back" || x.key.startsWith("back:")) !== undefined);
+  await s2.sa.restore(root);
+  await s2.settle();
+  assert.equal(s2.sa.job()?.result, "started", s2.sa.job()?.error ?? "");
+  assert.match(s2.sa.job()?.notes.join(" ") ?? "", /again\. BossMox left it for you/);
+});
+
+test("Finish: a guest HA ignores is plain, and one put in HA since gets the HA stop step (review 0.3.4 round 3)", async () => {
+  const lab = makeLab({ selfHa: false });
+  lab.ha = [];
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  assert.equal(p.disarm, false);
+  lab.refusePower = "n1";
+  await s.sa.start(root, p.token, "bmx8lab");
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "stopped");
+  for (const n of ["n2", "n3"]) lab.online.set(n, true);
+  lab.guests.push({ id: 107, type: "qemu", name: "ign", node: "n2", status: "running", config: { name: "ign" } });
+  lab.guests.push({ id: 108, type: "qemu", name: "newha", node: "n3", status: "running", config: { name: "newha" } });
+  lab.ha.push({ sid: "vm:107", state: "ignored" }, { sid: "vm:108", state: "started" });
+  lab.refusePower = "";
+  await s.sa.finish(root, "bmx8lab");
+  await s.settle();
+  const r = s.sa.job() as ShutdownRecord;
+  assert.equal(r.result, "off", r.error ?? "");
+  assert.equal(r.plan.guests.find((g) => g.id === 107)?.ha, null, "ignored counts as plain");
+  assert.ok(
+    r.steps.some((x) => x.key === "ha-stop"),
+    "an HA stop step was added",
+  );
+  assert.equal(lab.ha.find((h) => h.sid === "vm:108")?.state, "stopped");
+  assert.ok(
+    r.steps.some((x) => x.key === "disarm"),
+    "and HA is turned off before the nodes",
+  );
+  assert.equal(lab.armed, "disarmed");
+});
+
+test("Finish: a planned HA guest taken out of HA since is shut down as a plain one (review 0.3.4 round 3)", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  const p = await s.sa.plan(root);
+  // HA's stop is refused, so the shutdown stops before anything is off.
+  lab.failHaStop = true;
+  await s.sa.start(root, p.token, "bmx8lab");
+  await s.settle();
+  assert.equal(s.sa.job()?.result, "stopped");
+  lab.failHaStop = false;
+  lab.ha = lab.ha.filter((h) => h.sid !== "vm:102");
+  await s.sa.finish(root, "bmx8lab");
+  await s.settle();
+  const r = s.sa.job() as ShutdownRecord;
+  assert.equal(r.result, "off", r.error ?? "");
+  assert.equal(r.plan.guests.find((g) => g.id === 102)?.ha, null);
 });

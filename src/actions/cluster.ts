@@ -202,9 +202,14 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (body.confirm !== "arm") throw new HttpError(400, "It wasn't confirmed.");
       notWhileChanging();
       notWhileNodesChange();
+      // Nor under a move, maintenance or Start left off (review 0.3.4 round 3).
+      const moving = c.jobs.busy();
+      if (moving) throw new HttpError(409, `${moving} Wait for that to finish.`);
       const r = c.shutdownAll.job();
       // With a shutdown record, only for a node that isn't coming back: HA has to move its guests before it can be removed (review 0.3.4 round 2).
       if ((r?.result === "off" || r?.result === "stopped") && !(await c.shutdownAll.away(who)).length) throw new HttpError(409, "Start them again turns HA back on with the rest. Use that instead.");
+      // Checked again after that read: a Finish or Start them again may have begun meanwhile (review 0.3.4 round 3).
+      notWhileNodesChange();
       // Audited by the action route, like every action.
       await pve.post<null>("/cluster/ha/status/arm-ha", who, {});
       return null;

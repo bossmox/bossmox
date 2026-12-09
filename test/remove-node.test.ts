@@ -598,3 +598,19 @@ test("Discard asks Proxmox whether it's still a member, not the step's mark (rev
 test("HA turned off for the whole cluster: the plan says to turn it back on, not to wait (review 0.3.4 round 2)", async () => {
   await assert.rejects(lab({ haStuck: true, haDisarmed: true }).rn.plan(root, GONE), /HA is turned off for the whole cluster.*Turn HA back on first/);
 });
+
+test("Discard claims while it reads: a Finish can't start meanwhile (review 0.3.4 round 3)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  // The node is gone, so only the claim stops Finish here.
+  const gone = lab({ record: structuredClone(rec) });
+  const d = gone.rn.discard(root, GONE);
+  await assert.rejects(gone.rn.finish(root, GONE), /starting to remove a node/);
+  await d;
+  assert.equal(gone.rn.job()?.result, "discarded");
+});
+
+test("Finish with HA turned off says to turn it back on (review 0.3.4 round 3)", async () => {
+  const rec = await stoppedAtFirstGuest();
+  const off = lab({ record: structuredClone(rec), haStuck: true, haDisarmed: true });
+  await assert.rejects(off.rn.finish(root, GONE), /HA is turned off for the whole cluster.*Turn HA back on first/);
+});
