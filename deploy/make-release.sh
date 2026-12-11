@@ -18,8 +18,9 @@ HAVE=$(node -p 'require("./node_modules/ws/package.json").version')
 [ -z "$(git status --porcelain)" ] || { echo "Commit first, so the release matches a commit." >&2; exit 1; }
 BASE=$(node -p 'require("./package.json").version')
 COMMIT=$(git rev-parse --short HEAD)
-# Says what it is, when it was built and from which commit: 0.1.0-preview.20261109.abc1234
-VERSION="$BASE${LABEL:+-$LABEL}.$(date -u +%Y%m%d).$COMMIT"
+# Says what it is, when it was built (UTC, to the minute) and from which commit: 0.3.6-preview.20261212.1530.abc1234.
+# The time lets a patch built the same day as the release still read as newer (ADR 0053).
+VERSION="$BASE${LABEL:+-$LABEL}.$(date -u +%Y%m%d.%H%M).$COMMIT"
 TAG="v$BASE${LABEL:+-$LABEL}"
 
 OUT="out/$VERSION"
@@ -36,4 +37,9 @@ echo "Built $VERSION in $OUT"
 echo "To make the draft release (read it over on GitHub, then publish):"
 # Not marked as a pre-release even for a preview: GitHub's releases/latest, which the one-line install downloads
 # from, skips pre-releases. The version and title say "preview" instead.
-echo "  gh release create $TAG --repo bossmox/bossmox --draft --title \"BossMox $BASE${LABEL:+ $LABEL}\" --notes-file docs/release-notes/$TAG.md $OUT/install.sh $OUT/update-bossmox.sh $OUT/bossmox.tgz $OUT/bossmox.tgz.sha256"
+echo "  gh release create $TAG --repo bossmox/bossmox --draft --title \"BossMox $BASE${LABEL:+ $LABEL}\" --notes-file docs/release-notes/$TAG.md $OUT/install.sh $OUT/update-bossmox.sh \"$OUT/bossmox.tgz#bossmox.tgz ($VERSION)\" $OUT/bossmox.tgz.sha256"
+# A patch (ADR 0053): the same numbers, a newer build, put in place of the release's files. The label on bossmox.tgz is
+# what tells running copies a newer build is there; the tag moves to the commit the build came from.
+echo "Or, to patch the published $TAG with this build:"
+echo "  gh release upload $TAG --repo bossmox/bossmox --clobber $OUT/install.sh $OUT/update-bossmox.sh \"$OUT/bossmox.tgz#bossmox.tgz ($VERSION)\" $OUT/bossmox.tgz.sha256"
+echo "  git tag -f $TAG $COMMIT && git push -f origin $TAG"

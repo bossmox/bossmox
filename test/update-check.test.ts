@@ -89,3 +89,23 @@ test("Check now asks GitHub at once, but not twice inside a minute", async () =>
   }).checkNow();
   assert.equal(calls, 2, "turned off, it never asks");
 });
+
+// ADR 0053: a patch keeps the numbers and carries a newer build, named on its bossmox.tgz's label.
+const patched = (build: string) => rel("v0.3.6-preview", { assets: [{ name: "install.sh" }, { name: "bossmox.tgz", label: `bossmox.tgz (${build})` }] });
+
+test("a newer build of the same release is offered as a patch; the same or an older one isn't", () => {
+  const mine = "0.3.6-preview.20261212.1530.abc1234";
+  assert.deepEqual(newerRelease(mine, patched("0.3.6-preview.20261213.0910.def5678")), {
+    version: "0.3.6-preview, patched 2026-12-13",
+    url: "https://github.com/bossmox/bossmox/releases/tag/v0.3.6-preview",
+  });
+  assert.ok(newerRelease(mine, patched("0.3.6-preview.20261212.1745.def5678")), "later the same day counts");
+  assert.equal(newerRelease(mine, patched(mine)), null, "the build that's running");
+  assert.equal(newerRelease(mine, patched("0.3.6-preview.20261212.1200.def5678")), null, "an older build");
+  assert.equal(newerRelease(mine, rel("v0.3.6-preview")), null, "a release with no label, as before 0.3.6");
+  assert.equal(newerRelease(mine, patched("0.3.7-preview.20261213.0910.def5678")), null, "a label whose numbers aren't the tag's");
+  assert.equal(newerRelease(mine, rel("v0.3.6-preview", { assets: [{ name: "bossmox.tgz", label: "something else" }] })), null);
+  // A build from before 0.3.6 has no time in its stamp: it counts as that day's midnight.
+  assert.ok(newerRelease("0.3.6-preview.20261212.abc1234", patched("0.3.6-preview.20261212.0001.def5678")));
+  assert.equal(newerRelease("", patched("0.3.6-preview.20261213.0910.def5678")), null, "a copy run from the repo never");
+});

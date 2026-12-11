@@ -32,10 +32,31 @@ export function versionNumbers(v: string): [number, number, number] | null {
 }
 
 /**
- * The release if it's newer than what's running. Every release bumps the version number, so the numbers decide;
- * a copy with no version (run from the repo) never offers an update.
+ * When a build was made, from the stamp after its numbers: "0.3.6-preview.20261212.1530.abc1234" gives 202612121530.
+ * Builds before 0.3.6 have no time ("0.3.5-preview.20261211.335c5a8"): they count as midnight. Null without a stamp.
  */
-export function newerRelease(current: string, release: { tag_name?: unknown; html_url?: unknown; draft?: unknown; prerelease?: unknown }): Available | null {
+export function buildStamp(v: string): number | null {
+  const m = /\.(\d{8})(?:\.(\d{4}))?\.[0-9a-f]{7,40}$/.exec(v.trim());
+  return m ? Number(m[1]) * 10000 + Number(m[2] ?? 0) : null;
+}
+
+/**
+ * The build a release carries, from its bossmox.tgz's label, "bossmox.tgz (0.3.6-preview.20261212.1530.abc1234)" (ADR
+ * 0053). Releases before 0.3.6 have no label: null.
+ */
+export function releaseBuild(release: { assets?: unknown }): string | null {
+  const assets = Array.isArray(release.assets) ? (release.assets as { name?: unknown; label?: unknown }[]) : [];
+  const label = assets.find((a) => a?.name === "bossmox.tgz")?.label;
+  const m = typeof label === "string" ? /^bossmox\.tgz \(([^()\s]+)\)$/.exec(label) : null;
+  return m?.[1] ?? null;
+}
+
+/**
+ * The release if it's newer than what's running. The numbers decide first; a copy with no version (run from the repo)
+ * never offers an update. With the same numbers, a newer build of the release is a patch (ADR 0053): it's offered when
+ * the build its bossmox.tgz carries has the same numbers and a later stamp than the one running.
+ */
+export function newerRelease(current: string, release: { tag_name?: unknown; html_url?: unknown; draft?: unknown; prerelease?: unknown; assets?: unknown }): Available | null {
   if (release.draft === true || release.prerelease === true) return null;
   if (typeof release.tag_name !== "string" || typeof release.html_url !== "string") return null;
   if (!release.html_url.startsWith("https://github.com/bossmox/bossmox/releases/")) return null;
@@ -46,7 +67,13 @@ export function newerRelease(current: string, release: { tag_name?: unknown; htm
     if (theirs[i]! > mine[i]!) return { version: release.tag_name.replace(/^v/, ""), url: release.html_url };
     if (theirs[i]! < mine[i]!) return null;
   }
-  return null;
+  const build = releaseBuild(release);
+  const numbers = build ? versionNumbers(build) : null;
+  const theirStamp = build ? buildStamp(build) : null;
+  const myStamp = buildStamp(current);
+  if (!build || !numbers || numbers.some((n, i) => n !== theirs[i]) || theirStamp === null || myStamp === null || theirStamp <= myStamp) return null;
+  const day = String(theirStamp).slice(0, 8);
+  return { version: `${release.tag_name.replace(/^v/, "")}, patched ${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`, url: release.html_url };
 }
 
 class CheckError extends Error {}
