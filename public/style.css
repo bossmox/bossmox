@@ -111,7 +111,7 @@ h1,h2,h3,p{margin:0}
 .look-item b{font-weight:700}
 .look-row{display:flex;gap:4px}
 .look-row .look-item{flex:1;min-width:0}
-.look-item.runopen{align-items:center;cursor:pointer;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 35%,transparent)}.look-item.runopen:hover{box-shadow:inset 0 0 0 1px var(--warn)}.look-go{margin-left:auto;flex:none;font-weight:700;font-size:13px;white-space:nowrap}.look-go::after{content:" A"}
+.look-item.runopen{align-items:center;cursor:pointer;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 35%,transparent)}.look-item.runopen:hover{box-shadow:inset 0 0 0 1px var(--warn)}.look-go{margin-left:auto;flex:none;font-weight:700;font-size:13px;white-space:nowrap}.look-go::after{content:" \203A"}
 .runcard.ok{background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .look-x{flex:none;width:34px;border-radius:var(--r-s);background:var(--warn-bg);color:var(--muted);font-size:18px;line-height:1}
 .look-x:hover{color:var(--ink)}
