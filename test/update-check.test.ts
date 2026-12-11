@@ -137,5 +137,8 @@ test("the full release outranks a preview of the same numbers; links are made fr
   assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", { tag_name: "v0.3.7-preview", html_url: "https://someone:x@github.com/bossmox/bossmox/releases/tag/v0.3.7-preview" }), null);
   assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel(`v${"9".repeat(40)}.0.0`)), null, "no name long enough to flood the page");
   assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", patched("0.3.6-preview.20270231.1200.def5678")), null, "31 February isn't a date");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", patched("0.3.6-preview.21010101.1200.def5678")), null, "no year past 2100");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel(`v0.3.7-${"a".repeat(17)}`)), null, "a label of 17");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel("v0.3.12345")), null, "a number of 5 digits");
   for (const t of ["v0.1.0-preview", "v0.1.10-preview", "v0.3.5-preview", "v1.0.0", "v0.4.0-rc1"]) assert.ok(newerRelease("0.0.9-preview.20261109.abc1234", rel(t)), t);
 });

@@ -12,6 +12,7 @@ LABEL=${1-preview}
 # Letters only, spelled out so no locale lets capitals through: the label goes into the version, the folder name, the printed commands and the label GitHub keeps,
 # and the update check reads only that form (0.3.6 review).
 case "$LABEL" in *[!abcdefghijklmnopqrstuvwxyz]*) echo "The label is lower-case letters only, or empty for a full release." >&2; exit 1 ;; esac
+[ ${#LABEL} -le 16 ] || { echo "The label is 16 letters at most: the update check reads no more." >&2; exit 1; }
 # A clean build, so nothing compiled from a deleted source file can ship (pre-public review 2026-11-09).
 rm -rf dist
 npm test >/dev/null
