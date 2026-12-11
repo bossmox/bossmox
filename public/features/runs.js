@@ -190,7 +190,7 @@ export function askMoveBack(server) {
   if (!m) return;
   confirmAction(
     `Move ${m.guests.length} back to ${server}?`,
-    `${awayWords(m)} will move back to ${server}, one at a time. BossMox checks that ${server} has room before each one.`,
+    `${awayWords(m)} will move back to ${server}. BossMox checks that ${server} has room before each one.`,
     `Move back to ${server}`,
     async () => {
       try {

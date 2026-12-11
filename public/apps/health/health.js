@@ -174,7 +174,7 @@ onClick("hapolicy", (d, _t) => {
   if (d.hapolicy) {
     return confirmAction(
       "Have HA move its guests before a node restarts?",
-      "Proxmox's HA shutdown policy changes to Migrate for the whole cluster. When a node shuts down or restarts, from Proxmox or by hand, the guests HA manages move to another node first, and come back after. A guest that can't move holds up the shutdown.",
+      "Proxmox's HA shutdown policy changes to Migrate for the whole cluster. When a node shuts down or restarts, from Proxmox or by hand, the guests HA manages move to another node first, and come back after. A guest that can't move holds up the shutdown. HA also keeps a restarted node in maintenance for a few seconds after it's back, so BossMox's update and restart runs wait for HA to let it go before bringing guests home.",
       "Turn it on",
       () =>
         runAction("recommended-set", onlineNodes()[0], "Saving", { id: "ha-shutdown", on: true, choice: "" }, async () => {
