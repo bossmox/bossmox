@@ -10,9 +10,10 @@ A build says what it is in `VERSION`, for example `0.3.5-preview.20261211.335c5a
 
 ## Decision
 
-- **A patch is a newer build of the same release.** Same numbers and tag; the release's files are replaced with the new build's, and the tag moves to the commit it came from. `make-release.sh` prints the commands for both a new release and a patch.
+- **A patch is a newer build of the same release.** Same numbers and tag; the release's files are replaced with the new build's, the tag moves to the commit it came from, and the notes get the patch's line. `make-release.sh` prints the commands for both a new release and a patch, and a check that reads the label back from GitHub. A new release's tag is made on the build's commit (`--target`).
 - **The release names its build.** `bossmox.tgz` is uploaded with the label `bossmox.tgz (<VERSION>)`. The release API already returns each file's label, so the check needs no extra request and no new file.
-- **The check offers a patch** when the numbers are equal, the label's build has the same numbers, and its stamp is later than the running one's (`newerRelease`, `src/update-check.ts`). It shows as "0.3.6-preview, patched 2026-12-13". A release with no label (all before 0.3.6) offers no patch.
+- **The check offers a patch** when the numbers are equal, the running copy and the label's build are both builds of the release's own name (`0.3.6-preview.`, so never preview to full or the other way), and the label's stamp is a real date later than the running one's (`newerRelease`, `src/update-check.ts`). It shows as "0.3.6-preview, patched 2026-12-13 09:10 UTC": the time keeps a second patch the same day from being hidden by a dismissed first one. A release with no label (all before 0.3.6) offers no patch.
+- **What reaches the page is checked** (0.3.6 review): a release name only in BossMox's own form (`v0.3.6-preview`), and a What's new link only to this project's release pages, read as a URL.
 - **The stamp has the time to the minute (UTC):** `0.3.6-preview.20261212.1530.abc1234`, so a patch built the same day as the release still reads as newer. A stamp without a time counts as that day's midnight.
 
 ## Consequences
@@ -20,4 +21,7 @@ A build says what it is in `VERSION`, for example `0.3.5-preview.20261211.335c5a
 - Installs before 0.3.6 can't see patches: their check is the old one. From 0.3.6 on, patches show in Update now like any release.
 - The tag moves on a patch, so the tag is always the code of the files on the release. Anyone who fetched the tag before the patch keeps the old commit until they fetch again.
 - A patch can't be told apart from its release by the numbers alone: the release notes should get a line for each patch.
+- The stamp orders builds by when they were built, not by what's in them: a rebuild of the same commit, uploaded as a patch, is offered as one. Patch only with a real fix.
+- The files are replaced one at a time: until a patch upload ends, installs and updates from the latest release fail on the checksum (safely). If it stops part-way, run it again.
+- The VM console's Version line is five characters longer; it still fits a 1280-wide console.
 - Rejected: a fourth number (not a valid npm version, and old installs ignore it); a separate `VERSION` download on every check (one more request to GitHub for what the label already carries).

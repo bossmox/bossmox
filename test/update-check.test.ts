@@ -96,10 +96,11 @@ const patched = (build: string) => rel("v0.3.6-preview", { assets: [{ name: "ins
 test("a newer build of the same release is offered as a patch; the same or an older one isn't", () => {
   const mine = "0.3.6-preview.20261212.1530.abc1234";
   assert.deepEqual(newerRelease(mine, patched("0.3.6-preview.20261213.0910.def5678")), {
-    version: "0.3.6-preview, patched 2026-12-13",
+    version: "0.3.6-preview, patched 2026-12-13 09:10 UTC",
     url: "https://github.com/bossmox/bossmox/releases/tag/v0.3.6-preview",
   });
-  assert.ok(newerRelease(mine, patched("0.3.6-preview.20261212.1745.def5678")), "later the same day counts");
+  // Two patches the same day read differently, so dismissing the first doesn't hide the second (0.3.6 review).
+  assert.equal(newerRelease(mine, patched("0.3.6-preview.20261212.1745.def5678"))?.version, "0.3.6-preview, patched 2026-12-12 17:45 UTC", "later the same day counts");
   assert.equal(newerRelease(mine, patched(mine)), null, "the build that's running");
   assert.equal(newerRelease(mine, patched("0.3.6-preview.20261212.1200.def5678")), null, "an older build");
   assert.equal(newerRelease(mine, rel("v0.3.6-preview")), null, "a release with no label, as before 0.3.6");
@@ -108,4 +109,20 @@ test("a newer build of the same release is offered as a patch; the same or an ol
   // A build from before 0.3.6 has no time in its stamp: it counts as that day's midnight.
   assert.ok(newerRelease("0.3.6-preview.20261212.abc1234", patched("0.3.6-preview.20261212.0001.def5678")));
   assert.equal(newerRelease("", patched("0.3.6-preview.20261213.0910.def5678")), null, "a copy run from the repo never");
+});
+
+// 0.3.6 review (Gemini M2): a patch is a build of that very release.
+test("a patch is offered only within the same release: never preview to full or full to preview", () => {
+  assert.equal(newerRelease("0.3.6.20261212.1530.abc1234", patched("0.3.6-preview.20261213.0910.def5678")), null, "a full release isn't offered a preview build");
+  const full = rel("v0.3.6", { assets: [{ name: "bossmox.tgz", label: "bossmox.tgz (0.3.6-preview.20261213.0910.def5678)" }] });
+  assert.equal(newerRelease("0.3.6.20261212.1530.abc1234", full), null, "a label that isn't a build of its own release");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", patched("0.3.6-preview.99999999.9999.def5678")), null, "a stamp that isn't a date");
+});
+
+// 0.3.6 review (Gemini M1): what reaches the page is a release name in BossMox's form and a link to its own releases.
+test("a release name with more after it, or a link that climbs out of the project, is ignored", () => {
+  const mine = "0.3.5-preview.20261211.335c5a8";
+  assert.equal(newerRelease(mine, rel("v0.3.6-preview — run this")), null);
+  assert.equal(newerRelease(mine, { tag_name: "v0.3.6-preview", html_url: "https://github.com/bossmox/bossmox/releases/../../../someone/else" }), null);
+  assert.ok(newerRelease(mine, rel("v0.3.6-preview")), "the normal answer still counts");
 });

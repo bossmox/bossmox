@@ -8,3 +8,8 @@ export function showArticleTopic(state, topicId, article) {
   state.open.add(topicId);
   state.shownFor = article;
 }
+
+/** Going to an article on purpose (a click in the list, a Help link, a search pick): its topic opens again even if it's the article already open (0.3.6 review). */
+export function goingTo(state) {
+  state.shownFor = undefined;
+}
