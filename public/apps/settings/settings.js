@@ -192,7 +192,11 @@ onClick("setsw", (d) => {
 });
 onClick("setspeed", (d) => {
   // On: the pick is asked about at once, and kept nowhere, so a Cancel leaves the box on what's set (0.3.5 review).
-  if (my.recommended?.find((x) => x.id === "move-limit")?.on) return askSetting("move-limit", true, d.setspeed);
+  if (my.recommended?.find((x) => x.id === "move-limit")?.on) {
+    delete my.setChoice["move-limit"];
+    drawSettings();
+    return askSetting("move-limit", true, d.setspeed);
+  }
   my.setChoice["move-limit"] = d.setspeed;
   drawSettings();
 });
@@ -216,6 +220,8 @@ onChange((e) => {
     // review). Off: it's what the switch will use.
     if (on) {
       delete my.setChoice[id];
+      // The box goes back to what's set under the question, so a Cancel leaves it showing that (0.3.5 review round 2).
+      drawSettings();
       return askSetting(id, true, e.target.value);
     }
     my.setChoice[id] = e.target.value;

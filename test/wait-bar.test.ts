@@ -65,3 +65,8 @@ test("step rows: the bar shows under the step under way, only while it runs", ()
   assert.match(p.stepRow({ text: "Later", state: "todo" }), /class="dot "/);
   assert.doesNotMatch(p.stepRow({ text: "<i>x", state: "doing" }), /<i>x/);
 });
+
+// 0.3.5 review round 2: a wait without a usable start drew "NaN so far".
+test("wait bar: no bar for a wait without a usable start time", () => {
+  for (const since of [undefined, "x", Number.NaN]) assert.equal(page.waitMeter({ what: "ha", since, expectMs: 30_000, limitMs: 180_000 } as never, "n1"), "", String(since));
+});

@@ -643,6 +643,7 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       if (s.state === "ok") continue;
       if (session.ended) return stop(r, `${session.username} signed out before: ${s.text}. Finish carries on from there.`);
       s.state = "doing";
+      delete s.wait;
       deps.save(r);
       // The ticket is read for each step: it's renewed while the removal runs.
       const failed = await doStep(session, session.ticket, r, s.key)

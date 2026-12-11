@@ -1201,9 +1201,12 @@ export function createJobs(ctx: JobsContext) {
             const underHa =
               (await haHolds(pve, t(), node)) === true &&
               (await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t()).catch(() => [])).some((r) => r.sid === sid);
+            // HA may have started it elsewhere already: then there's nothing to ask (0.3.5 review round 2).
+            if (underHa && (await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch(() => [])).some((r) => r.vmid === vm.id && r.status === "running")) return;
             const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/start`, session);
-            if (underHa) return await runningAnywhere(t(), vm.id, 5 * 60 * 1000);
+            // The start task's own result first, so a refusal is told as Proxmox's reason, not as a long wait.
             await waitTask(node, upid, t(), 5 * 60 * 1000);
+            if (underHa) return await runningAnywhere(t(), vm.id, 5 * 60 * 1000);
             // The same for a start: HA's task ends before the guest runs (G H1).
             return await untilState(t(), node, vm, "running", 5 * 60 * 1000);
           } catch (err) {

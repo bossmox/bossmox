@@ -118,7 +118,7 @@ export async function rebootAndWait(
   // A read that fails is no answer (0.3.5 review: one failed read ended the wait, the Maverick stop again). The first
   // check reads up to 3 times; if HA's status can't be read at all, there's nothing BossMox can wait on.
   let held: boolean | null = null;
-  for (let i = 0; i < 3 && held === null; i++) {
+  for (let i = 0; i < 3 && held === null && !session.ended; i++) {
     if (i) await pause(3000);
     held = await haHolds(pve, session.ticket, node);
   }
@@ -129,6 +129,7 @@ export async function rebootAndWait(
   for (const until = since + haLimit; ; ) {
     await pause(3000);
     // Only HA's own answer ends the wait early; a failed read is read again, up to the limit.
-    if ((await haHolds(pve, session.ticket, node)) === false || now() > until) return took;
+    // A sign-out ends it too: the run stops after this step anyway (0.3.5 review round 2).
+    if (session.ended || (await haHolds(pve, session.ticket, node)) === false || now() > until) return took;
   }
 }

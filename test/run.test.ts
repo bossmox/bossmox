@@ -348,6 +348,8 @@ test("someone who can't see the whole cluster sees only their own nodes and gues
   const v = runFor(away, limited)?.nodes[0]?.vms[0];
   assert.equal(v?.elsewhere, true, "a flag that names nothing");
   assert.equal(v?.on, undefined, "still not a node they can't see");
+  // Review round 2: a run on none of their nodes isn't shown at all, not as an empty shell.
+  assert.equal(runFor(run, { full: false, nodes: new Set(["n7"]), guests: new Set() }), null);
 });
 
 test("Stop at any point never leaves a guest switched off (#44)", async () => {

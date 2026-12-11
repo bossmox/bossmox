@@ -1308,3 +1308,16 @@ test("HA still holding the node: an HA guest started for the run counts as start
     c.done();
   }
 });
+
+test("HA still holding the node: an HA guest HA already runs elsewhere isn't asked to start again (review round 2)", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n2" }] });
+  try {
+    const get = c.ctx.pve.get;
+    c.ctx.pve.get = ((p: string) => (p === "/nodes/n1/qemu/100/status/current" ? Promise.reject(new Error("no such VM on n1")) : get(p))) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    await deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" });
+    assert.ok(!c.writes.some((w) => w.endsWith("/status/start")), "nothing posted to a node that no longer has it");
+  } finally {
+    c.done();
+  }
+});

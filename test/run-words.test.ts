@@ -35,3 +35,10 @@ test("run words: with no note (a limited viewer) no reason is made up", () => {
   assert.equal(page.stayLine({ name: "db", state: "stayed", on: "n2" }), "db stays on n2, running.");
   assert.equal(page.stayLine({ name: "db", state: "stayed", note: "its home had no room." }), "db stays on another node, running: its home had no room.");
 });
+
+test("run words: a node shut down as asked, with nothing moved, is the plan done", () => {
+  const off = { error: null, nodes: [{ note: "n1 is off.", phase: "done", shutdown: true, vms: [{ name: "db", state: "off" }] }] } as unknown as R;
+  assert.equal(page.somethingLeft(off), false);
+  const moved = { error: null, nodes: [{ note: "n1 is off. The guests that moved stay where they went.", phase: "done", shutdown: true, vms: [{ name: "db", state: "moved" }] }] } as unknown as R;
+  assert.equal(page.somethingLeft(moved), true, "guests left on other nodes are worth a look");
+});

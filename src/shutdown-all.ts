@@ -549,6 +549,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
       if (session.ended && s.key !== "last") return stop(r, `${session.username} signed out before: ${s.text}. ${r.phase === "restore" ? "Start them again" : "Finish"} carries on from there.`);
       const before = s.state;
       s.state = "doing";
+      delete s.wait;
       if (s.key === "last") {
         // BossMox goes down with this node: the record says it's done before the call, as nothing runs after it.
         s.state = "ok";

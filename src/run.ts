@@ -82,6 +82,8 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
   if (!run || who.full) return run;
   // An allowed list, field by field (rule R11): anything added to a run later stays hidden here until chosen on purpose.
   const shown = run.nodes.filter((n) => who.nodes.has(n.name));
+  // A run on nodes this account can't see isn't theirs to know about (R11, 0.3.5 review round 2).
+  if (!shown.length) return null;
   return {
     id: run.id,
     kind: run.kind,
