@@ -18,8 +18,9 @@ test("every article the upgrade checker can point to exists, and nothing else is
   for (const f of files) assert.match(f, /^[a-z0-9-]+\.md$/, "names are plain keys");
 });
 
-test("each article has a title and the five sections, in order", () => {
-  for (const f of files) {
+test("each upgrade article has a title and the five sections, in order", () => {
+  // Feature articles have their own five (ADR 0052, test/help-topics.test.ts).
+  for (const f of files.filter((x) => x.startsWith("upgrade-"))) {
     const text = readFileSync(new URL(f, DIR), "utf8");
     assert.match(text, /^# \S/, `${f}: title first`);
     const heads = [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);

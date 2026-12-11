@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Move, MovePlan, Pending } from "./placement.js";
 import { writeJsonAtomic } from "./json-file.js";
+import { saneRestartMs } from "./reboot.js";
 
 export interface AwayGuest {
   id: number;
@@ -13,6 +14,8 @@ export interface AwayGuest {
   type: "qemu" | "lxc";
   /** The node BossMox moved it to. */
   to: string;
+  /** When it left home. A later move away from the same node joins the entry, so the entry's own time is the first. */
+  at?: number;
 }
 export interface Away {
   by: string;
@@ -104,6 +107,8 @@ export interface MoveRecord {
   down?: Record<string, DownNode>;
   /** By node. A guest goes from it once it runs again. */
   leftOff?: Record<string, LeftOff>;
+  /** By node: how long its last restart took, asked to online, so the next says what to expect (ADR 0051). */
+  restartMs?: Record<string, number>;
 }
 
 export const movesPath = (settingsFile: string) => path.join(path.dirname(settingsFile), "moves.json");
@@ -128,7 +133,8 @@ export function readMoves(file: string): MoveRecord {
     }
     const down = raw.down && typeof raw.down === "object" ? raw.down : {};
     const leftOff = raw.leftOff && typeof raw.leftOff === "object" ? raw.leftOff : {};
-    return { away, job, down, leftOff };
+    const restartMs = Object.fromEntries(Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => saneRestartMs(v)));
+    return { away, job, down, leftOff, restartMs };
   } catch {
     return { away: {}, job: null };
   }
@@ -547,8 +553,14 @@ function recordAway(record: MoveRecord, node: string, by: string, g: { id: numbe
   }
   // biome-ignore lint/suspicious/noAssignInExpressions: creates the node's entry on first use and returns it.
   const away = (record.away[node] ??= { by, at: Date.now(), guests: [] });
-  away.guests.push({ id: g.id, name: g.name, type: g.type, to });
+  away.guests.push({ id: g.id, name: g.name, type: g.type, to, at: Date.now() });
 }
+
+/**
+ * When the guests still away from a node left it: the newest of their own times (0.3.5 B). Maverick 2026-12-10 showed
+ * "away since Dec 3" for guests moved that day, because a second move away joined the first entry and kept its time.
+ */
+export const awaySince = (a: Away, still: AwayGuest[]) => Math.max(0, ...still.map((g) => g.at ?? a.at));
 
 /** The guests still where BossMox left them. Anything moved elsewhere since is someone else's choice. */
 export function stillAway(record: MoveRecord, node: string, where: Map<number, string>): AwayGuest[] {

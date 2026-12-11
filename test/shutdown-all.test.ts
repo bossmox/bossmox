@@ -971,3 +971,53 @@ test("a stopped Remove holding guests out of HA: Start them again waits; Shut do
   await s.settle();
   assert.equal(s.sa.job()?.result, "started", s.sa.job()?.error ?? "");
 });
+
+test("shut down everything: each step that waits shows its wait as it runs, and drops it when done (ADR 0051)", async () => {
+  const lab = makeLab();
+  const seen: { key: string; limitMs: number }[] = [];
+  let saved: ShutdownRecord | null = null;
+  const s = setup(lab, {
+    save: (r) => {
+      saved = structuredClone(r);
+      for (const st of r.steps) if (st.state === "doing" && st.wait) seen.push({ key: st.key, limitMs: st.wait.limitMs });
+    },
+    load: () => (saved ? structuredClone(saved) : null),
+  });
+  await shutDown(lab, s);
+  const r = s.sa.job() as ShutdownRecord;
+  assert.equal(r.result, "off", r.error ?? "");
+  assert.ok(seen.length > 0, "a wait was saved for the page while a step ran");
+  assert.ok(
+    seen.every((w) => w.limitMs > 0),
+    "each with the most BossMox waits",
+  );
+  assert.ok(
+    r.steps.every((st) => st.wait === undefined),
+    "none left once the steps ended",
+  );
+});
+
+// 0.3.5 review: a wait saved mid-step outlived a BossMox restart.
+test("shut down everything: a saved wait is dropped when BossMox loads a shutdown it stopped part way", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  await shutDown(lab, s);
+  const rec = structuredClone(s.sa.job() as ShutdownRecord);
+  rec.running = true;
+  const step = rec.steps[1];
+  assert.ok(step);
+  step.state = "doing";
+  step.wait = { what: "step", since: 1, expectMs: 60_000, limitMs: 60_000 };
+  let saved: ShutdownRecord | null = rec;
+  setup(lab, {
+    load: () => (saved ? structuredClone(saved) : null),
+    save: (r) => {
+      saved = structuredClone(r);
+    },
+  });
+  assert.ok(saved, "loaded and saved again");
+  assert.ok(
+    (saved as ShutdownRecord).steps.every((st) => st.wait === undefined),
+    "no wait left on any step",
+  );
+});

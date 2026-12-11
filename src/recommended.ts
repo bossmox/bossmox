@@ -50,6 +50,9 @@ export interface RecommendedInput {
  * 2 Gbps) leaves most of a 10 Gb storage network for the disks.
  */
 export const LIMITS = [25, 50, 100, 250];
+/** The speeds a move limit may be set to, typed or picked, in MB/s. */
+export const MIN_LIMIT = 1;
+export const MAX_LIMIT = 10_000;
 export const DEFAULT_LIMIT = 50;
 export const STORAGE_LIMIT = 250;
 
@@ -136,8 +139,8 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
     const shared = n.known && n.shared;
     const limitOn = h.moveLimit !== null && h.moveLimit > 0;
     const withStorage = own && storageNow.length > 0;
-    const mb = limitOn ? Math.round((h.moveLimit as number) / 1024) : withStorage ? STORAGE_LIMIT : DEFAULT_LIMIT;
-    const speeds = [...new Set([...LIMITS, mb])].sort((a, b) => a - b);
+    // Under 1 MB/s reads as 1, not 0 (0.3.5 review); the page shows any value Proxmox has without calling it a mistake.
+    const mb = limitOn ? Math.max(1, Math.round((h.moveLimit as number) / 1024)) : withStorage ? STORAGE_LIMIT : DEFAULT_LIMIT;
     out.push({
       id: "move-limit",
       title: "Limit how fast moves run",
@@ -151,7 +154,8 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
             ? "Moves have a network of their own, so a limit only makes them slower."
             : "A limit slows moves down so other traffic on their network keeps room.",
       can: true,
-      choices: speeds.map((s) => ({ value: String(s), label: `${s} MB/s` })),
+      // The usual speeds, offered beside a box for any other (0.3.5 C); the one set now may be none of them.
+      choices: LIMITS.map((s) => ({ value: String(s), label: `${s} MB/s` })),
       choice: String(mb),
       ...cant,
     });
@@ -163,7 +167,7 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
       title: "HA moves its guests before a node shuts down",
       on: haOn,
       recommend: h.haGuests > 0 ? true : null,
-      detail: `${h.haGuests ? `${h.haGuests === 1 ? "One guest is" : `${h.haGuests} guests are`} managed by HA. ` : "No guests are managed by HA yet, so this changes nothing today. "}When a node is restarted outside BossMox, from Proxmox or by hand, ${haOn ? `HA moves ${h.haGuests === 1 ? "that guest" : "those guests"} to another node first and brings ${them} back after.` : `Proxmox's default stops ${them} and leaves ${them} waiting for that node to come back.`} BossMox's own restarts move guests first either way. A guest that can't move holds up the shutdown.`,
+      detail: `${h.haGuests ? `${h.haGuests === 1 ? "One guest is" : `${h.haGuests} guests are`} managed by HA. ` : "No guests are managed by HA yet, so this changes nothing today. "}When a node is restarted outside BossMox, from Proxmox or by hand, ${haOn ? `HA moves ${h.haGuests === 1 ? "that guest" : "those guests"} to another node first and brings ${them} back after.` : `Proxmox's default stops ${them} and leaves ${them} waiting for that node to come back.`} BossMox's own restarts move guests first either way. A guest that can't move holds up the shutdown. With this on, HA keeps a restarted node in maintenance for a few seconds after it's back, so BossMox's update and restart runs wait for HA to let it go before bringing guests home.`,
       can: true,
       ...cant,
     });
@@ -202,8 +206,9 @@ export function optionsForm(id: Exclude<SettingId, "boot">, on: boolean, choice:
     const b = props(options.bwlimit);
     delete b.migration;
     if (on) {
-      const mb = Number(choice);
-      if (!Number.isInteger(mb) || mb < 1 || mb > 10000) throw new RecommendedError("Pick one of the speeds shown.");
+      // Any whole number of MB/s, typed or picked (0.3.5 C, Rocky: "it should have options, but allow for manual entry").
+      const mb = /^\d{1,5}$/.test(choice) ? Number(choice) : Number.NaN;
+      if (!(mb >= MIN_LIMIT && mb <= MAX_LIMIT)) throw new RecommendedError("Enter a speed from 1 to 10,000 MB/s, in whole MB/s.");
       return { bwlimit: joinProps({ ...b, migration: String(kib(mb)) }) };
     }
     return Object.keys(b).length ? { bwlimit: joinProps(b) } : { delete: "bwlimit" };

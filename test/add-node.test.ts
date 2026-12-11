@@ -51,6 +51,7 @@ function lab(o: Opts = {}) {
     joined: false,
     joinForm: null as Record<string, string> | null,
     newCallsAfterJoin: 0,
+    newSignIns: 0,
     audits: [] as string[],
     saved: null as string | null,
     urls: [new URL("https://10.0.30.244:8006"), new URL("https://10.0.30.245:8006"), new URL("https://10.0.30.246:8006")],
@@ -89,6 +90,7 @@ function lab(o: Opts = {}) {
       throw new PveReply(401, "authentication failure");
     }
     if (path === "/access/ticket") {
+      st.newSignIns++;
       if (opts.form?.password !== NODE_PW) throw new PveReply(401, "authentication failure");
       return { ticket: "N", CSRFPreventionToken: "NC", username: "root@pam" } as T;
     }
@@ -354,4 +356,16 @@ test("a tie-breaker read that fails refuses, never counts as none (review 0.3.4 
   o.qdeviceFails = true;
   await assert.rejects(l.add.join(root, checked.token, CLUSTER_PW, "bmx8-node4"), /qdevice unreadable/);
   assert.equal(l.st.joined, false);
+});
+
+// 0.3.5 review: add-a-node.md says the tie-breaker refusal comes "before any password goes anywhere"; the new node's
+// root password was sent first.
+test("a cluster with a tie-breaker is refused before the new node's root password is sent", async () => {
+  await assert.rejects(lab({ qdevice: true }).add.look(root, "10.0.30.249"), /tie-breaker/);
+  const o: Opts = {};
+  const l = lab(o);
+  const seen = await l.add.look(root, "10.0.30.249");
+  o.qdevice = true;
+  await assert.rejects(l.add.check(root, seen.address, seen.fingerprint, NODE_PW), /tie-breaker/);
+  assert.equal(l.st.newSignIns, 0, "nothing was sent to the new node");
 });

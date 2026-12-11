@@ -4,6 +4,7 @@
  * again, port names pinned, a restart, and a check that it came back on the new version with a new kernel. Anything
  * that goes wrong stops it there and says where; the node is never restarted after a step that didn't finish.
  */
+import type { Wait } from "./reboot.js";
 import { randomBytes } from "node:crypto";
 import type { Session } from "./auth.js";
 import { HttpError } from "./http-error.js";
@@ -172,6 +173,8 @@ export interface NodeUpgrade {
   progress?: (UpgradeProgress & { at: number }) | null;
   /** The free channel kept through the upgrade (ADR 0044): planned before the packages, done right after them. */
   freeChannel?: { planned: boolean; why: string; turnedOff: string[]; note: string | null } | null;
+  /** The wait under way while it restarts, drawn as a bar (ADR 0051). */
+  wait?: Wait;
 }
 
 export interface NodeUpgradeDeps {
@@ -181,7 +184,8 @@ export interface NodeUpgradeDeps {
   };
   console: (node: string, session: Session, line: string, timeoutMs?: number) => Promise<ShellResult>;
   pin: (session: Session, node: string) => Promise<PinResult>;
-  reboot: (session: Session, node: string) => Promise<void>;
+  /** `onWait` hears each wait as it begins, for the bar on the Restarting step (ADR 0051). */
+  reboot: (session: Session, node: string, onWait: (w: Wait) => void) => Promise<void>;
   sources: { busy(): boolean; forget(node: string): void };
   audit: (event: string, who: string, detail: Record<string, string | number>) => void;
   /** Another job that moves guests or restarts nodes (a run, a move), if one is going. The cluster run's own call skips it. */
@@ -379,7 +383,13 @@ export function createNodeUpgrade(deps: NodeUpgradeDeps) {
 
       phase("restarting");
       job.restarted = true;
-      await deps.reboot(session, node);
+      try {
+        await deps.reboot(session, node, (w) => {
+          job.wait = w;
+        });
+      } finally {
+        delete job.wait;
+      }
 
       phase("verifying");
       const [after, status, repos] = await Promise.all([

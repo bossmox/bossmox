@@ -1000,7 +1000,11 @@ test("guests a shut-down node takes with it are written down, and Start brings t
   }) as never;
   try {
     const run = { nodes: [{ name: "n1", vms: [{ id: 100, name: "web", type: "qemu", choice: "shutdown", state: "off" }] }] } as unknown as Run;
-    await c.jobs.runDepsFor(person, run).powerOff?.("n1", () => {});
+    await c.jobs.runDepsFor(person, run).powerOff?.(
+      "n1",
+      () => {},
+      () => {},
+    );
     assert.deepEqual(
       c.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name),
       ["web"],
@@ -1263,6 +1267,84 @@ test("runs, moves, maintenance and Start left off wait while Add, Remove or Shut
     );
     await assert.rejects(jobs.startMaintenance({ ...person, username: "root@pam" } as never, "n1"), /shutting everything down/);
     await assert.rejects(jobs.startLeftOff(person, "n1"), /shutting everything down/);
+  } finally {
+    c.done();
+  }
+});
+
+// 0.3.5 review: when HA still holds the node after BossMox's wait, only guests whose home is that node wait on it.
+test("HA still holding the node: the note goes to its own guests; one whose home is another node is 'elsewhere'", async () => {
+  const c = cluster({
+    maintenance: ["n1"],
+    ha: ["vm:100"],
+    guests: [
+      { id: 100, name: "web", node: "n2" },
+      { id: 101, name: "db", node: "n2" },
+    ],
+  });
+  try {
+    c.jobs.moveRecord.away = {
+      n1: { by: "root@pam", at: 1, guests: [{ id: 100, name: "web", type: "qemu", to: "n2" }] },
+      n3: { by: "root@pam", at: 1, guests: [{ id: 101, name: "db", type: "qemu", to: "n2" }] },
+    };
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const out = await deps.moveHome("n1", [100, 101]);
+    assert.match(out[100]?.why ?? "", /HA still holds n1 in maintenance/);
+    assert.equal(out[100]?.elsewhere, undefined);
+    assert.equal(out[101]?.elsewhere, true, "db's home is n3: n1's Move everything back won't touch it");
+  } finally {
+    c.done();
+  }
+});
+
+// 0.3.5 review: HA won't run its guests on a node it holds, so it starts them elsewhere; the run took that as "didn't start".
+test("HA still holding the node: an HA guest started for the run counts as started wherever HA runs it", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n2" }] });
+  try {
+    const get = c.ctx.pve.get;
+    // It never runs on n1: HA started it on n2.
+    c.ctx.pve.get = ((p: string) => (p === "/nodes/n1/qemu/100/status/current" ? Promise.resolve({ status: "stopped" }) : get(p))) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const app = { id: 100, name: "web", type: "qemu" as const, choice: "shutdown" as const, state: "waiting" as const };
+    const r = await Promise.race([deps.start("n1", app).then(() => "started"), new Promise((done) => setTimeout(() => done("still waiting on n1"), 3000))]);
+    assert.equal(r, "started");
+  } finally {
+    c.done();
+  }
+});
+
+test("HA still holding the node: an HA guest HA already runs elsewhere isn't asked to start again (review round 2)", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n2" }] });
+  try {
+    const get = c.ctx.pve.get;
+    c.ctx.pve.get = ((p: string) => (p === "/nodes/n1/qemu/100/status/current" ? Promise.reject(new Error("no such VM on n1")) : get(p))) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    await deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" });
+    assert.ok(!c.writes.some((w) => w.endsWith("/status/start")), "nothing posted to a node that no longer has it");
+  } finally {
+    c.done();
+  }
+});
+
+// Review round 3: round 2 put the start task's own result before the wait for HA, so a refusal comes back as
+// Proxmox's reason, not as 5 minutes of waiting. The start task is read, then the guest is found running anywhere.
+test("HA still holding the node: an HA guest's start task is read before waiting for HA to run it", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n1" }] });
+  try {
+    const get = c.ctx.pve.get;
+    let taskRead = false;
+    c.ctx.pve.get = ((p: string) => {
+      if (p === "/nodes/n1/qemu/100/status/current") return Promise.resolve({ status: "stopped" });
+      if (/\/tasks\/UPID[^/]*\/status$/.test(p)) taskRead = true;
+      if (p === "/cluster/resources?type=vm") return Promise.resolve([{ vmid: 100, type: "qemu", name: "web", node: taskRead ? "n2" : "n1", status: taskRead ? "running" : "stopped" }]);
+      return get(p);
+    }) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const r = await Promise.race([
+      deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" }).then(() => "started"),
+      new Promise((done) => setTimeout(() => done("waited without reading the task"), 3000)),
+    ]);
+    assert.equal(r, "started");
   } finally {
     c.done();
   }

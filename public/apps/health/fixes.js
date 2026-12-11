@@ -1,4 +1,6 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
+import { helpAppLink } from "../../features/help-link.js";
+import { speedField, speedValid } from "../../features/speed-field.js";
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
@@ -40,7 +42,7 @@ export async function moveFix() {
 export function drawMoveFix() {
   const f = my.moveFix;
   const close = (label = "Cancel") => `<div class="row-end"><button class="btn" data-dlg="cancel">${label}</button></div>`;
-  const head = "<h3>Give moves their own network</h3>";
+  const head = `<h3>Give moves their own network</h3><p class="helpline">${helpAppLink("move-network", "About the move network and the speed limit")}</p>`;
   if (f.loading) return dialog(`${head}<p>Reading the cluster's networks.</p>${close()}`);
   if (f.error) return dialog(`${head}<p class="loginerr">${esc(f.error)}</p>${close("Close")}`);
   if (f.done) return dialog(`<h3>Done</h3><p>${esc(f.done)}</p>${close("Close")}`);
@@ -48,10 +50,14 @@ export function drawMoveFix() {
   const limit = my.recommended.find((x) => x.id === "move-limit");
   if (!net || net.on) return dialog(`${head}<p>Moves already have a network of their own, so there's nothing to fix.</p>${close("Close")}`);
   if (!limit?.can && limit?.why) return dialog(`${head}<p>${esc(limit.why)}</p>${close("Close")}`);
-  const speeds = (limit?.choices ?? []).map((c) => `<option value="${esc(c.value)}" ${c.value === f.speed ? "selected" : ""}>${esc(c.label)}</option>`).join("");
+  const presets = (limit?.choices ?? []).map((c) => c.value);
   const limitRow = (line) =>
-    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span> <select id="mfspeed" aria-label="Move speed limit">${speeds}</select></label><p class="meta">${esc(line)}</p>`;
-  const limitChange = f.limitOn && (!limit?.on || limit.choice !== f.speed);
+    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span></label>${speedField(f.speed, presets, { input: 'id="mfspeed"', preset: "mfpreset", label: "Move speed limit, in MB/s", current: limit?.on ? limit.choice : undefined, disabled: !f.limitOn })}<p class="meta">${esc(line)}</p>`;
+  // A typed speed the server won't take holds the change back, and the box says why.
+  // A limit Proxmox already has, left as it is, never holds the network change back (0.3.5 review).
+  const unchanged = limit?.on && String(f.speed) === String(limit.choice);
+  const speedOk = !f.limitOn || speedValid(f.speed) || unchanged;
+  const limitChange = f.limitOn && speedOk && (!limit?.on || limit.choice !== f.speed);
   if (!net.choices?.length) {
     // No second network yet: say what it takes, and offer the limit in the meantime.
     return dialog(`${head}<p>Moves run on the only network the nodes use to check on each other. BossMox can't give moves another one yet, because the nodes don't share a second network.</p>
@@ -67,13 +73,15 @@ export function drawMoveFix() {
     <div class="choices" role="radiogroup" aria-label="Network for moves" style="grid-template-columns:1fr">${net.choices.map((c) => `<button class="choice ${c === chosen ? "on" : ""}" role="radio" aria-checked="${c === chosen}" data-mfnet="${esc(c.value)}"><b>${esc(c.value)}</b><small>${c.storage ? `Also carries ${esc(c.storage.join(", "))}, so a speed limit keeps moves from crowding the disks.` : "Nothing else BossMox knows of uses it."}</small></button>`).join("")}</div>
     ${limitRow(chosen.storage ? "250 MB/s is about 2 Gbps: most of a 10 Gb link stays free for the disks, and a 16 GB VM still moves in about a minute." : "Not needed on a network of its own. It only makes moves slower.")}
     <p><b>What changes:</b> ${esc(changes.join(", and "))}. This is for the whole cluster, from BossMox and Proxmox alike. BossMox then moves up to 3 at a time. Moves already running finish where they are.</p>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1">Make the change</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1" ${speedOk ? "" : "disabled"}>Make the change</button></div>`);
 }
 
 export async function applyMoveFix() {
   const f = my.moveFix;
   const net = my.recommended.find((x) => x.id === "move-network");
   const limit = my.recommended.find((x) => x.id === "move-limit");
+  // Left as Proxmox has it, a limit outside 1-10,000 isn't sent at all, so it doesn't hold the change back.
+  if (f.limitOn && !speedValid(f.speed) && !(limit?.on && String(f.speed) === String(limit.choice))) return drawMoveFix();
   const steps = [];
   if (net?.choices?.length && !net.on) steps.push({ id: "move-network", on: true, choice: f.net ?? net.choices[0].value });
   if (f.limitOn && (!limit?.on || limit.choice !== f.speed)) steps.push({ id: "move-limit", on: true, choice: f.speed });
@@ -265,6 +273,10 @@ onChange((e) => {
     return drawLeftover();
   }
   return NEXT;
+});
+onClick("mfpreset", (d) => {
+  my.moveFix.speed = d.mfpreset;
+  drawMoveFix();
 });
 onChange((e) => {
   if (e.target.id === "mflimit" || e.target.id === "mfspeed") {

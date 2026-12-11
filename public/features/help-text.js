@@ -75,3 +75,34 @@ export function helpHtml(markdown) {
   flush();
   return out.join("");
 }
+
+/** Plain text of an article, for search: no Markdown marks, no link addresses. */
+const plainText = (md) =>
+  md
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[#*`>_]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * The articles that hold every word typed, best first: a word in the title counts more than one in the text. Each
+ * with a short piece of text around the first word found. Done in the page: the whole set already arrives at once.
+ */
+export function searchHelp(articles, topics, q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const topicOf = new Map(topics.flatMap((t) => t.keys.map((k) => [k, t.title])));
+  const out = [];
+  for (const [key, md] of Object.entries(articles)) {
+    const title = /^# (.+)$/m.exec(md)?.[1] ?? "";
+    const text = plainText(md.replace(/^# .+$/m, ""));
+    const t = title.toLowerCase();
+    const x = text.toLowerCase();
+    if (!words.every((w) => t.includes(w) || x.includes(w))) continue;
+    const at = Math.max(0, x.indexOf(words.find((w) => x.includes(w)) ?? ""));
+    const from = Math.max(0, at - 50);
+    const snippet = `${from > 0 ? "… " : ""}${text.slice(from, at + 110).trim()}${at + 110 < text.length ? " …" : ""}`;
+    out.push({ key, title, topic: topicOf.get(key) ?? "", snippet, score: words.filter((w) => t.includes(w)).length });
+  }
+  return out.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+}

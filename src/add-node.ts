@@ -10,6 +10,7 @@
  * (lab 2026-12-08). Then BossMox verifies the node's new certificate against the cluster's CA and adds it to its node
  * list live, and to the saved list when BossMox owns that.
  */
+import type { Wait } from "./reboot.js";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import type { Session } from "./auth.js";
@@ -22,6 +23,8 @@ import { PveError, type PveClient } from "./pve.js";
 /** How long step 1's result (and the new node's ticket) waits for step 2. */
 const PENDING_MS = 10 * 60 * 1000;
 const JOIN_WAIT_MS = 4 * 60 * 1000;
+/** About how long a joined node takes to be listed online (lab 2026-12-08: well under a minute). */
+const JOIN_EXPECT_MS = 60 * 1000;
 /** The new node serves the cluster-signed certificate within about a minute of joining (lab 2026-12-08). */
 const VERIFY_WAIT_MS = 2 * 60 * 1000;
 const FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
@@ -48,6 +51,8 @@ export interface AddNodeDeps {
 export interface AddNodeStep {
   text: string;
   state: "doing" | "ok" | "failed";
+  /** The wait under way in this step, drawn as a bar (ADR 0051). */
+  wait?: Wait;
 }
 export interface AddNodeJob {
   node: string;
@@ -132,6 +137,8 @@ export function createAddNode(deps: AddNodeDeps) {
     if (!target) throw new HttpError(400, "That doesn't look like an address. Use something like 192.168.1.20.");
     const problem = await addressProblem(session, target.host);
     if (problem) throw new HttpError(400, problem);
+    // Said before anyone types a password, not after one has been sent (0.3.5 review).
+    await refuseTieBreaker(session);
     try {
       const peer = await deps.probe(target.host, target.port);
       return { address: `${target.host}:${target.port}`, fingerprint: peer.fingerprint, name: peer.subject };
@@ -194,6 +201,8 @@ export function createAddNode(deps: AddNodeDeps) {
     const problem = await addressProblem(session, target.host);
     if (problem) throw new HttpError(400, problem);
     const to: Pinned = { ...target, fingerprint };
+    // A cluster that can't take a node is refused before the new node's root password goes anywhere (0.3.5 review).
+    await refuseTieBreaker(session);
     const auth = await signInNew(to, password);
     const { node, links } = await checkAgainstCluster(session, to, auth);
     const token = randomBytes(24).toString("base64url");
@@ -293,12 +302,14 @@ export function createAddNode(deps: AddNodeDeps) {
     let s = { text: `Waiting for ${node} to come online in the cluster`, state: "doing" } as AddNodeStep;
     j.steps.push(s);
     const until = deps.now() + JOIN_WAIT_MS;
+    s.wait = { what: "step", since: deps.now(), expectMs: JOIN_EXPECT_MS, limitMs: JOIN_WAIT_MS };
     let online = false;
     while (!online && deps.now() < until) {
       await deps.wait(3000);
       const status = await pve.get<StatusEntry[]>("/cluster/status", session.ticket).catch(() => []);
       online = status.some((e) => e.type === "node" && e.name === node && e.online === 1);
     }
+    delete s.wait;
     if (!online) return fail(s, `${node} hasn't come online in the cluster after 4 minutes. Check it in Proxmox before trying anything else.`, "failed");
     s.state = "ok";
     s.text = `${node} is in the cluster and online`;

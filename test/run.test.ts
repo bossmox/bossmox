@@ -186,7 +186,7 @@ test("a VM already gone from the node (moved home elsewhere earlier in the run) 
     },
     moveHome: async (n, ids) => {
       log.push(`home ${n} ${ids.join(",")}`);
-      return { 3: { on: "n1", why: "BossMox's record has another node as its home" } };
+      return { 3: { on: "n1", why: "BossMox's record has another node as its home", elsewhere: true } };
     },
   });
   await drive(r, deps);
@@ -340,6 +340,16 @@ test("someone who can't see the whole cluster sees only their own nodes and gues
   assert.equal(JSON.stringify(seen).includes("alice@pve"), false, "not who pressed Stop (review 2, S6)");
   assert.equal(runFor(run, { ...limited, full: true }), run, "someone who can change the cluster sees all of it");
   assert.equal(runFor(null, limited), null);
+  // 0.3.5 review: without the flag, a limited viewer's page counted a guest whose home is another node now as away.
+  const away = structuredClone(run);
+  const mine = away.nodes[0]?.vms[0];
+  assert.ok(mine);
+  Object.assign(mine, { state: "stayed", on: "n9", elsewhere: true, note: "BossMox's record has another node as its home" });
+  const v = runFor(away, limited)?.nodes[0]?.vms[0];
+  assert.equal(v?.elsewhere, true, "a flag that names nothing");
+  assert.equal(v?.on, undefined, "still not a node they can't see");
+  // Review round 2: a run on none of their nodes isn't shown at all, not as an empty shell.
+  assert.equal(runFor(run, { full: false, nodes: new Set(["n7"]), guests: new Set() }), null);
 });
 
 test("Stop at any point never leaves a guest switched off (#44)", async () => {

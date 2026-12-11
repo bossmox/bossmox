@@ -1,4 +1,5 @@
 /* The run window: the plan before it starts and the progress while it runs. */
+import { helpAppLink } from "./help-link.js";
 import { $, esc } from "../core/dom.js";
 import { wait } from "../core/format.js";
 import { post, signal } from "../core/api.js";
@@ -6,6 +7,8 @@ import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js"
 import { followTask, runAction, setTaskRunning } from "../core/tasks.js";
 import { cluster, currentRun, onNewData, onlineNodes, refresh, setCurrentRun } from "../core/live.js";
 import { PHASE_WORDS, awayWords, keepFree, keepFreeField, knownMoves, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
+import { setServerNow, waitMeter } from "./wait-bar.js";
+import { somethingLeft, stayLine, stillAway } from "./run-words.js";
 import { backupWarnLine, poolOption } from "./forms.js";
 import { openWin } from "../core/windows.js";
 import { NEXT, onChange, onClick } from "../core/events.js";
@@ -16,6 +19,9 @@ const my = {};
 
 /** Opens the start window: what will happen to each running VM, with a choice for each. */
 export async function openRunStart(kind, server = "", only = "", keep = undefined) {
+  // A run going already: show it, the one thing these buttons can lead to now (0.3.5 E: the top bar's "Updates on 2
+  // nodes" said "Couldn't prepare it: A run is going").
+  if (currentRun()?.running) return openRun();
   setTaskRunning(true);
   try {
     if (kind === "update") {
@@ -62,10 +68,14 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
         `<p class="loginerr">Left out: ${esc(n.name)}. Its check for updates failed (${esc(n.why)}), so BossMox doesn't know what it needs. If its update channel needs a subscription it doesn't have, Health check can switch it to the free one.</p>`,
     )
     .join("");
-  if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${closeRow}`);
-  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${closeRow}`);
+  // The last run's result, from where it was started (0.3.5 E).
+  const last = kind === "update" || kind === "upgrade" ? runCard(only) : runCard(server);
+  if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${last}${closeRow}`);
+  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${last}${closeRow}`);
   if (!plan.nodes.length)
-    return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${closeRow}`);
+    return dialog(
+      skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${last}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${last}${closeRow}`,
+    );
   const to = plan.nodes[0]?.upgrade?.to;
   const restarts = plan.nodes.filter((n) => n.restart);
   const pick = (v) => {
@@ -93,7 +103,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   // One node is confirmed with its name, like every other action on one object (ADR 0044).
   const word = only ? only.toLowerCase() : kind === "shutdown" ? server.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
   dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : kind === "shutdown" ? `Shut down ${esc(server)}?` : `Restart ${esc(server)}?`}</h3>
-    <p>${how}</p>${skipped}
+    <p>${how}</p><p class="helpline">${helpAppLink(kind === "restart" || kind === "shutdown" ? "restart-a-node" : kind === "upgrade" ? "upgrade-checker" : "update-all-nodes", "How this works")}</p>${skipped}${last}
     ${restarts.some((n) => n.vms.length) ? `<p class="meta">${plan.moveBatch > 1 ? `Moves run up to ${plan.moveBatch} at a time.` : plan.moveShared ? "Moves run one at a time: they share the cluster heartbeat's only network. Health check says how to give them their own." : "Moves run one at a time."}</p>` : ""}
     ${plan.nodes.map(nodeBlock).join("")}
     ${restarts.some((n) => n.vms.length) ? keepFreeField(again, keep ?? keepFree()) : ""}
@@ -154,7 +164,9 @@ export async function openRun() {
     .catch(() => null);
   for (;;) {
     try {
-      setCurrentRun((await signal("api/run")).run);
+      const latest = await signal("api/run");
+      setServerNow(latest.now);
+      setCurrentRun(latest.run);
       // An upgrade run's node under way: its steps and package count come from the upgrade's own view (ADR 0044).
       my.upgradeLive = currentRun()?.kind === "upgrade" && currentRun().running ? await signal("api/upgrade").catch(() => null) : null;
       // A guest moving in the run: its percent is on the move job.
@@ -189,7 +201,7 @@ const UP_STEPS = [
   ["verifying", "Checking it came back on the new version"],
 ];
 
-export function upSteps(job) {
+export function upSteps(job, node = "") {
   if (!job) return "";
   const steps = job.finishing ? UP_STEPS.slice(2) : UP_STEPS;
   const at = job.phase === "done" ? steps.length : steps.findIndex(([k]) => k === job.phase);
@@ -203,7 +215,9 @@ export function upSteps(job) {
   const row = ([, words], i) => {
     const state = failed ? "" : i < at ? "done" : i === at ? "now" : "";
     const mark = state === "done" ? "✓" : state === "now" ? "•" : "";
-    return `<li class="upstep ${state}"><span class="upmark" aria-hidden="true">${mark}</span>${esc(words)}${state === "now" ? `<span class="visually-hidden"> (now)</span>${packages}` : ""}</li>`;
+    // The restart's wait, as a bar under its step (ADR 0051).
+    const bar = state === "now" && job.wait ? waitMeter(job.wait, node) : "";
+    return `<li class="upstep ${state}"><span class="upmark" aria-hidden="true">${mark}</span>${esc(words)}${state === "now" ? `<span class="visually-hidden"> (now)</span>${packages}${bar}` : ""}</li>`;
   };
   const counter = !failed && at >= 0 && at < steps.length ? `<small>Step ${at + 1} of ${steps.length}</small>` : "";
   return `${counter}<ol class="upsteps">${steps.map(row).join("")}</ol>`;
@@ -244,23 +258,25 @@ function drawRun(run) {
             ? `${run.nodes[0]?.name ?? ""} is off`
             : `${run.nodes[0]?.name ?? ""} restarted`;
   const kept = run.nodes.flatMap((n) => n.keptConfig.map((f) => `${n.name}: ${f}`));
-  const stayed = run.nodes.flatMap((n) => n.vms.filter((v) => v.state === "stayed"));
+  const stayed = stillAway(run);
   // A node a Stop left partway reads as stopped, not as the step it was in.
   const halted = (n, i) => !run.running && i === run.current && !["done", "failed", "waiting"].includes(n.phase);
   const nodeBlock = (
     n,
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
-    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(my.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
+    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(my.upgradeLive?.upgrades?.[n.name], n.name)}</div></div>` : ""}
+    ${run.running && n.wait ? `<div class="snap"><div>${waitMeter(n.wait, n.name)}</div></div>` : ""}
     ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
-    ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
+    ${!run.running && stayed.length ? `<p class="helpline">${helpAppLink("move-everything-back", "When guests stay away")}</p>` : ""}
+    ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>${somethingLeft(run) ? "Finished, with something to look at below." : "Everything that was planned is done."}</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
     ${run.running && my.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(my.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
     ${run.running && run.nodes.length > 1 ? `<p class="meta">${run.current < 0 ? "A node you can't see is being worked on." : `Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}.`} ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
     ${run.nodes.map(nodeBlock).join("")}
-    ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
+    ${stayed.map((v) => `<p class="meta">${esc(stayLine(v))}</p>`).join("")}
     ${stayed.length ? `<p class="meta">Move everything back on a node's Overview tries again later.</p>` : ""}
     ${!run.running ? stillAwayBlocks() : ""}
     ${kept.length ? `<p class="meta">Config files you'd changed kept your version. The new one from the update sits beside each as .dpkg-dist: ${esc(kept.join(", "))}.</p>` : ""}
@@ -278,12 +294,33 @@ function stillAwayBlocks() {
     .join("");
 }
 
-/** A line on the desktop while a run is going, for any browser. */
+const runKindWords = (r) => (r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node");
+
+/** A line on the desktop while a run is going, for any browser. It opens the run's window (0.3.5 E). */
 export function runLine() {
   const r = currentRun();
   if (!r?.running) return "";
   const n = r.nodes[r.current];
-  return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
+  return `<div class="look-items"><div class="look-row"><button class="look-item runopen" data-runopen="1"><span class="dot busy"></span><span>${esc(runKindWords(r))}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span><span class="look-go">Show progress</span></button></div></div>`;
+}
+
+/**
+ * The run, going or last finished, as a card with a button to its window (0.3.5 E, Rocky 2026-12-10: "if you close
+ * the update nodes window, there's no way to get it back"). With `node`, only a run that included that node. The
+ * finished one stays until the next run starts, as runs.json keeps it.
+ */
+export function runCard(node = "") {
+  const r = currentRun();
+  // An account that can see none of the run's nodes gets no card (0.3.5 review: "Last run: Restart of ").
+  if (!r?.nodes?.length || (node && !r.nodes.some((n) => n.name === node))) return "";
+  if (r.running) {
+    const n = r.nodes[r.current];
+    return `<div class="advice runcard"><div><b>${esc(runKindWords(r))}</b>${n ? `${esc(n.name)}: ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}.` : "Under way."}</div><button class="btn primary" data-runopen="1">Show progress</button></div>`;
+  }
+  const what = r.kind === "upgrade" ? "Upgrade" : r.kind === "update" ? "Update" : r.kind === "shutdown" ? "Shutdown" : "Restart";
+  const when = r.finishedAt ? new Date(r.finishedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  const left = somethingLeft(r);
+  return `<div class="advice runcard${left ? "" : " ok"}"><div><b>Last run: ${esc(what)} of ${esc(r.nodes.map((n) => n.name).join(", "))}</b>${r.error ? "It stopped before finishing." : left ? "Finished, with something to look at." : "Finished."}${when ? ` ${esc(when)}.` : ""}</div><button class="btn" data-runopen="1">Show result</button></div>`;
 }
 
 /* Buttons and fields this module answers (ADR 0046). */

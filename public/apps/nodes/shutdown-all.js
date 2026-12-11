@@ -3,6 +3,8 @@
  * guests, other guests, HA turned off, the nodes in order with BossMox's last), confirmed with the cluster's name;
  * then the steps as they're done. When the power's back, the same view (and Health check) offers Start them again.
  */
+import { helpAppLink } from "../../features/help-link.js";
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, formError } from "../../core/dialog.js";
@@ -77,7 +79,7 @@ function drawPlan() {
     parts.push(
       `<p class="meta">${names(boot)} ${boot.length === 1 ? "has" : "have"} Start at boot, so ${boot.length === 1 ? "it turns" : "they turn"} on by ${boot.length === 1 ? "itself" : "themselves"} once ${boot.length === 1 ? "its" : "their"} node and storage are back.</p>`,
     );
-  dialog(`<h3>Shut down everything in ${esc(p.cluster)}</h3>
+  dialog(`<h3>Shut down everything in ${esc(p.cluster)}</h3><p class="helpline">${helpAppLink("shut-down-everything", "How shutting everything down works")}</p>
     ${parts.join("")}
     <p class="meta">When the power's back, BossMox starts once most nodes are up. Health check then offers Start them again: HA back on, BossMox back where it was, and what was running started.</p>
     <label class="field restartname"><span>Type ${esc(p.cluster)} to confirm</span><input id="sdname" autocomplete="off" spellcheck="false"></label>
@@ -130,6 +132,7 @@ export async function watchShutdownAll() {
     let r;
     try {
       r = await signal("api/shutdown");
+      setServerNow(r.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -157,10 +160,7 @@ export async function watchShutdownAll() {
     const list = j.phase === "restore" ? (j.restore ?? []) : j.steps;
     const steps = list
       .filter((s) => s.state !== "todo" || !j.running)
-      .map(
-        (s) =>
-          `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : s.state === "todo" ? "" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`,
-      )
+      .map(stepRow)
       .join("");
     const notes = j.notes?.length ? `<ul class="hblist">${j.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
     if (j.running) {

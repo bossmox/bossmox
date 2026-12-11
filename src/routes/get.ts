@@ -2,12 +2,13 @@
  * Every signed-in GET route, by name (review #61). The server checks the sign-in first and passes the session; a
  * route that isn't listed here doesn't exist. Moved out of server.ts's if-chain, which listed each one twice.
  */
+import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { waitingChanges } from "../guest-settings.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
 import { pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
-import { jobFor, stillAway } from "../moves.js";
+import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
@@ -48,7 +49,9 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
   } = c;
   const routes: Record<string, GetRoute> = {
     // Every article at once: the page never names a file, so nothing in a request reaches the disk (ADR 0044).
-    "/api/help": async (_route, _session, _params, _req, res) => json(res, 200, { articles: help }),
+    // The topics come with the articles, each listing only the articles this copy has (ADR 0052).
+    "/api/help": async (_route, _session, _params, _req, res) =>
+      json(res, 200, { articles: help, topics: HELP_TOPICS.map((t) => ({ id: t.id, title: t.title, keys: t.keys.filter((k) => Object.hasOwn(help, k)) })).filter((t) => t.keys.length) }),
     "/api/task": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";
       const upid = params.get("task") ?? "";
@@ -97,33 +100,33 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     // Only root@pam can run the checker, and its findings name storage and guests, so only root@pam sees them.
     "/api/upgrade": async (_route, session, _params, _req, res) =>
       session.username === "root@pam"
-        ? json(res, 200, { ...c.upgradeReady.view(), fixes: c.upgradeFixes.last(), sources: c.upgradeSources.view(), upgrades: c.nodeUpgrade.view() })
+        ? json(res, 200, { ...c.upgradeReady.view(), fixes: c.upgradeFixes.last(), sources: c.upgradeSources.view(), upgrades: c.nodeUpgrade.view(), now: Date.now() })
         : json(res, 403, { error: "Only root@pam can check the upgrade, because the checker runs in each node's root console." }),
     "/api/email": async (_route, session, _params, _req, res) => json(res, 200, c.email.view({ username: session.username, canChange: await c.alerts.canChange(session) })),
     "/api/tiebreaker": async (_route, session, params, _req, res) => {
       // verify=1 reads pvecm status in a node's console after the person ran the setup there.
       if (params.get("verify") === "1") return json(res, 200, await c.tieBreaker.verify(session));
       const job = c.tieBreaker.job();
-      return json(res, 200, { view: await c.tieBreaker.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { view: await c.tieBreaker.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     "/api/heartbeat": async (_route, session, _params, _req, res) => {
       const job = c.heartbeat.job();
       // Who started it is a username; only that person sees it (review 2, S6).
-      return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     // Add a node's progress (ADR 0047), and cluster nodes missing from BossMox's node list (for Health check).
     "/api/add-node": async (_route, session, _params, _req, res) => {
       const job = c.addNode.job();
       // The steps name addresses and the node list: root@pam only, like the other two (R11, review 0.3.4 S L1).
       if (session.username !== "root@pam") return json(res, 200, { job: job && { node: job.node, running: job.running, result: job.result }, unlisted: [] });
-      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
+      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session), now: Date.now() });
     },
     // Remove from the cluster's progress (ADR 0048). What was on the node is shown to root@pam only (R11).
     "/api/remove-node": async (_route, session, _params, _req, res) => {
       const job = c.removeNode.job();
       if (!job) return json(res, 200, { job: null });
       if (session.username !== "root@pam") return json(res, 200, { job: { node: job.node, running: job.running, result: job.result } });
-      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     // Shut down everything's progress and record (ADR 0050). The guests and steps are shown to root@pam only (R11).
     "/api/shutdown": async (_route, session, _params, _req, res) => {
@@ -132,7 +135,7 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const brief = { running: job.running, result: job.result, phase: job.phase, by: job.by === session.username ? job.by : "Someone else", startedAt: job.startedAt };
       if (session.username !== "root@pam") return json(res, 200, { job: brief });
       const waiting = job.result === "off" || job.result === "stopped" ? await c.shutdownAll.waitingFor(session).catch((err: Error) => err.message) : null;
-      return json(res, 200, { job: { ...job, ...brief }, waiting });
+      return json(res, 200, { job: { ...job, ...brief }, waiting, now: Date.now() });
     },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });
@@ -296,7 +299,8 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       return json(res, 200, { mb: options ? moveLimitMb(options) : null });
     },
     "/api/run": async (_route, session, _params, _req, res) => {
-      return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)) });
+      // The server's time, so a wait's bar counts from the server's clock, not the browser's (ADR 0051).
+      return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)), now: Date.now() });
     },
     "/api/run-plan": async (_route, session, params, _req, res) => {
       const asked = params.get("kind");
@@ -325,7 +329,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const admin = (await viewerOf(session, undefined)).full;
       const away = Object.fromEntries(
         Object.entries(jobs.moveRecord.away)
-          .map(([node, a]) => [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: a.at, guests: stillAway(jobs.moveRecord, node, where) }] as const)
+          .map(([node, a]) => {
+            const guests = stillAway(jobs.moveRecord, node, where);
+            return [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: awaySince(a, guests), guests }] as const;
+          })
           .filter(([, a]) => a.guests.length > 0),
       );
       // Nodes down on purpose (ADR 0045): BossMox's record, plus any node Proxmox has in maintenance that it didn't record.

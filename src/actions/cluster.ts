@@ -5,6 +5,7 @@ import { applyChannel, ChannelError } from "../update-channel.js";
 import { canChangeCluster, KEEP_FREE_CHOICES, writePreferences } from "../preferences.js";
 import { HA_MOVING, runMoveHome, runMoveOff } from "../moves.js";
 import { PveError } from "../pve.js";
+import { haHolds } from "../reboot.js";
 import { optionsForm, RecommendedError } from "../recommended.js";
 import { NODE_NAME, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -342,6 +343,9 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       return jobs.startMoveJob(who, async () => {
         const away = jobs.moveRecord.away[name]?.guests ?? [];
         if (!away.length) throw new HttpError(400, `BossMox has nothing recorded as moved off ${name}.`);
+        // HA's own maintenance after a restart (ADR 0051): say so, rather than each guest's "nowhere to go" (0.3.5 review).
+        if ((await haHolds(pve, who.ticket, name)) === true)
+          throw new HttpError(409, `HA still holds ${name} in maintenance, so nothing can move onto it yet. Try again once HA lets it go: after a restart that's usually within a minute.`);
         const batch = await jobs.batchFor(who.ticket);
         // BossMox's own guest comes home last, as it leaves last (ADR 0045, A7). Unreadable settings refuse (R12).
         const self = await jobs.selfAway(who.ticket, away);

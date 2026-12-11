@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { writeJsonAtomic } from "./json-file.js";
+import type { Wait } from "./reboot.js";
 
 export type Choice = "move" | "shutdown";
 export type VmState = "waiting" | "moving" | "moved" | "stopping" | "off" | "starting" | "started" | "home" | "stayed" | "failed";
@@ -19,6 +20,8 @@ export interface RunVm {
   /** Where it is now, once it has moved. */
   on?: string;
   note?: string;
+  /** Stayed because its home is another node now, not because it couldn't come back. */
+  elsewhere?: boolean;
 }
 export interface RunNode {
   name: string;
@@ -41,6 +44,8 @@ export interface RunNode {
   restartLater?: boolean;
   /** That restart was asked for: Restart now isn't offered again (review 0.3.3 N M4). */
   restartAsked?: boolean;
+  /** The wait under way on this node, drawn as a bar (ADR 0051); gone once it ends. */
+  wait?: Wait;
 }
 export interface Run {
   id: string;
@@ -77,6 +82,8 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
   if (!run || who.full) return run;
   // An allowed list, field by field (rule R11): anything added to a run later stays hidden here until chosen on purpose.
   const shown = run.nodes.filter((n) => who.nodes.has(n.name));
+  // A run on nodes this account can't see isn't theirs to know about (R11, 0.3.5 review round 2).
+  if (!shown.length) return null;
   return {
     id: run.id,
     kind: run.kind,
@@ -107,8 +114,13 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       ...(n.shutdown ? { shutdown: true } : {}),
       ...(n.restartLater ? { restartLater: true } : {}),
       ...(n.restartAsked ? { restartAsked: true } : {}),
-      // Where a guest went can be a node this person can't see; its note can name one.
-      vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
+      // Times only: a wait names no guest and no other node.
+      ...(n.wait ? { wait: { what: n.wait.what, since: n.wait.since, expectMs: n.wait.expectMs, limitMs: n.wait.limitMs } } : {}),
+      // Where a guest went can be a node this person can't see; its note can name one. "elsewhere" names nothing: it
+      // keeps the page from counting a guest whose home is another node now as away (0.3.5 review).
+      vms: n.vms
+        .filter((v) => who.guests.has(v.id))
+        .map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}), ...(v.elsewhere ? { elsewhere: true } : {}) })),
     })),
   };
 }
@@ -126,6 +138,8 @@ export function readRun(file: string): Run | null {
       run.finishedAt = Date.now();
       run.error = `BossMox restarted during the run${at ? `, while ${at.name} was ${at.phase}` : ""}. Nothing more was done. Check that node, then start again if needed.`;
       if (at && at.phase !== "done") at.phase = "failed";
+      // No wait goes on once the run has stopped (0.3.5 review).
+      for (const n of run.nodes) delete n.wait;
       // A guest caught halfway is shown as that, never left "Moving" for good (ADR 0045, A5).
       for (const n of run.nodes)
         for (const vm of n.vms)
@@ -184,21 +198,31 @@ export interface RunDeps {
    */
   moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
-  restart(node: string): Promise<void>;
+  /** `onWait` hears each wait as it begins: the restart, then HA letting the node back (ADR 0051). */
+  restart(node: string, onWait: (w: Wait) => void): Promise<void>;
   /**
    * Shuts the node down and resolves once the cluster lists it offline (ADR 0045). Only shutdown runs ask for it.
    * `asked` runs once Proxmox has taken the request, so a refused one leaves the node on and its guests are started again.
    */
-  powerOff?(node: string, asked: () => void): Promise<void>;
+  powerOff?(node: string, asked: () => void, onWait: (w: Wait) => void): Promise<void>;
   /** Upgrades the node to the next major version, switching its sources first. Only upgrade runs ask for it. */
   upgrade?(node: string): Promise<UpgradeResult>;
   start(node: string, vm: RunVm): Promise<void>;
-  /** Brings this node's moved VMs home. Resolves with each of `ids` that isn't home afterwards: where it is, and why. */
-  moveHome(node: string, ids: number[]): Promise<Record<number, { on: string; why: string }>>;
+  /**
+   * Brings this node's moved VMs home. Resolves with each of `ids` that isn't home afterwards: where it is, and why.
+   * `elsewhere` marks one whose home is another node by now, so it isn't waiting to come back here.
+   */
+  moveHome(node: string, ids: number[]): Promise<Record<number, { on: string; why: string; elsewhere?: boolean }>>;
 }
 
 const READY_WAIT_MS = 3 * 60 * 1000;
 const plain = (err: unknown) => (err instanceof Error && err.message ? err.message : "BossMox lost contact with Proxmox.");
+
+/** Records each wait on the node as it begins, so every browser draws the same bar (ADR 0051). */
+const waiting = (run: Run, deps: RunDeps, node: RunNode) => (w: Wait) => {
+  node.wait = w;
+  deps.save(run);
+};
 
 /** One phase of a node. It begins only if nobody pressed Stop, unless it finishes something already under way. */
 async function step(run: Run, deps: RunDeps, node: RunNode, phase: Phase, work: () => Promise<void>, finishes = false) {
@@ -354,9 +378,17 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           await step(run, deps, node, "shuttingdown", async () => {
             await moveLate(run, deps, node, "shut down");
             if (!deps.powerOff) throw new Error("This BossMox can't shut nodes down.");
-            await deps.powerOff(node.name, () => {
-              rebootAsked = true;
-            });
+            try {
+              await deps.powerOff(
+                node.name,
+                () => {
+                  rebootAsked = true;
+                },
+                waiting(run, deps, node),
+              );
+            } finally {
+              delete node.wait;
+            }
           });
           for (const vm of node.vms.filter((v) => v.state === "off")) vm.note = `off with ${node.name}: start it once the node is back`;
           node.phase = "done";
@@ -369,7 +401,11 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             await step(run, deps, node, "restarting", async () => {
               await moveLate(run, deps, node, "restarted");
               rebootAsked = true;
-              await deps.restart(node.name);
+              try {
+                await deps.restart(node.name, waiting(run, deps, node));
+              } finally {
+                delete node.wait;
+              }
             });
           // Starting what was shut down finishes this node's restart, so Stop doesn't skip it (#44).
           await step(
@@ -406,6 +442,7 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
                   vm.state = "stayed";
                   vm.on = away.on;
                   vm.note = away.why;
+                  if (away.elsewhere) vm.elsewhere = true;
                 } else {
                   vm.state = "home";
                   delete vm.on;
@@ -420,12 +457,14 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           deps.save(run);
           continue;
         }
-        node.note = node.vms.some((v) => v.state === "failed")
-          ? `Done, but not everything started: ${node.vms
-              .filter((v) => v.state === "failed")
-              .map((v) => v.name)
-              .join(", ")}.`
-          : null;
+        const failed = node.vms.filter((v) => v.state === "failed").map((v) => v.name);
+        // Guests that couldn't come home are said here too, so "done" never reads as all home (lab 2026-12-11).
+        const stayed = node.vms.filter((v) => v.state === "stayed" && !v.elsewhere).map((v) => v.name);
+        const missing = [
+          failed.length ? `not everything started: ${failed.join(", ")}.` : "",
+          stayed.length ? `not home yet: ${stayed.join(", ")}. Move everything back on ${node.name}'s Overview brings ${stayed.length === 1 ? "it" : "them"} home.` : "",
+        ].filter(Boolean);
+        node.note = missing.length ? `Done, but ${missing.join(" And ")}` : null;
         deps.save(run);
       } catch (err) {
         // Ended before the restart: start again what was shut down for it, so nothing stays off for a restart

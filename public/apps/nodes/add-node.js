@@ -3,6 +3,8 @@
  * its certificate and root password (step 1, checked by BossMox), then what it will have and the cluster's root
  * password (step 2, the join). Password boxes are emptied as soon as they're read.
  */
+import { helpAppLink } from "../../features/help-link.js";
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, formError } from "../../core/dialog.js";
@@ -39,7 +41,7 @@ export async function openAddNode() {
   }
   my.seen = null;
   my.checked = null;
-  dialog(`<h3>Add a node</h3>
+  dialog(`<h3>Add a node</h3><p class="helpline">${helpAppLink("add-a-node", "How adding a node works")}</p>
     <p>Install Proxmox VE on the new machine first, the same major version as this cluster. Give it its own name, set its root password and note its address. Then come back here: everything else is done from this screen.</p>
     <label class="field"><span>The new node's address</span><input id="anaddr" autocomplete="off" spellcheck="false" placeholder="192.168.1.20"></label>
     <p class="meta">${esc(LAN)}</p>
@@ -132,6 +134,7 @@ export async function watchAddNode() {
     let r;
     try {
       r = await signal("api/add-node");
+      setServerNow(r.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -141,9 +144,7 @@ export async function watchAddNode() {
     }
     if (me !== my.watch) return;
     const j = r.job;
-    const steps = (j?.steps ?? [])
-      .map((s) => `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = !j?.running;
     const head = !done ? `Adding ${j.node}` : j?.result === "listed" ? `${j.node} is part of the cluster` : j?.result === "joined" ? `${j.node} joined, one thing left` : "It stopped";
     dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${done ? closeRow : ""}`);

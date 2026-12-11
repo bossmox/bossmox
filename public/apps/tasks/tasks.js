@@ -8,6 +8,7 @@ import { isOpen, openWin, registerApp } from "../../core/windows.js";
 import { cluster, generation } from "../../core/live.js";
 import { onAhead } from "../../core/ahead.js";
 import { taskRow } from "../../features/task-rows.js";
+import { runCard } from "../../features/run-view.js";
 import { onSignOut } from "../../core/bus.js";
 
 /** What this module remembers while the page is open. */
@@ -40,7 +41,9 @@ export function drawTaskLog() {
   );
   const paged = shown.slice(0, my.tlRows ?? 200);
   const missing = log.unreachable.filter((n) => on === "all" || n === on);
-  rows.innerHTML = `${missing.length ? `<p class="meta">Couldn't reach ${esc(missing.join(", "))}, so its tasks aren't here.</p>` : ""}
+  // The run going or last finished, with a way back to its window (0.3.5 E).
+  const run = on === "all" ? runCard() : runCard(on);
+  rows.innerHTML = `${run}${missing.length ? `<p class="meta">Couldn't reach ${esc(missing.join(", "))}, so its tasks aren't here.</p>` : ""}
     ${paged.map(taskRow).join("") || `<p class="empty">No tasks match.</p>`}
     ${shown.length > paged.length || log.more ? `<p class="seeall"><button class="linkbtn" data-tlmore="1">Show more</button></p>` : ""}`;
 }

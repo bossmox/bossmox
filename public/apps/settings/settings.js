@@ -1,5 +1,7 @@
 /* The Settings window. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
+import { speedField, speedValid } from "../../features/speed-field.js";
 import { signal } from "../../core/api.js";
 import { confirmAction } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
@@ -27,11 +29,18 @@ export function drawSettings() {
   const matching = leaning.filter((s) => s.on === s.recommend).length;
   const advice = (s) => (s.recommend === null ? "" : s.on === s.recommend ? `<span class="rec ok">As recommended</span>` : `<span class="rec">Recommended ${s.recommend ? "on" : "off"}</span>`);
   const pick = (s) =>
-    s.choices?.length > 1 || (s.choices?.length && !s.on)
-      ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (my.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
-      : "";
+    // The move speed limit takes any speed, typed or picked (0.3.5 C).
+    s.id === "move-limit"
+      ? speedField(
+          my.setChoice[s.id] ?? s.choice,
+          s.choices.map((c) => c.value),
+          { input: `class="setspeed" data-setpick="${esc(s.id)}"`, preset: "setspeed", label: `${s.title}, in MB/s`, disabled: !s.can, current: s.on ? s.choice : undefined },
+        )
+      : s.choices?.length > 1 || (s.choices?.length && !s.on)
+        ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (my.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
+        : "";
   const locked = (s) => !s.can || (s.onlyOn && s.on);
-  box.innerHTML = `<div class="sttop"><div><h2 class="hchead">Recommended settings</h2><p class="meta" style="margin:2px 0 0">${matching} of ${leaning.length} set the way BossMox recommends. These are Proxmox's own settings, so they apply however you manage the cluster.</p></div><div class="actions"><button class="btn" data-setagain="1">Read again</button></div></div>
+  box.innerHTML = `<div class="sttop"><div><h2 class="hchead">Recommended settings</h2><p class="meta" style="margin:2px 0 0">${matching} of ${leaning.length} set the way BossMox recommends. These are Proxmox's own settings, so they apply however you manage the cluster.</p></div><div class="actions">${helpAppLink("settings")}<button class="btn" data-setagain="1">Read again</button></div></div>
     <div class="stgroup">${list
       .map(
         (s) => `<div class="setrow">
@@ -175,8 +184,21 @@ onClick("setsw", (d) => {
   if (d.setsw) {
     const s = my.recommended?.find((x) => x.id === d.setsw);
     if (!s) return;
-    return askSetting(s.id, !s.on, my.setChoice[s.id] ?? s.choice ?? "");
+    const choice = my.setChoice[s.id] ?? s.choice ?? "";
+    // Turning the limit on with a speed the server won't take: the box already says why.
+    if (s.id === "move-limit" && !s.on && !speedValid(choice)) return $(".setspeed")?.focus();
+    return askSetting(s.id, !s.on, choice);
   }
+});
+onClick("setspeed", (d) => {
+  // On: the pick is asked about at once, and kept nowhere, so a Cancel leaves the box on what's set (0.3.5 review).
+  if (my.recommended?.find((x) => x.id === "move-limit")?.on) {
+    delete my.setChoice["move-limit"];
+    drawSettings();
+    return askSetting("move-limit", true, d.setspeed);
+  }
+  my.setChoice["move-limit"] = d.setspeed;
+  drawSettings();
 });
 onClick("setagain", (d) => {
   if (d.setagain) {
@@ -188,9 +210,22 @@ onClick("setagain", (d) => {
 onChange((e) => {
   if (e.target.dataset?.setpick) {
     const id = e.target.dataset.setpick;
+    const on = my.recommended?.find((x) => x.id === id)?.on;
+    // A speed the server won't take stays in the box, so it can say why.
+    if (id === "move-limit" && !speedValid(e.target.value)) {
+      my.setChoice[id] = e.target.value;
+      return drawSettings();
+    }
+    // Already on: a new pick is a change of its own, so it asks, and is kept nowhere: a Cancel leaves what's set (0.3.5
+    // review). Off: it's what the switch will use.
+    if (on) {
+      delete my.setChoice[id];
+      // The box goes back to what's set under the question, so a Cancel leaves it showing that (0.3.5 review round 2).
+      drawSettings();
+      return askSetting(id, true, e.target.value);
+    }
     my.setChoice[id] = e.target.value;
-    // Already on: a new pick is a change of its own, so it asks too. Off: it's what the switch will use.
-    if (my.recommended?.find((x) => x.id === id)?.on) askSetting(id, true, e.target.value);
+    if (id === "move-limit") drawSettings();
     return;
   }
   return NEXT;

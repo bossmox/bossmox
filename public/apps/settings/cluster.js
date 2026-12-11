@@ -1,4 +1,5 @@
 /* Settings: heartbeat link and tie-breaker. */
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
@@ -120,6 +121,7 @@ export async function watchTieBreaker() {
     let t;
     try {
       t = await signal("api/tiebreaker");
+      setServerNow(t.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -127,9 +129,7 @@ export async function watchTieBreaker() {
     }
     if (me !== my.tbWatch) return;
     const j = t.job;
-    const steps = (j?.steps ?? [])
-      .map((s) => `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = j && !j.running;
     my.tieBreaker = t;
     if (done && j.result === "ready") {
@@ -220,6 +220,7 @@ export async function watchHeartbeat() {
     let h;
     try {
       h = await signal("api/heartbeat");
+      setServerNow(h.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -229,9 +230,7 @@ export async function watchHeartbeat() {
     }
     if (me !== my.hbWatch) return;
     const j = h.job;
-    const steps = (j?.steps ?? [])
-      .map((s) => `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = j && !j.running;
     const head = !done
       ? "Setting up the backup heartbeat network"

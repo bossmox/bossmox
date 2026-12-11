@@ -12,6 +12,7 @@
  * Every step is recorded before it's taken and read back after it (R3, R4). A restart part way leaves the record,
  * and Finish takes up the steps not done; each step checks whether it's already done, so it can run twice.
  */
+import type { Wait } from "./reboot.js";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
@@ -123,6 +124,8 @@ export interface RemoveStep {
   key: string;
   text: string;
   state: "todo" | "doing" | "ok" | "failed";
+  /** The wait under way in this step, drawn as a bar (ADR 0051). */
+  wait?: Wait;
 }
 export interface RemoveRecord {
   node: string;
@@ -139,6 +142,7 @@ export interface RemoveRecord {
 
 /** How long a step waits for HA to let go of a guest it deleted: about 10 s on the lab. */
 const HA_LET_GO_MS = 90 * 1000;
+const HA_LET_GO_EXPECT_MS = 15 * 1000;
 const sidOf = (g: { type: GuestType; id: number }) => `${g.type === "lxc" ? "ct" : "vm"}:${g.id}`;
 interface HaStatus {
   type?: string;
@@ -318,7 +322,11 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     record.running = false;
     record.result = "stopped";
     record.error = "BossMox restarted part way through. Finish takes up the steps not done.";
-    for (const s of record.steps) if (s.state === "doing") s.state = "todo";
+    // A wait saved mid-step would count from before the restart when Finish runs it again (0.3.5 review).
+    for (const s of record.steps) {
+      if (s.state === "doing") s.state = "todo";
+      delete s.wait;
+    }
     deps.save(record);
   }
   let pending: { token: string; by: string; until: number; plan: RemovePlan; lost: LostGuest[] } | null = null;
@@ -635,9 +643,12 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
       if (s.state === "ok") continue;
       if (session.ended) return stop(r, `${session.username} signed out before: ${s.text}. Finish carries on from there.`);
       s.state = "doing";
+      delete s.wait;
       deps.save(r);
       // The ticket is read for each step: it's renewed while the removal runs.
-      const failed = await doStep(session, session.ticket, r, s.key).catch((err: Error) => err.message || "it failed");
+      const failed = await doStep(session, session.ticket, r, s.key)
+        .catch((err: Error) => err.message || "it failed")
+        .finally(() => delete s.wait);
       if (failed) {
         s.state = "failed";
         return stop(r, `${s.text}: ${failed}. Nothing after it was done. Finish tries it again.`);
@@ -668,6 +679,13 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if ((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).some((x) => x.sid === sid)) await pve.delete<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session);
     const wait = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     const until = deps.now() + HA_LET_GO_MS;
+    // Drawn as a bar on the step (ADR 0051): HA usually lets go within seconds. Each guest's wait replaces the last,
+    // so the limit shown is the one that applies now (0.3.5 review).
+    const step = record?.steps.find((x) => x.state === "doing");
+    if (record && step) {
+      step.wait = { what: "step", since: deps.now(), expectMs: HA_LET_GO_EXPECT_MS, limitMs: HA_LET_GO_MS };
+      deps.save(record);
+    }
     for (let i = 0; i < HA_LET_GO_MS / 3000 && deps.now() <= until; i++) {
       if (session.ended) return `${session.username} signed out while HA let go of it`;
       // One failed read isn't the answer: the next one is.

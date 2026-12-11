@@ -1,4 +1,5 @@
 /* VMs and Containers: disks, network cards, address, clone and template. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
@@ -62,7 +63,7 @@ export async function askMoveDisk(slot, only = "") {
   const v = selected();
   const d = v?.disks.find((x) => x.slot === slot);
   if (!v || !d) return;
-  const title = `<h3>Move ${d.boot ? "the boot disk" : `disk ${esc(slot)}`} of ${esc(v.name)}</h3>`;
+  const title = `<h3>Move ${d.boot ? "the boot disk" : `disk ${esc(slot)}`} of ${esc(v.name)}</h3><p class="helpline">${helpAppLink("move-a-disk", "About moving disks")}</p>`;
   if (v.type === "lxc" && v.running) return dialog(`${title}<p>Shut ${esc(v.name)} down first. Proxmox can't move a running container's disk.</p>${closeRow}`);
   if (v.snapshots.length)
     return dialog(

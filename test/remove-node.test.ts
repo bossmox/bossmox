@@ -961,3 +961,18 @@ test("Discard skips a frozen guest deleted outside BossMox instead of jamming (r
   assert.equal(rn.job()?.result, "discarded");
   assert.ok(!st.ha.some((x) => x.sid === "vm:107"));
 });
+
+// 0.3.5 review: a wait saved mid-step outlived a BossMox restart, and Finish drew hours "so far".
+test("a wait saved on a step is dropped when BossMox loads a removal it stopped part way", async () => {
+  const rec = await stoppedAtFirstGuest();
+  rec.running = true;
+  const step = rec.steps.find((s) => s.state !== "ok");
+  assert.ok(step);
+  step.state = "doing";
+  step.wait = { what: "step", since: 1, expectMs: 15_000, limitMs: 90_000 };
+  const again = lab({ record: rec });
+  assert.ok(
+    (again.st.record as RemoveRecord).steps.every((s) => s.wait === undefined),
+    "no wait left on any step",
+  );
+});

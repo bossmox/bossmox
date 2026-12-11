@@ -190,7 +190,7 @@ export function askMoveBack(server) {
   if (!m) return;
   confirmAction(
     `Move ${m.guests.length} back to ${server}?`,
-    `${awayWords(m)} will move back to ${server}, one at a time. BossMox checks that ${server} has room before each one.`,
+    `${awayWords(m)} will move back to ${server}. BossMox checks that ${server} has room before each one.`,
     `Move back to ${server}`,
     async () => {
       try {
@@ -271,13 +271,23 @@ export function vmWords(v, running = true) {
       starting: "Starting",
       started: "Running again",
       home: "Back home",
-      stayed: `Stayed on ${v.on ?? "another node"}`,
+      // Its home is another node now: not left behind, so it says where it is and why it isn't coming here (0.3.5 review).
+      stayed: v.elsewhere ? `On ${v.on ?? "another node"}; another node is its home now` : `Stayed on ${v.on ?? "another node"}`,
       failed: v.note ? `Problem: ${v.note}` : "Problem",
     }[v.state] ?? v.state
   );
 }
 
-export const vmDot = (v) => (["home", "started", "moved"].includes(v.state) ? "running" : ["failed", "stayed"].includes(v.state) ? "warn" : v.state === "waiting" || v.state === "off" ? "" : "busy");
+export const vmDot = (v) =>
+  ["home", "started", "moved"].includes(v.state)
+    ? "running"
+    : v.state === "failed" || (v.state === "stayed" && !v.elsewhere)
+      ? "warn"
+      : v.state === "stayed"
+        ? "running"
+        : v.state === "waiting" || v.state === "off"
+          ? ""
+          : "busy";
 
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("moveback", (d) => {

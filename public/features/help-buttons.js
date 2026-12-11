@@ -16,7 +16,9 @@ const my = {};
 export async function helpArticles() {
   if (!my.help) {
     try {
-      my.help = (await signal("api/help")).articles ?? {};
+      const body = await signal("api/help");
+      my.help = body.articles ?? {};
+      my.topics = body.topics ?? [];
       my.helpFailed = false;
     } catch (err) {
       if (err.message === "signed out") throw err;
@@ -28,6 +30,9 @@ export async function helpArticles() {
 }
 
 export const helpTitle = (md) => /^# (.+)$/m.exec(md ?? "")?.[1] ?? "";
+
+/** The topics and their articles in reading order, as the server's table has them (ADR 0052). Loaded with the articles. */
+export const helpTopics = () => my.topics ?? [];
 
 export function helpButton(key, at, title) {
   if (!key) return "";

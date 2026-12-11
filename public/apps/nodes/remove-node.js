@@ -3,6 +3,8 @@
  * (read fresh from the cluster: guests moved and where, guests lost with the node, HA rules, storages), confirmed with
  * the node's name; then the steps as they're done. A removal that stopped part way is finished from here or Health.
  */
+import { helpAppLink } from "../../features/help-link.js";
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, formError } from "../../core/dialog.js";
@@ -87,7 +89,7 @@ function drawPlan() {
     ...p.replication.map((id) => `Replication job ${id} is removed`),
   ];
   if (other.length) parts.push(`<p>Also:</p><ul class="hblist">${other.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`);
-  dialog(`<h3>Remove ${esc(p.node)} from the cluster</h3>
+  dialog(`<h3>Remove ${esc(p.node)} from the cluster</h3><p class="helpline">${helpAppLink("remove-a-node", "How removing a node works")}</p>
     <p>${esc(p.node)} is offline${p.address ? ` and nothing answers at ${esc(p.address)}` : ""}. Removing it is for good: reinstall it before it goes back on this network.</p>
     ${parts.join("")}
     <label class="field restartname"><span>Type ${esc(p.node)} to confirm</span><input id="rmname" autocomplete="off" spellcheck="false"></label>
@@ -132,6 +134,7 @@ export async function watchRemoveNode() {
     let r;
     try {
       r = await signal("api/remove-node");
+      setServerNow(r.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -147,10 +150,7 @@ export async function watchRemoveNode() {
     }
     const steps = (j.steps ?? [])
       .filter((s) => s.state !== "todo" || !j.running)
-      .map(
-        (s) =>
-          `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : s.state === "todo" ? "" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`,
-      )
+      .map(stepRow)
       .join("");
     const done = !j.running;
     const head = !done

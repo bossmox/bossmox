@@ -11,7 +11,7 @@ import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cl
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { moveOne, readMoves, runMoveHome, runMoveOff, upidParts, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
-import { rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
+import { haHolds, rebootAndWait, SHUTDOWN_WAIT_MS, saneRestartMs, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
 import {
   asEjected,
@@ -145,6 +145,12 @@ export function createJobs(ctx: JobsContext) {
     );
   }
 
+  /** How long a node took to restart, for the next restart's "usually" (ADR 0051); only a sane measurement is kept. */
+  const noteRestart = (node: string, took: number) => {
+    if (!saneRestartMs(took)) return;
+    moveRecord.restartMs = { ...moveRecord.restartMs, [node]: took };
+    saveMoveRecord();
+  };
   const saveMoveRecord = () => {
     try {
       writeMoves(ctx.movesFile, moveRecord);
@@ -196,6 +202,14 @@ export function createJobs(ctx: JobsContext) {
       if (now?.status === want) return;
       if (Date.now() > until)
         throw new Error(`${vm.name} ${want === "stopped" ? "was asked to shut down but still runs" : "was started but isn't running"} after ${Math.round(limitMs / 60000)} minutes.`);
+    }
+  }
+  /** Until a guest runs on any node: HA decides where when it holds the guest's own node (0.3.5 review). */
+  async function runningAnywhere(ticket: string, id: number, limitMs: number): Promise<void> {
+    for (const until = Date.now() + limitMs; ; await new Promise((r) => setTimeout(r, 5000))) {
+      const all = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket).catch(() => []);
+      if (all.some((r) => Number(r.vmid) === id && r.status === "running")) return;
+      if (Date.now() > until) throw new Error("HA hasn't started it on any node yet");
     }
   }
 
@@ -1125,8 +1139,11 @@ export function createJobs(ctx: JobsContext) {
         );
         return { exitCode: r.exitCode, keptConfig: r.keptConfig, left };
       },
-      restart: (node) => rebootAndWait(pve, session, node),
-      powerOff: async (node, asked) => {
+      restart: async (node, onWait) => {
+        const took = await rebootAndWait(pve, session, node, undefined, undefined, undefined, { expectMs: moveRecord.restartMs?.[node], onWait });
+        noteRestart(node, took);
+      },
+      powerOff: async (node, asked, onWait) => {
         // The votes again, right before the one step that can't be undone: the plan's count may be long out of date (N M3).
         const block = await shutdownStillSafe(t(), node);
         if (block) throw new Error(block);
@@ -1142,10 +1159,19 @@ export function createJobs(ctx: JobsContext) {
         }
         let taken = false;
         try {
-          await shutdownAndWait(pve, session, node, undefined, undefined, undefined, () => {
-            taken = true;
-            asked();
-          });
+          await shutdownAndWait(
+            pve,
+            session,
+            node,
+            undefined,
+            undefined,
+            undefined,
+            () => {
+              taken = true;
+              asked();
+            },
+            onWait,
+          );
         } catch (err) {
           // Never asked: the node stays on, and so does no record of it being off (G M4).
           if (!taken && moveRecord.down?.[node]?.why === "shut down") {
@@ -1169,8 +1195,16 @@ export function createJobs(ctx: JobsContext) {
             // Start at boot or HA may have started it already, and starting a running guest fails (#59).
             const now = await pve.get<{ status?: string }>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/current`, t()).catch(() => null);
             if (now?.status === "running") return;
+            // HA kept the node past BossMox's wait (ADR 0051): HA won't run its guests there, so it starts one on
+            // another node. That counts as started; waiting for it here would end in "didn't start" (0.3.5 review).
+            const sid = `${vm.type === "lxc" ? "ct" : "vm"}:${vm.id}`;
+            const underHa = (await haHolds(pve, t(), node)) === true && (await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t()).catch(() => [])).some((r) => r.sid === sid);
+            // HA may have started it elsewhere already: then there's nothing to ask (0.3.5 review round 2).
+            if (underHa && (await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch(() => [])).some((r) => Number(r.vmid) === vm.id && r.status === "running")) return;
             const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/start`, session);
+            // The start task's own result first, so a refusal is told as Proxmox's reason, not as a long wait.
             await waitTask(node, upid, t(), 5 * 60 * 1000);
+            if (underHa) return await runningAnywhere(t(), vm.id, 5 * 60 * 1000);
             // The same for a start: HA's task ends before the guest runs (G H1).
             return await untilState(t(), node, vm, "running", 5 * 60 * 1000);
           } catch (err) {
@@ -1181,7 +1215,12 @@ export function createJobs(ctx: JobsContext) {
       },
       moveHome: async (node, ids) => {
         const notes = new Map<number, string>();
-        if (moveRecord.away[node]?.guests.length) {
+        // HA kept the node past BossMox's wait for it (ADR 0051): nothing can move onto it, so nothing is tried.
+        const held = await haHolds(pve, t(), node);
+        // Only for guests whose home is this node; one whose home is now another node isn't waiting on this one (0.3.5 review).
+        const mine = new Set((moveRecord.away[node]?.guests ?? []).map((g) => g.id));
+        if (held) for (const id of ids) if (mine.has(id)) notes.set(id, `HA still holds ${node} in maintenance, so nothing can move onto it yet`);
+        if (!held && moveRecord.away[node]?.guests.length) {
           // A node just back from a restart is busy for a while. Give it up to 5 minutes to drop under the processor cap.
           const cap = 100 - keep;
           const until = Date.now() + RETURN_SETTLE_MS;
@@ -1198,11 +1237,12 @@ export function createJobs(ctx: JobsContext) {
           for (const g of job?.guests ?? []) if (g.state === "stayed") notes.set(g.id, g.note ?? "its home had no room");
         }
         const where = await moves.where();
-        const out: Record<number, { on: string; why: string }> = {};
+        const out: Record<number, { on: string; why: string; elsewhere?: boolean }> = {};
         for (const id of ids) {
           const on = where.get(id);
           if (on === undefined || on === node) continue;
-          out[id] = { on, why: notes.get(id) ?? "BossMox's record has another node as its home" };
+          const why = notes.get(id);
+          out[id] = why ? { on, why } : { on, why: "BossMox's record has another node as its home", elsewhere: true };
         }
         return out;
       },
@@ -1401,6 +1441,7 @@ export function createJobs(ctx: JobsContext) {
 
   return {
     moveRecord,
+    noteRestart,
     moveJob,
     runState,
     get currentRun() {

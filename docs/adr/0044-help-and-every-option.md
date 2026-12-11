@@ -23,6 +23,8 @@ Rocky upgraded a real three-node cluster from Proxmox VE 8.4 to 9.2 with BossMox
 - **Wiring before new abilities.** This release fixes the audit items that only need BossMox's existing actions connected (Empty this node, the update guard pointing at BossMox's own upgrade, a reason on every upgrade block, unlocking a container in HA Fix this). Items that need new abilities wait for 0.3.3 and later: moving a VM disk to other storage (the design review found the action the audit pointed at erases drives to make storage, it doesn't move disks), shutting down nodes, a guided one-node update, subscription keys, permissions, certificates.
 - **Security is designed first.** The plan lists rules R1–R12, drawn from what past reviews found, and the design of each piece against them. Two outside reviewers read the design before any code (2026-11-19) and changed it: no paused runs, no early package download, one entry turned off at a time, one path for upgrading a node, and the run record shown to limited viewers by an allowed list of fields. The usual outside review after building still runs.
 
+**Amended 2026-12-11 (ADR 0052):** the Help app now groups articles by topic, in reading order, with search and a Help link in each feature's window; the topic table in `src/help.ts` is the list of keys the server reads.
+
 ## Consequences
 
 - `docs/help/` is part of the release (the release script didn't carry `docs/` before), and articles are reviewed like code: every fact checked against Proxmox's documentation or the lab before it's written.
