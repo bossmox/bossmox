@@ -1321,3 +1321,24 @@ test("HA still holding the node: an HA guest HA already runs elsewhere isn't ask
     c.done();
   }
 });
+
+// Review round 3: round 2 put the start task's own result before the wait for HA, so a refusal comes back as
+// Proxmox's reason, not as 5 minutes of waiting. The start task is read, then the guest is found running anywhere.
+test("HA still holding the node: an HA guest's start task is read before waiting for HA to run it", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n1" }] });
+  try {
+    const get = c.ctx.pve.get;
+    let taskRead = false;
+    c.ctx.pve.get = ((p: string) => {
+      if (p === "/nodes/n1/qemu/100/status/current") return Promise.resolve({ status: "stopped" });
+      if (/\/tasks\/UPID[^/]*\/status$/.test(p)) taskRead = true;
+      if (p === "/cluster/resources?type=vm") return Promise.resolve([{ vmid: 100, type: "qemu", name: "web", node: taskRead ? "n2" : "n1", status: taskRead ? "running" : "stopped" }]);
+      return get(p);
+    }) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const r = await Promise.race([deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" }).then(() => "started"), new Promise((done) => setTimeout(() => done("waited without reading the task"), 3000))]);
+    assert.equal(r, "started");
+  } finally {
+    c.done();
+  }
+});

@@ -27,7 +27,7 @@ const WAIT_WORDS = {
 export function waitMeter(w, node = "") {
   const label = w?.what === "step" ? (w.label ?? "") : WAIT_WORDS[w?.what]?.(node);
   // No bar rather than "NaN so far" for a wait without a usable start (0.3.5 review).
-  if (label === undefined || !(Number(w.expectMs) > 0) || !(Number(w.limitMs) > 0) || !Number.isFinite(Number(w.since))) return "";
+  if (label === undefined || !(Number(w.expectMs) > 0) || !(Number(w.limitMs) > 0) || typeof w.since !== "number" || !Number.isFinite(w.since)) return "";
   const gone = Math.max(0, Date.now() + skew - Number(w.since));
   // Nobody knows how long it usually takes: the bar counts to the most BossMox waits.
   const known = w.expectMs < w.limitMs;

@@ -272,7 +272,7 @@ export function vmWords(v, running = true) {
       started: "Running again",
       home: "Back home",
       // Its home is another node now: not left behind, so it says where it is and why it isn't coming here (0.3.5 review).
-      stayed: v.elsewhere ? `On ${v.on ?? "another node"}, its home now` : `Stayed on ${v.on ?? "another node"}`,
+      stayed: v.elsewhere ? `On ${v.on ?? "another node"}; another node is its home now` : `Stayed on ${v.on ?? "another node"}`,
       failed: v.note ? `Problem: ${v.note}` : "Problem",
     }[v.state] ?? v.state
   );

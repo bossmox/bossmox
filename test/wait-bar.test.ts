@@ -68,5 +68,5 @@ test("step rows: the bar shows under the step under way, only while it runs", ()
 
 // 0.3.5 review round 2: a wait without a usable start drew "NaN so far".
 test("wait bar: no bar for a wait without a usable start time", () => {
-  for (const since of [undefined, "x", Number.NaN]) assert.equal(page.waitMeter({ what: "ha", since, expectMs: 30_000, limitMs: 180_000 } as never, "n1"), "", String(since));
+  for (const since of [undefined, null, "", "x", Number.NaN]) assert.equal(page.waitMeter({ what: "ha", since, expectMs: 30_000, limitMs: 180_000 } as never, "n1"), "", String(since));
 });

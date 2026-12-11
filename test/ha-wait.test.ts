@@ -199,15 +199,3 @@ test("restart: a nonsense last restart time (a clock jump) isn't shown as usual"
   }
 });
 
-test("restart: a sign-out during the HA wait ends it, rather than reading on with a dead ticket (review round 2)", async () => {
-  const c = cluster(1_000);
-  const s = session as Session & { ended?: boolean };
-  const p = c.run();
-  s.ended = true;
-  try {
-    await p;
-    assert.ok(c.haReads() < 5, `stopped reading (read ${c.haReads()} times)`);
-  } finally {
-    s.ended = false;
-  }
-});

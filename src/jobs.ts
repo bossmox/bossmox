@@ -208,7 +208,7 @@ export function createJobs(ctx: JobsContext) {
   async function runningAnywhere(ticket: string, id: number, limitMs: number): Promise<void> {
     for (const until = Date.now() + limitMs; ; await new Promise((r) => setTimeout(r, 5000))) {
       const all = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket).catch(() => []);
-      if (all.some((r) => r.vmid === id && r.status === "running")) return;
+      if (all.some((r) => Number(r.vmid) === id && r.status === "running")) return;
       if (Date.now() > until) throw new Error("HA hasn't started it on any node yet");
     }
   }
@@ -1202,7 +1202,7 @@ export function createJobs(ctx: JobsContext) {
               (await haHolds(pve, t(), node)) === true &&
               (await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t()).catch(() => [])).some((r) => r.sid === sid);
             // HA may have started it elsewhere already: then there's nothing to ask (0.3.5 review round 2).
-            if (underHa && (await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch(() => [])).some((r) => r.vmid === vm.id && r.status === "running")) return;
+            if (underHa && (await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch(() => [])).some((r) => Number(r.vmid) === vm.id && r.status === "running")) return;
             const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/start`, session);
             // The start task's own result first, so a refusal is told as Proxmox's reason, not as a long wait.
             await waitTask(node, upid, t(), 5 * 60 * 1000);
