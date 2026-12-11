@@ -182,20 +182,39 @@ const TASKS: Record<string, string> = {
   qmrestore: "Restore VM",
   vzrestore: "Restore container",
   migrateall: "Move everything",
+  // HA's own tasks: a move or relocate it was asked for, carried out by its own qmigrate (0.3.5 D).
+  hamigrate: "Ask HA to move VM",
+  harelocate: "Ask HA to relocate VM",
   download: "Download",
 };
 export const friendlyTask = (t: RawTask) => (Object.hasOwn(TASKS, t.type ?? "") ? TASKS[t.type as string] : t.type) ?? "Task";
+
+/**
+ * The start a live move makes on the node it moves to (0.3.5 D). Proxmox logs it as an ordinary "qmstart" with nothing
+ * that names the move (lab 2026-12-11), so it read as "it had to start the VMs" (Rocky, Maverick 2026-12-10). It is
+ * one: the same VM, on another node, begun while that VM's move was running.
+ */
+export function receivingStarts(perNode: { node: string; tasks: RawTask[] }[]): Set<string> {
+  const moves = perNode.flatMap(({ node, tasks }) => tasks.filter((t) => t.type === "qmigrate" && t.id && t.starttime).map((t) => ({ node, id: t.id, from: t.starttime as number, to: t.endtime })));
+  const out = new Set<string>();
+  for (const { node, tasks } of perNode)
+    for (const t of tasks)
+      if (t.type === "qmstart" && t.starttime && moves.some((m) => m.id === t.id && m.node !== node && m.from <= (t.starttime as number) && (m.to === undefined || (t.starttime as number) <= m.to))) out.add(t.upid);
+  return out;
+}
+const RECEIVE = "Receive VM (part of a move)";
 
 const QUIET_TASKS = new Set(["vncproxy", "vncshell", "termproxy", "spiceproxy"]);
 /** What the whole cluster is doing: running work first, then the most recent. Console sessions would drown it out. */
 export function buildTaskLog(perNode: { node: string; tasks: RawTask[] }[], unreachable: string[], guests: { id: number; name: string }[], limit: number) {
   const names = new Map(guests.map((g) => [String(g.id), g.name]));
+  const receives = receivingStarts(perNode);
   const items = perNode
     .flatMap(({ node, tasks }) =>
       tasks.map((t) => ({
         upid: t.upid,
         node,
-        what: friendlyTask(t),
+        what: receives.has(t.upid) ? RECEIVE : friendlyTask(t),
         target: names.get(t.id ?? "") ?? t.id ?? "",
         who: t.user ?? "",
         startedAt: t.starttime ?? null,
@@ -209,12 +228,15 @@ export function buildTaskLog(perNode: { node: string; tasks: RawTask[] }[], unre
 
 export function buildTaskFeed(tasks: (RawTask & { node?: string })[], guests: { id: number; name: string }[], limit = 6) {
   const names = new Map(guests.map((g) => [String(g.id), g.name]));
+  const byNode = new Map<string, RawTask[]>();
+  for (const t of tasks) byNode.set(t.node ?? "", [...(byNode.get(t.node ?? "") ?? []), t]);
+  const receives = receivingStarts([...byNode].map(([node, list]) => ({ node, tasks: list })));
   const shown = tasks
     .filter((t) => !QUIET_TASKS.has(t.type ?? ""))
     .map((t) => ({
       upid: t.upid,
       node: t.node ?? "",
-      what: friendlyTask(t),
+      what: receives.has(t.upid) ? RECEIVE : friendlyTask(t),
       target: names.get(t.id ?? "") ?? t.id ?? "",
       who: t.user ?? "",
       startedAt: t.starttime ?? null,
@@ -229,7 +251,9 @@ export function buildTaskFeed(tasks: (RawTask & { node?: string })[], guests: { 
 export type TaskFeed = ReturnType<typeof buildTaskFeed>;
 
 export function taskResult(t: RawTask): "running" | "ok" | "warning" | "failed" {
-  if (!t.status && !t.endtime) return "running";
+  // A node's own task list gives a running task status "RUNNING" and no end time (Maverick 2026-12-10, 0.3.5 D): it
+  // read as failed, so live moves showed "Failed" while they ran.
+  if (!t.endtime && (!t.status || t.status === "RUNNING")) return "running";
   if (t.status === "OK") return "ok";
   if (t.status?.startsWith("WARNINGS")) return "warning";
   return "failed";

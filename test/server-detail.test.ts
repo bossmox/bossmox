@@ -306,3 +306,52 @@ test("the latest check for updates decides, read from Proxmox's task list (#73)"
   assert.equal(failedCheck([t(1)]), null, "still running");
   assert.equal(failedCheck([{ upid: "X", type: "vzdump", starttime: 9, status: "job errors" }]), null, "other tasks don't count");
 });
+
+// 0.3.5 D: task lists show working moves as working. Shapes as Proxmox gives them (Maverick 2026-12-10, lab 2026-12-11).
+test("tasks: a running task from a node's own list (status RUNNING, no end) is running, not failed", () => {
+  assert.equal(taskResult({ upid: "u", type: "qmigrate", status: "RUNNING", starttime: 100 }), "running");
+  assert.equal(taskResult({ upid: "u", type: "qmigrate", starttime: 100 }), "running");
+  assert.equal(taskResult({ upid: "u", type: "qmigrate", status: "OK", starttime: 100, endtime: 120 }), "ok");
+  assert.equal(taskResult({ upid: "u", type: "qmigrate", status: "migration aborted", starttime: 100, endtime: 120 }), "failed");
+});
+
+test("tasks: HA's move has a name, and a live move's start on the receiving node says it's part of the move", () => {
+  const perNode = [
+    {
+      node: "bmx8-node3",
+      tasks: [
+        { upid: "mig", type: "qmigrate", id: "102", user: "root@pam", status: "OK", starttime: 1797000089, endtime: 1797000105 },
+        { upid: "ha", type: "hamigrate", id: "102", user: "bmxadmin@pve", status: "OK", starttime: 1797000077, endtime: 1797000079 },
+        // A start on the node the VM is moving away from isn't part of that move.
+        { upid: "same", type: "qmstart", id: "102", user: "root@pam", status: "OK", starttime: 1797000090, endtime: 1797000092 },
+      ],
+    },
+    {
+      node: "bmx8-node2",
+      tasks: [
+        { upid: "recv", type: "qmstart", id: "102", user: "root@pam", status: "OK", starttime: 1797000095, endtime: 1797000098 },
+        // Another VM, and the same VM long after: plain starts.
+        { upid: "other", type: "qmstart", id: "101", user: "root@pam", status: "OK", starttime: 1797000095, endtime: 1797000098 },
+        { upid: "later", type: "qmstart", id: "102", user: "root@pam", status: "OK", starttime: 1797009999, endtime: 1797010002 },
+        // A move still running has no end yet: a start inside it is still its own.
+        { upid: "mig2", type: "qmigrate", id: "103", user: "root@pam", status: "RUNNING", starttime: 1797001000 },
+      ],
+    },
+    { node: "bmx8-node1", tasks: [{ upid: "recv2", type: "qmstart", id: "103", user: "root@pam", status: "RUNNING", starttime: 1797001010 }] },
+  ];
+  const log = buildTaskLog(perNode, [], [{ id: 102, name: "db" }], 50);
+  const what = Object.fromEntries(log.items.map((i) => [i.upid, i.what]));
+  assert.equal(what.ha, "Ask HA to move VM");
+  assert.equal(what.recv, "Receive VM (part of a move)");
+  assert.equal(what.recv2, "Receive VM (part of a move)");
+  assert.equal(what.same, "Start VM");
+  assert.equal(what.other, "Start VM");
+  assert.equal(what.later, "Start VM");
+  assert.equal(log.items.find((i) => i.upid === "mig2")?.result, "running");
+  const feed = buildTaskFeed(
+    perNode.flatMap(({ node, tasks }) => tasks.map((t) => ({ ...t, node }))),
+    [],
+    20,
+  );
+  assert.equal(feed.items.find((i) => i.upid === "recv")?.what, "Receive VM (part of a move)");
+});
