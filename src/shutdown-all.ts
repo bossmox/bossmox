@@ -235,7 +235,11 @@ export function createShutdownAll(deps: ShutdownDeps) {
     record.running = false;
     record.result = "stopped";
     record.error = `BossMox restarted part way through. ${record.phase === "restore" ? "Start them again takes up the steps not done." : "Finish carries on; Start them again undoes what was done."}`;
-    for (const s of [...record.steps, ...(record.restore ?? [])]) if (s.state === "doing") s.state = "todo";
+    // A wait saved mid-step would count from before the restart when the step runs again (0.3.5 review).
+    for (const s of [...record.steps, ...(record.restore ?? [])]) {
+      if (s.state === "doing") s.state = "todo";
+      delete s.wait;
+    }
     deps.save(record);
   }
   let pending: { token: string; by: string; until: number; plan: ShutdownPlan } | null = null;
@@ -600,11 +604,12 @@ export function createShutdownAll(deps: ShutdownDeps) {
 
   /**
    * The step under way, so its waits show as a bar (ADR 0051). Nobody knows how long these usually take, so the bar
-   * counts to the most BossMox waits; a step's first wait sets it.
+   * counts to the most BossMox waits. A step that waits for several things in turn shows the one under way: each wait
+   * replaces the last (0.3.5 review: the first one's limit understated the rest).
    */
   let doing: Step | null = null;
   const waiting = (limitMs: number) => {
-    if (!doing || doing.wait) return;
+    if (!doing) return;
     doing.wait = { what: "step", since: deps.now(), expectMs: limitMs, limitMs };
     if (record) deps.save(record);
   };

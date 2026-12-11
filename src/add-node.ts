@@ -137,6 +137,8 @@ export function createAddNode(deps: AddNodeDeps) {
     if (!target) throw new HttpError(400, "That doesn't look like an address. Use something like 192.168.1.20.");
     const problem = await addressProblem(session, target.host);
     if (problem) throw new HttpError(400, problem);
+    // Said before anyone types a password, not after one has been sent (0.3.5 review).
+    await refuseTieBreaker(session);
     try {
       const peer = await deps.probe(target.host, target.port);
       return { address: `${target.host}:${target.port}`, fingerprint: peer.fingerprint, name: peer.subject };
@@ -199,6 +201,8 @@ export function createAddNode(deps: AddNodeDeps) {
     const problem = await addressProblem(session, target.host);
     if (problem) throw new HttpError(400, problem);
     const to: Pinned = { ...target, fingerprint };
+    // A cluster that can't take a node is refused before the new node's root password goes anywhere (0.3.5 review).
+    await refuseTieBreaker(session);
     const auth = await signInNew(to, password);
     const { node, links } = await checkAgainstCluster(session, to, auth);
     const token = randomBytes(24).toString("base64url");

@@ -23,7 +23,7 @@ So BossMox does it in this order, and records each step before it's taken:
 3. Type the cluster's name and press **Shut everything down**.
 4. The window shows each step as it's done.
 
-When the power is back, BossMox starts once most nodes are up. Health check then shows that the cluster was shut down, by whom and when, with **Start them again**.
+When the power is back, BossMox starts once most nodes are up. Health check then shows that the cluster was shut down and when, with **Start them again**. root@pam, and whoever shut it down, also see by whom.
 
 Guests with Start at boot turn on by themselves once their node and storage are back. BossMox lists them in the plan rather than changing their settings.
 
@@ -38,7 +38,7 @@ It refuses, with the reason, when:
 - a node is offline that BossMox didn't shut down on purpose;
 - guests are under HA and this Proxmox has no way to turn HA off for the whole cluster (`disarm-ha`);
 - BossMox runs in a container rather than a VM, or its VM doesn't start at boot;
-- BossMox's VM has snapshots, or its node has no storage of its own with room for its disks;
+- BossMox's disks are on shared storage and have to move, but its VM has snapshots (Proxmox can't move a disk that has them), or its node has no storage of its own with room for them;
 - BossMox's node list doesn't include its own node's address;
 - the last shutdown hasn't been started again yet.
 

@@ -1267,3 +1267,44 @@ test("runs, moves, maintenance and Start left off wait while Add, Remove or Shut
     c.done();
   }
 });
+
+// 0.3.5 review: when HA still holds the node after BossMox's wait, only guests whose home is that node wait on it.
+test("HA still holding the node: the note goes to its own guests; one whose home is another node is 'elsewhere'", async () => {
+  const c = cluster({
+    maintenance: ["n1"],
+    ha: ["vm:100"],
+    guests: [
+      { id: 100, name: "web", node: "n2" },
+      { id: 101, name: "db", node: "n2" },
+    ],
+  });
+  try {
+    c.jobs.moveRecord.away = {
+      n1: { by: "root@pam", at: 1, guests: [{ id: 100, name: "web", type: "qemu", to: "n2" }] },
+      n3: { by: "root@pam", at: 1, guests: [{ id: 101, name: "db", type: "qemu", to: "n2" }] },
+    };
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const out = await deps.moveHome("n1", [100, 101]);
+    assert.match(out[100]?.why ?? "", /HA still holds n1 in maintenance/);
+    assert.equal(out[100]?.elsewhere, undefined);
+    assert.equal(out[101]?.elsewhere, true, "db's home is n3: n1's Move everything back won't touch it");
+  } finally {
+    c.done();
+  }
+});
+
+// 0.3.5 review: HA won't run its guests on a node it holds, so it starts them elsewhere; the run took that as "didn't start".
+test("HA still holding the node: an HA guest started for the run counts as started wherever HA runs it", async () => {
+  const c = cluster({ maintenance: ["n1"], ha: ["vm:100"], guests: [{ id: 100, name: "web", node: "n2" }] });
+  try {
+    const get = c.ctx.pve.get;
+    // It never runs on n1: HA started it on n2.
+    c.ctx.pve.get = ((p: string) => (p === "/nodes/n1/qemu/100/status/current" ? Promise.resolve({ status: "stopped" }) : get(p))) as never;
+    const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
+    const app = { id: 100, name: "web", type: "qemu" as const, choice: "shutdown" as const, state: "waiting" as const };
+    const r = await Promise.race([deps.start("n1", app).then(() => "started"), new Promise((done) => setTimeout(() => done("still waiting on n1"), 3000))]);
+    assert.equal(r, "started");
+  } finally {
+    c.done();
+  }
+});

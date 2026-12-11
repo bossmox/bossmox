@@ -23,7 +23,7 @@ BossMox tells the two kinds of maintenance apart from HA's own status:
 - **Maintenance HA started itself** (because the node went down under Migrate). BossMox waits this out, up to 3 minutes.
 - **Maintenance a person asked for**, such as the **Maintenance** button on a node's Overview in Nodes, which uses Proxmox's HA maintenance mode. BossMox never waits this out. It stays until someone presses **End maintenance**.
 
-When HA's status can't be read, or HA doesn't list the node, there's nothing to wait for and the run carries on.
+A read of HA's status that fails isn't taken as an answer: BossMox reads again, still within the 3 minutes. When HA's status can't be read at all, when HA doesn't list the node, or when no guest is under HA, there's nothing to wait for and the run carries on.
 
 ## If something goes wrong
 

@@ -23,7 +23,7 @@ Either way, a window shows the last shutdown, its steps and a **Start them again
 
 The window shows each step as it's done. It ends on "Everything is back", with a note for anything it left alone.
 
-Only root@pam can start it. Other accounts see that the cluster was shut down, by whom and when.
+Only root@pam can start it. Other accounts see that the cluster was shut down and when, but not by whom.
 
 ## What BossMox checks first
 

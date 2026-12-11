@@ -345,3 +345,29 @@ test("Turn HA back on: root@pam, confirmed, and not while a shutdown record wait
   await arm(root, { confirm: "arm" });
   assert.deepEqual(sent, ["/cluster/ha/status/arm-ha"]);
 });
+
+// 0.3.5 review: pressed by hand onto a node HA still holds after its restart, each guest said "nowhere to go".
+test("Move everything back onto a node HA still holds says so, and moves nothing", async () => {
+  const pve = {
+    get: async (p: string) => {
+      if (p === "/cluster/ha/status/manager_status") return { manager_status: { node_status: { n1: "maintenance" }, node_request: { n1: {} } } };
+      if (p === "/cluster/ha/resources") return [{ sid: "vm:101" }];
+      throw new Error(`unexpected ${p}`);
+    },
+  };
+  const actions = clusterActions({
+    pve,
+    seesAllGuests: async () => true,
+    jobs: {
+      moveRecord: { away: { n1: { by: "root@pam", at: 1, guests: [{ id: 101, name: "db", type: "qemu", to: "n2" }] } } },
+      startMoveJob: async (_who: unknown, prepare: () => Promise<unknown>) => prepare(),
+      batchFor: async () => 1,
+      selfAway: async () => null,
+    },
+  } as never);
+  const who = { username: "root@pam", ticket: "t" } as unknown as Session;
+  await assert.rejects(
+    Promise.resolve().then(() => actions["move-home"]?.("n1", who, { confirm: "n1" })),
+    /HA still holds n1 in maintenance/,
+  );
+});

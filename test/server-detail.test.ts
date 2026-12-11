@@ -341,7 +341,7 @@ test("tasks: HA's move has a name, and a live move's start on the receiving node
   ];
   const log = buildTaskLog(perNode, [], [{ id: 102, name: "db" }], 50);
   const what = Object.fromEntries(log.items.map((i) => [i.upid, i.what]));
-  assert.equal(what.ha, "Ask HA to move VM");
+  assert.equal(what.ha, "Ask HA to move");
   assert.equal(what.recv, "Receive VM (part of a move)");
   assert.equal(what.recv2, "Receive VM (part of a move)");
   assert.equal(what.same, "Start VM");
@@ -354,4 +354,29 @@ test("tasks: HA's move has a name, and a live move's start on the receiving node
     20,
   );
   assert.equal(feed.items.find((i) => i.upid === "recv")?.what, "Receive VM (part of a move)");
+});
+
+// 0.3.5 review: a move task left with no end time paired every later start of that VM; and a start in the second a
+// move ended was paired too.
+test("tasks: a start is part of a move only while that move runs", () => {
+  const perNode = [
+    {
+      node: "n1",
+      tasks: [
+        // Its node went away mid-move: no end time, and not running any more.
+        { upid: "lost", type: "qmigrate", id: "104", user: "root@pam", status: "unexpected status", starttime: 1797000000 },
+        { upid: "done", type: "qmigrate", id: "105", user: "root@pam", status: "OK", starttime: 1797000000, endtime: 1797000050 },
+      ],
+    },
+    {
+      node: "n2",
+      tasks: [
+        { upid: "s104", type: "qmstart", id: "104", user: "alice@pve", status: "OK", starttime: 1797005000, endtime: 1797005003 },
+        { upid: "s105", type: "qmstart", id: "105", user: "alice@pve", status: "OK", starttime: 1797000050, endtime: 1797000053 },
+      ],
+    },
+  ];
+  const what = Object.fromEntries(buildTaskLog(perNode, [], [], 50).items.map((i) => [i.upid, i.what]));
+  assert.equal(what.s104, "Start VM", "a move that isn't running any more pairs nothing");
+  assert.equal(what.s105, "Start VM", "a start in the second the move ended is someone's own");
 });

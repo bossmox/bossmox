@@ -23,7 +23,7 @@ Before any password goes anywhere:
 - This Proxmox is a cluster. A single node is made into a cluster in setup.
 - Nothing else is changing the cluster: a run, a set of moves, an upgrade, Remove a node or Shut down everything.
 - The cluster has no tie-breaker vote. Proxmox would leave the tie-breaker half set up, so BossMox refuses. Remove it first, add the node, then set it up again only if the cluster has an even number of nodes.
-- The address isn't BossMox's own machine or a node already in the cluster, and something answers there.
+- The address isn't this machine by name (such as localhost or 127.0.0.1) or a node already in the cluster, and something answers there.
 
 With the new node's root password, BossMox then checks the node is fresh: not in another cluster, no guests on it, a name no node here has, and the cluster's major version of Proxmox VE. It also needs an address on each network the cluster uses for its heartbeat links.
 

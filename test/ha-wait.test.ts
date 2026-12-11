@@ -8,7 +8,7 @@ import { drive, type Run, type RunDeps, type RunVm } from "../src/run.js";
 const session = { username: "root@pam", ticket: "t" } as Session;
 
 /** A node that is back after 2 status reads and that HA holds in maintenance for `heldReads` more of its own reads. */
-function cluster(heldReads: number, opts: { personAsked?: boolean; haFails?: boolean } = {}) {
+function cluster(heldReads: number, opts: { personAsked?: boolean; haFails?: boolean; failOn?: number[]; noResources?: boolean; expectMs?: number } = {}) {
   let t = 0;
   let statusReads = 0;
   let haReads = 0;
@@ -27,6 +27,7 @@ function cluster(heldReads: number, opts: { personAsked?: boolean; haFails?: boo
       if (p === "/cluster/ha/status/manager_status") {
         if (opts.haFails) throw new Error("403");
         if (afterOnline) haReads++;
+        if (afterOnline && opts.failOn?.includes(haReads)) throw new Error("502");
         const held = opts.personAsked || !afterOnline || haReads <= heldReads;
         return {
           manager_status: {
@@ -35,6 +36,7 @@ function cluster(heldReads: number, opts: { personAsked?: boolean; haFails?: boo
           },
         };
       }
+      if (p === "/cluster/ha/resources") return opts.noResources ? [] : [{ sid: "vm:102" }];
       throw new Error(`unexpected ${p}`);
     },
   };
@@ -49,7 +51,7 @@ function cluster(heldReads: number, opts: { personAsked?: boolean; haFails?: boo
         t += ms;
       },
       () => t,
-      { expectMs: 120_000, haLimitMs, onWait: (w) => waits.push(w) },
+      { expectMs: "expectMs" in opts ? opts.expectMs : 120_000, haLimitMs, onWait: (w) => waits.push(w) },
     );
   return { run, waits, haReads: () => haReads, now: () => t };
 }
@@ -104,11 +106,14 @@ test("restart: HA holding past the wait isn't an error: the restart worked", asy
 });
 
 test("haHolds: HA's own maintenance only", async () => {
-  const get = (status: string, request: object) => ({ get: async () => ({ manager_status: { node_status: { n1: status }, node_request: { n1: request } } }) }) as never;
+  const get = (status: string, request: object, resources: unknown = [{ sid: "vm:1" }]) =>
+    ({ get: async (p: string) => (p === "/cluster/ha/resources" ? resources : { manager_status: { node_status: { n1: status }, node_request: { n1: request } } }) }) as never;
   assert.equal(await haHolds(get("maintenance", {}), "t", "n1"), true);
   assert.equal(await haHolds(get("maintenance", { maintenance: 1 }), "t", "n1"), false);
   assert.equal(await haHolds(get("online", {}), "t", "n1"), false);
   assert.equal(await haHolds({ get: async () => ({}) } as never, "t", "n1"), false, "no HA in use");
+  assert.equal(await haHolds(get("maintenance", {}, []), "t", "n1"), false, "no guest under HA: nothing held");
+  assert.equal(await haHolds(get("maintenance", {}, null), "t", "n1"), null, "can't tell");
 });
 
 const vm = (id: number, name: string): RunVm => ({ id, name, type: "qemu", choice: "move", state: "waiting" });
@@ -158,4 +163,38 @@ test("run: guests that couldn't come home are named in the node's note, not a pl
     "each wait was saved for the page as it began",
   );
   assert.equal(n.wait, undefined, "gone once the restart step ends");
+});
+
+// 0.3.5 review: a failed read of HA's status was taken as "HA let go", which is the Maverick stop again.
+test("restart: a failed read during the HA wait isn't HA letting go", async () => {
+  const c = cluster(5, { failOn: [2, 3] });
+  await c.run();
+  assert.equal(c.haReads(), 6, "read on past the two failures until HA really let go");
+});
+
+test("restart: a failed first read is read again before deciding there's nothing to wait for", async () => {
+  const c = cluster(3, { failOn: [1] });
+  await c.run();
+  assert.deepEqual(
+    c.waits.map((w) => w.what),
+    ["restart", "ha"],
+  );
+  assert.equal(c.haReads(), 4);
+});
+
+test("restart: a 'maintenance' HA left behind with no guests under HA isn't waited out", async () => {
+  const c = cluster(50, { noResources: true });
+  await c.run();
+  assert.deepEqual(
+    c.waits.map((w) => w.what),
+    ["restart"],
+  );
+});
+
+test("restart: a nonsense last restart time (a clock jump) isn't shown as usual", async () => {
+  for (const bad of [0, -5000, 25 * 60_000, Number.NaN]) {
+    const c = cluster(0, { expectMs: bad });
+    await c.run();
+    assert.equal(c.waits[0]?.expectMs, 150_000, String(bad));
+  }
 });

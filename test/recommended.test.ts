@@ -125,3 +125,10 @@ test("the cluster's move speed limit, as the run window names it (ADR 0045, A8)"
   assert.equal(moveLimitMb({}), null);
   assert.equal(moveLimitMb({ bwlimit: "migration=0" }), null);
 });
+
+// 0.3.5 review: a Proxmox limit under 1 MB/s read as "0", which the page then called a mistake.
+test("move limit: under 1 MB/s in Proxmox shows as 1, never 0", () => {
+  const limit = buildRecommended({ ...base(), moveLimit: 500 }).find((s) => s.id === "move-limit");
+  assert.equal(limit?.on, true);
+  assert.equal(limit?.choice, "1");
+});

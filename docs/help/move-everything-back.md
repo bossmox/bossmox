@@ -32,7 +32,7 @@ Moves run one at a time while moves share the cluster heartbeat's only network, 
 
 - "Stayed where it is: no room at home" means the home node would fall under the free share. Free some room there, or lower **Keep free on each node** in the next run's plan.
 - A node that restarted moments ago can look busy for a while. During a run, BossMox gives it up to 5 minutes to settle before guests come home. A guest turned away only because the node was busy is tried again every 15 seconds within that time.
-- If HA still holds the node in maintenance, nothing can move onto it yet, and the guest says so. Try **Move everything back** again once HA has let the node go.
+- If HA still holds the node in maintenance, nothing can move onto it yet. In a run, each guest that stays says so; **Move everything back** says so instead of starting. Try it again once HA has let the node go, usually within a minute.
 - If a move fails, the moves stop there and the window shows Proxmox's reason. Guests already home stay home.
 
 ## Proxmox's own page

@@ -8,6 +8,8 @@ import type { PveClient } from "./pve.js";
 import type { RawStatus } from "./server-detail.js";
 
 export const REBOOT_WAIT_MS = 20 * 60 * 1000;
+/** A measured restart worth keeping and showing as "usually": a clock jump can make one zero, negative or huge (0.3.5 review). */
+export const saneRestartMs = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 5000 && v < REBOOT_WAIT_MS;
 
 /** How long a node gets to switch itself off after Proxmox is asked to shut it down. */
 export const SHUTDOWN_WAIT_MS = 15 * 60 * 1000;
@@ -74,7 +76,12 @@ export async function haHolds(pve: Pick<PveClient, "get">, ticket: string, node:
     .catch(() => null);
   if (!r) return null;
   const m = r.manager_status;
-  return m?.node_status?.[node] === "maintenance" && !m.node_request?.[node]?.maintenance;
+  if (!(m?.node_status?.[node] === "maintenance" && !m.node_request?.[node]?.maintenance)) return false;
+  // HA stops rewriting its status once it has nothing to look after, so a node's last "maintenance" can outlive it
+  // (0.3.5 review): with no guests under HA, there's nothing it holds the node for.
+  const resources = await pve.get<unknown[]>("/cluster/ha/resources", ticket).catch(() => null);
+  if (!Array.isArray(resources)) return null;
+  return resources.length > 0;
 }
 
 /**
@@ -94,7 +101,7 @@ export async function rebootAndWait(
   const enc = encodeURIComponent(node);
   const asked = now();
   await pve.post<null>(`/nodes/${enc}/status`, session, { command: "reboot" });
-  opts.onWait?.({ what: "restart", since: asked, expectMs: opts.expectMs ?? RESTART_EXPECT_MS, limitMs });
+  opts.onWait?.({ what: "restart", since: asked, expectMs: saneRestartMs(opts.expectMs) && opts.expectMs < limitMs ? opts.expectMs : RESTART_EXPECT_MS, limitMs });
   let took = 0;
   for (const until = asked + limitMs; ; await pause(5000)) {
     const s = await pve.get<RawStatus>(`/nodes/${enc}/status`, session.ticket).catch(() => null);
@@ -108,12 +115,20 @@ export async function rebootAndWait(
     }
     if (now() > until) throw new Error(`${node} hasn't come back after ${Math.round(limitMs / 60000)} minutes. Someone may need to look at the node itself.`);
   }
-  if (!(await haHolds(pve, session.ticket, node))) return took;
+  // A read that fails is no answer (0.3.5 review: one failed read ended the wait, the Maverick stop again). The first
+  // check reads up to 3 times; if HA's status can't be read at all, there's nothing BossMox can wait on.
+  let held: boolean | null = null;
+  for (let i = 0; i < 3 && held === null; i++) {
+    if (i) await pause(3000);
+    held = await haHolds(pve, session.ticket, node);
+  }
+  if (held !== true) return took;
   const haLimit = opts.haLimitMs ?? HA_RELEASE_WAIT_MS;
   const since = now();
   opts.onWait?.({ what: "ha", since, expectMs: HA_RELEASE_EXPECT_MS, limitMs: haLimit });
   for (const until = since + haLimit; ; ) {
     await pause(3000);
-    if (!(await haHolds(pve, session.ticket, node)) || now() > until) return took;
+    // Only HA's own answer ends the wait early; a failed read is read again, up to the limit.
+    if ((await haHolds(pve, session.ticket, node)) === false || now() > until) return took;
   }
 }

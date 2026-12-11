@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Move, MovePlan, Pending } from "./placement.js";
 import { writeJsonAtomic } from "./json-file.js";
+import { saneRestartMs } from "./reboot.js";
 
 export interface AwayGuest {
   id: number;
@@ -133,7 +134,7 @@ export function readMoves(file: string): MoveRecord {
     const down = raw.down && typeof raw.down === "object" ? raw.down : {};
     const leftOff = raw.leftOff && typeof raw.leftOff === "object" ? raw.leftOff : {};
     const restartMs = Object.fromEntries(
-      Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => typeof v === "number" && Number.isFinite(v) && v > 0),
+      Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => saneRestartMs(v)),
     );
     return { away, job, down, leftOff, restartMs };
   } catch {

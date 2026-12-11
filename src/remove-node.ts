@@ -322,7 +322,11 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     record.running = false;
     record.result = "stopped";
     record.error = "BossMox restarted part way through. Finish takes up the steps not done.";
-    for (const s of record.steps) if (s.state === "doing") s.state = "todo";
+    // A wait saved mid-step would count from before the restart when Finish runs it again (0.3.5 review).
+    for (const s of record.steps) {
+      if (s.state === "doing") s.state = "todo";
+      delete s.wait;
+    }
     deps.save(record);
   }
   let pending: { token: string; by: string; until: number; plan: RemovePlan; lost: LostGuest[] } | null = null;
@@ -674,9 +678,10 @@ export function createRemoveNode(deps: RemoveNodeDeps) {
     if ((await pve.get<{ sid?: string }[]>("/cluster/ha/resources", session.ticket)).some((x) => x.sid === sid)) await pve.delete<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session);
     const wait = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     const until = deps.now() + HA_LET_GO_MS;
-    // Drawn as a bar on the step (ADR 0051): HA usually lets go within seconds. A step's first wait sets it.
+    // Drawn as a bar on the step (ADR 0051): HA usually lets go within seconds. Each guest's wait replaces the last,
+    // so the limit shown is the one that applies now (0.3.5 review).
     const step = record?.steps.find((x) => x.state === "doing");
-    if (record && step && !step.wait) {
+    if (record && step) {
       step.wait = { what: "step", since: deps.now(), expectMs: HA_LET_GO_EXPECT_MS, limitMs: HA_LET_GO_MS };
       deps.save(record);
     }

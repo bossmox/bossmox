@@ -34,7 +34,7 @@ export function drawSettings() {
       ? speedField(
           my.setChoice[s.id] ?? s.choice,
           s.choices.map((c) => c.value),
-          { input: `class="setspeed" data-setpick="${esc(s.id)}"`, preset: "setspeed", label: `${s.title}, in MB/s`, disabled: !s.can },
+          { input: `class="setspeed" data-setpick="${esc(s.id)}"`, preset: "setspeed", label: `${s.title}, in MB/s`, disabled: !s.can, current: s.on ? s.choice : undefined },
         )
       : s.choices?.length > 1 || (s.choices?.length && !s.on)
       ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (my.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
@@ -191,8 +191,9 @@ onClick("setsw", (d) => {
   }
 });
 onClick("setspeed", (d) => {
-  my.setChoice["move-limit"] = d.setspeed;
+  // On: the pick is asked about at once, and kept nowhere, so a Cancel leaves the box on what's set (0.3.5 review).
   if (my.recommended?.find((x) => x.id === "move-limit")?.on) return askSetting("move-limit", true, d.setspeed);
+  my.setChoice["move-limit"] = d.setspeed;
   drawSettings();
 });
 onClick("setagain", (d) => {
@@ -205,11 +206,20 @@ onClick("setagain", (d) => {
 onChange((e) => {
   if (e.target.dataset?.setpick) {
     const id = e.target.dataset.setpick;
+    const on = my.recommended?.find((x) => x.id === id)?.on;
+    // A speed the server won't take stays in the box, so it can say why.
+    if (id === "move-limit" && !speedValid(e.target.value)) {
+      my.setChoice[id] = e.target.value;
+      return drawSettings();
+    }
+    // Already on: a new pick is a change of its own, so it asks, and is kept nowhere: a Cancel leaves what's set (0.3.5
+    // review). Off: it's what the switch will use.
+    if (on) {
+      delete my.setChoice[id];
+      return askSetting(id, true, e.target.value);
+    }
     my.setChoice[id] = e.target.value;
-    if (id === "move-limit" && !speedValid(e.target.value)) return drawSettings();
-    // Already on: a new pick is a change of its own, so it asks too. Off: it's what the switch will use.
-    if (my.recommended?.find((x) => x.id === id)?.on) askSetting(id, true, e.target.value);
-    else if (id === "move-limit") drawSettings();
+    if (id === "move-limit") drawSettings();
     return;
   }
   return NEXT;

@@ -52,9 +52,11 @@ export function drawMoveFix() {
   if (!limit?.can && limit?.why) return dialog(`${head}<p>${esc(limit.why)}</p>${close("Close")}`);
   const presets = (limit?.choices ?? []).map((c) => c.value);
   const limitRow = (line) =>
-    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span></label>${speedField(f.speed, presets, { input: 'id="mfspeed"', preset: "mfpreset", label: "Move speed limit, in MB/s", disabled: !f.limitOn })}<p class="meta">${esc(line)}</p>`;
+    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span></label>${speedField(f.speed, presets, { input: 'id="mfspeed"', preset: "mfpreset", label: "Move speed limit, in MB/s", current: limit?.on ? limit.choice : undefined, disabled: !f.limitOn })}<p class="meta">${esc(line)}</p>`;
   // A typed speed the server won't take holds the change back, and the box says why.
-  const speedOk = !f.limitOn || speedValid(f.speed);
+  // A limit Proxmox already has, left as it is, never holds the network change back (0.3.5 review).
+  const unchanged = limit?.on && String(f.speed) === String(limit.choice);
+  const speedOk = !f.limitOn || speedValid(f.speed) || unchanged;
   const limitChange = f.limitOn && speedOk && (!limit?.on || limit.choice !== f.speed);
   if (!net.choices?.length) {
     // No second network yet: say what it takes, and offer the limit in the meantime.
@@ -76,9 +78,10 @@ export function drawMoveFix() {
 
 export async function applyMoveFix() {
   const f = my.moveFix;
-  if (f.limitOn && !speedValid(f.speed)) return drawMoveFix();
   const net = my.recommended.find((x) => x.id === "move-network");
   const limit = my.recommended.find((x) => x.id === "move-limit");
+  // Left as Proxmox has it, a limit outside 1-10,000 isn't sent at all, so it doesn't hold the change back.
+  if (f.limitOn && !speedValid(f.speed) && !(limit?.on && String(f.speed) === String(limit.choice))) return drawMoveFix();
   const steps = [];
   if (net?.choices?.length && !net.on) steps.push({ id: "move-network", on: true, choice: f.net ?? net.choices[0].value });
   if (f.limitOn && (!limit?.on || limit.choice !== f.speed)) steps.push({ id: "move-limit", on: true, choice: f.speed });

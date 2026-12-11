@@ -8,6 +8,7 @@ import { followTask, runAction, setTaskRunning } from "../core/tasks.js";
 import { cluster, currentRun, onNewData, onlineNodes, refresh, setCurrentRun } from "../core/live.js";
 import { PHASE_WORDS, awayWords, keepFree, keepFreeField, knownMoves, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
 import { setServerNow, waitMeter } from "./wait-bar.js";
+import { somethingLeft, stayLine, stillAway } from "./run-words.js";
 import { backupWarnLine, poolOption } from "./forms.js";
 import { openWin } from "../core/windows.js";
 import { NEXT, onChange, onClick } from "../core/events.js";
@@ -255,7 +256,7 @@ function drawRun(run) {
             ? `${run.nodes[0]?.name ?? ""} is off`
             : `${run.nodes[0]?.name ?? ""} restarted`;
   const kept = run.nodes.flatMap((n) => n.keptConfig.map((f) => `${n.name}: ${f}`));
-  const stayed = run.nodes.flatMap((n) => n.vms.filter((v) => v.state === "stayed"));
+  const stayed = stillAway(run);
   // A node a Stop left partway reads as stopped, not as the step it was in.
   const halted = (n, i) => !run.running && i === run.current && !["done", "failed", "waiting"].includes(n.phase);
   const nodeBlock = (
@@ -267,13 +268,13 @@ function drawRun(run) {
     ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
-    ${!run.running && run.nodes.some((n) => n.vms.some((v) => v.state === "stayed" && !v.elsewhere)) ? `<p class="helpline">${helpAppLink("move-everything-back", "When guests stay away")}</p>` : ""}
-    ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
+    ${!run.running && stayed.length ? `<p class="helpline">${helpAppLink("move-everything-back", "When guests stay away")}</p>` : ""}
+    ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>${somethingLeft(run) ? "Finished, with something to look at below." : "Everything that was planned is done."}</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
     ${run.running && my.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(my.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}
     ${run.running && run.nodes.length > 1 ? `<p class="meta">${run.current < 0 ? "A node you can't see is being worked on." : `Node ${Math.min(run.current + 1, run.nodes.length)} of ${run.nodes.length}.`} ${run.nodes.filter((n) => n.phase === "done").length} done.</p>` : ""}
     ${run.nodes.map(nodeBlock).join("")}
-    ${stayed.map((v) => `<p class="meta">${esc(v.name)} stays on ${esc(v.on ?? "another node")}, running: ${esc((v.note ?? "its home had no room").replace(/\.$/, ""))}.</p>`).join("")}
+    ${stayed.map((v) => `<p class="meta">${esc(stayLine(v))}</p>`).join("")}
     ${stayed.length ? `<p class="meta">Move everything back on a node's Overview tries again later.</p>` : ""}
     ${!run.running ? stillAwayBlocks() : ""}
     ${kept.length ? `<p class="meta">Config files you'd changed kept your version. The new one from the update sits beside each as .dpkg-dist: ${esc(kept.join(", "))}.</p>` : ""}
@@ -308,14 +309,15 @@ export function runLine() {
  */
 export function runCard(node = "") {
   const r = currentRun();
-  if (!r || (node && !r.nodes.some((n) => n.name === node))) return "";
+  // An account that can see none of the run's nodes gets no card (0.3.5 review: "Last run: Restart of ").
+  if (!r?.nodes?.length || (node && !r.nodes.some((n) => n.name === node))) return "";
   if (r.running) {
     const n = r.nodes[r.current];
     return `<div class="advice runcard"><div><b>${esc(runKindWords(r))}</b>${n ? `${esc(n.name)}: ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}.` : "Under way."}</div><button class="btn primary" data-runopen="1">Show progress</button></div>`;
   }
   const what = r.kind === "upgrade" ? "Upgrade" : r.kind === "update" ? "Update" : r.kind === "shutdown" ? "Shutdown" : "Restart";
   const when = r.finishedAt ? new Date(r.finishedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
-  const left = r.error || r.nodes.some((n) => n.note || n.phase === "failed" || n.vms.some((v) => v.state === "stayed" || v.state === "failed"));
+  const left = somethingLeft(r);
   return `<div class="advice runcard${left ? "" : " ok"}"><div><b>Last run: ${esc(what)} of ${esc(r.nodes.map((n) => n.name).join(", "))}</b>${r.error ? "It stopped before finishing." : left ? "Finished, with something to look at." : "Finished."}${when ? ` ${esc(when)}.` : ""}</div><button class="btn" data-runopen="1">Show result</button></div>`;
 }
 

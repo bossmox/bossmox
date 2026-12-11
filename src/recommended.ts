@@ -139,7 +139,8 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
     const shared = n.known && n.shared;
     const limitOn = h.moveLimit !== null && h.moveLimit > 0;
     const withStorage = own && storageNow.length > 0;
-    const mb = limitOn ? Math.round((h.moveLimit as number) / 1024) : withStorage ? STORAGE_LIMIT : DEFAULT_LIMIT;
+    // Under 1 MB/s reads as 1, not 0 (0.3.5 review); the page shows any value Proxmox has without calling it a mistake.
+    const mb = limitOn ? Math.max(1, Math.round((h.moveLimit as number) / 1024)) : withStorage ? STORAGE_LIMIT : DEFAULT_LIMIT;
     out.push({
       id: "move-limit",
       title: "Limit how fast moves run",

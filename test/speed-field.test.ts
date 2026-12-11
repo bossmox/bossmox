@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "public");
 const page = (await import(pathToFileURL(path.join(PUBLIC, "features", "speed-field.js")).href)) as {
   speedValid(v: unknown): boolean;
-  speedField(v: unknown, presets: string[], o: { input: string; preset: string; label: string; disabled?: boolean }): string;
+  speedField(v: unknown, presets: string[], o: { input: string; preset: string; label: string; disabled?: boolean; current?: string }): string;
 };
 const opts = { input: 'id="mfspeed"', preset: "mfpreset", label: "Move speed limit, in MB/s" };
 
@@ -27,4 +27,11 @@ test("speed field: the same speeds the server takes, and says what's wrong other
   assert.match(html, /aria-invalid="true"/);
   assert.match(html, /Enter a speed from 1 to 10,000 MB\/s/);
   assert.match(page.speedField("50", ["25"], { ...opts, disabled: true }), /<input[^>]* disabled>/);
+});
+
+// 0.3.5 review: a limit set in Proxmox outside 1-10,000 showed as an error on a setting nobody typed.
+test("speed field: the value Proxmox has now isn't marked as a mistake; a typed one still is", () => {
+  const html = page.speedField("12000", ["250"], { ...opts, current: "12000" });
+  assert.doesNotMatch(html, /aria-invalid|loginerr/);
+  assert.match(page.speedField("12001", ["250"], { ...opts, current: "12000" }), /aria-invalid="true"/);
 });

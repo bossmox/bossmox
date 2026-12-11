@@ -114,8 +114,9 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       ...(n.restartAsked ? { restartAsked: true } : {}),
       // Times only: a wait names no guest and no other node.
       ...(n.wait ? { wait: { what: n.wait.what, since: n.wait.since, expectMs: n.wait.expectMs, limitMs: n.wait.limitMs } } : {}),
-      // Where a guest went can be a node this person can't see; its note can name one.
-      vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}) })),
+      // Where a guest went can be a node this person can't see; its note can name one. "elsewhere" names nothing: it
+      // keeps the page from counting a guest whose home is another node now as away (0.3.5 review).
+      vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}), ...(v.elsewhere ? { elsewhere: true } : {}) })),
     })),
   };
 }
@@ -133,6 +134,8 @@ export function readRun(file: string): Run | null {
       run.finishedAt = Date.now();
       run.error = `BossMox restarted during the run${at ? `, while ${at.name} was ${at.phase}` : ""}. Nothing more was done. Check that node, then start again if needed.`;
       if (at && at.phase !== "done") at.phase = "failed";
+      // No wait goes on once the run has stopped (0.3.5 review).
+      for (const n of run.nodes) delete n.wait;
       // A guest caught halfway is shown as that, never left "Moving" for good (ADR 0045, A5).
       for (const n of run.nodes)
         for (const vm of n.vms)

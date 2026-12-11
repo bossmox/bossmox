@@ -996,3 +996,28 @@ test("shut down everything: each step that waits shows its wait as it runs, and 
     "none left once the steps ended",
   );
 });
+
+// 0.3.5 review: a wait saved mid-step outlived a BossMox restart.
+test("shut down everything: a saved wait is dropped when BossMox loads a shutdown it stopped part way", async () => {
+  const lab = makeLab();
+  const s = setup(lab);
+  await shutDown(lab, s);
+  const rec = structuredClone(s.sa.job() as ShutdownRecord);
+  rec.running = true;
+  const step = rec.steps[1];
+  assert.ok(step);
+  step.state = "doing";
+  step.wait = { what: "step", since: 1, expectMs: 60_000, limitMs: 60_000 };
+  let saved: ShutdownRecord | null = rec;
+  setup(lab, {
+    load: () => (saved ? structuredClone(saved) : null),
+    save: (r) => {
+      saved = structuredClone(r);
+    },
+  });
+  assert.ok(saved, "loaded and saved again");
+  assert.ok(
+    (saved as ShutdownRecord).steps.every((st) => st.wait === undefined),
+    "no wait left on any step",
+  );
+});

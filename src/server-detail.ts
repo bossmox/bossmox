@@ -183,8 +183,9 @@ const TASKS: Record<string, string> = {
   vzrestore: "Restore container",
   migrateall: "Move everything",
   // HA's own tasks: a move or relocate it was asked for, carried out by its own qmigrate (0.3.5 D).
-  hamigrate: "Ask HA to move VM",
-  harelocate: "Ask HA to relocate VM",
+  // Containers under HA get the same task, so these name no kind of guest (0.3.5 review).
+  hamigrate: "Ask HA to move",
+  harelocate: "Ask HA to relocate",
   download: "Download",
 };
 export const friendlyTask = (t: RawTask) => (Object.hasOwn(TASKS, t.type ?? "") ? TASKS[t.type as string] : t.type) ?? "Task";
@@ -192,14 +193,20 @@ export const friendlyTask = (t: RawTask) => (Object.hasOwn(TASKS, t.type ?? "") 
 /**
  * The start a live move makes on the node it moves to (0.3.5 D). Proxmox logs it as an ordinary "qmstart" with nothing
  * that names the move (lab 2026-12-11), so it read as "it had to start the VMs" (Rocky, Maverick 2026-12-10). It is
- * one: the same VM, on another node, begun while that VM's move was running.
+ * one: the same VM, on another node, begun while that VM's move was running. A move with no end time counts only while
+ * it's still running (one whose node went away never gets one), and a start in the second a move ended isn't paired: a
+ * move's own start comes before its end (0.3.5 review).
  */
 export function receivingStarts(perNode: { node: string; tasks: RawTask[] }[]): Set<string> {
-  const moves = perNode.flatMap(({ node, tasks }) => tasks.filter((t) => t.type === "qmigrate" && t.id && t.starttime).map((t) => ({ node, id: t.id, from: t.starttime as number, to: t.endtime })));
+  const moves = perNode.flatMap(({ node, tasks }) =>
+    tasks
+      .filter((t) => t.type === "qmigrate" && t.id && t.starttime && (t.endtime !== undefined || taskResult(t) === "running"))
+      .map((t) => ({ node, id: t.id, from: t.starttime as number, to: t.endtime })),
+  );
   const out = new Set<string>();
   for (const { node, tasks } of perNode)
     for (const t of tasks)
-      if (t.type === "qmstart" && t.starttime && moves.some((m) => m.id === t.id && m.node !== node && m.from <= (t.starttime as number) && (m.to === undefined || (t.starttime as number) <= m.to))) out.add(t.upid);
+      if (t.type === "qmstart" && t.starttime && moves.some((m) => m.id === t.id && m.node !== node && m.from <= (t.starttime as number) && (m.to === undefined || (t.starttime as number) < m.to))) out.add(t.upid);
   return out;
 }
 const RECEIVE = "Receive VM (part of a move)";

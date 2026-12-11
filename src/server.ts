@@ -287,7 +287,8 @@ const nodeUpgrade = createNodeUpgrade({
   console: rootConsole,
   pin: (session, node) => upgradeFixes.pinForUpgrade(session, node),
   reboot: async (session, node, onWait) => {
-    await rebootAndWait(pve, session, node, undefined, undefined, undefined, { expectMs: jobs.moveRecord.restartMs?.[node], onWait });
+    // Upgrades restart nodes too, so they keep the measurement as well (0.3.5 review).
+    jobs.noteRestart(node, await rebootAndWait(pve, session, node, undefined, undefined, undefined, { expectMs: jobs.moveRecord.restartMs?.[node], onWait }));
   },
   sources: upgradeSources,
   audit: (event, who, detail) => audit(event, who, "settings", detail),

@@ -340,6 +340,14 @@ test("someone who can't see the whole cluster sees only their own nodes and gues
   assert.equal(JSON.stringify(seen).includes("alice@pve"), false, "not who pressed Stop (review 2, S6)");
   assert.equal(runFor(run, { ...limited, full: true }), run, "someone who can change the cluster sees all of it");
   assert.equal(runFor(null, limited), null);
+  // 0.3.5 review: without the flag, a limited viewer's page counted a guest whose home is another node now as away.
+  const away = structuredClone(run);
+  const mine = away.nodes[0]?.vms[0];
+  assert.ok(mine);
+  Object.assign(mine, { state: "stayed", on: "n9", elsewhere: true, note: "BossMox's record has another node as its home" });
+  const v = runFor(away, limited)?.nodes[0]?.vms[0];
+  assert.equal(v?.elsewhere, true, "a flag that names nothing");
+  assert.equal(v?.on, undefined, "still not a node they can't see");
 });
 
 test("Stop at any point never leaves a guest switched off (#44)", async () => {
