@@ -1000,7 +1000,7 @@ test("guests a shut-down node takes with it are written down, and Start brings t
   }) as never;
   try {
     const run = { nodes: [{ name: "n1", vms: [{ id: 100, name: "web", type: "qemu", choice: "shutdown", state: "off" }] }] } as unknown as Run;
-    await c.jobs.runDepsFor(person, run).powerOff?.("n1", () => {});
+    await c.jobs.runDepsFor(person, run).powerOff?.("n1", () => {}, () => {});
     assert.deepEqual(
       c.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name),
       ["web"],

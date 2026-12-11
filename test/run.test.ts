@@ -186,7 +186,7 @@ test("a VM already gone from the node (moved home elsewhere earlier in the run) 
     },
     moveHome: async (n, ids) => {
       log.push(`home ${n} ${ids.join(",")}`);
-      return { 3: { on: "n1", why: "BossMox's record has another node as its home" } };
+      return { 3: { on: "n1", why: "BossMox's record has another node as its home", elsewhere: true } };
     },
   });
   await drive(r, deps);

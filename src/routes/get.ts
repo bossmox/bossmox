@@ -97,7 +97,7 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     // Only root@pam can run the checker, and its findings name storage and guests, so only root@pam sees them.
     "/api/upgrade": async (_route, session, _params, _req, res) =>
       session.username === "root@pam"
-        ? json(res, 200, { ...c.upgradeReady.view(), fixes: c.upgradeFixes.last(), sources: c.upgradeSources.view(), upgrades: c.nodeUpgrade.view() })
+        ? json(res, 200, { ...c.upgradeReady.view(), fixes: c.upgradeFixes.last(), sources: c.upgradeSources.view(), upgrades: c.nodeUpgrade.view(), now: Date.now() })
         : json(res, 403, { error: "Only root@pam can check the upgrade, because the checker runs in each node's root console." }),
     "/api/email": async (_route, session, _params, _req, res) => json(res, 200, c.email.view({ username: session.username, canChange: await c.alerts.canChange(session) })),
     "/api/tiebreaker": async (_route, session, params, _req, res) => {
@@ -296,7 +296,8 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       return json(res, 200, { mb: options ? moveLimitMb(options) : null });
     },
     "/api/run": async (_route, session, _params, _req, res) => {
-      return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)) });
+      // The server's time, so a wait's bar counts from the server's clock, not the browser's (ADR 0051).
+      return json(res, 200, { run: runFor(jobs.currentRun, await viewerOf(session, jobs.currentRun?.by)), now: Date.now() });
     },
     "/api/run-plan": async (_route, session, params, _req, res) => {
       const asked = params.get("kind");

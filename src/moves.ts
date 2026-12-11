@@ -104,6 +104,8 @@ export interface MoveRecord {
   down?: Record<string, DownNode>;
   /** By node. A guest goes from it once it runs again. */
   leftOff?: Record<string, LeftOff>;
+  /** By node: how long its last restart took, asked to online, so the next says what to expect (ADR 0051). */
+  restartMs?: Record<string, number>;
 }
 
 export const movesPath = (settingsFile: string) => path.join(path.dirname(settingsFile), "moves.json");
@@ -128,7 +130,10 @@ export function readMoves(file: string): MoveRecord {
     }
     const down = raw.down && typeof raw.down === "object" ? raw.down : {};
     const leftOff = raw.leftOff && typeof raw.leftOff === "object" ? raw.leftOff : {};
-    return { away, job, down, leftOff };
+    const restartMs = Object.fromEntries(
+      Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => typeof v === "number" && Number.isFinite(v) && v > 0),
+    );
+    return { away, job, down, leftOff, restartMs };
   } catch {
     return { away: {}, job: null };
   }

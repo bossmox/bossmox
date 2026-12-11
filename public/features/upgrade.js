@@ -5,6 +5,7 @@ import { closeRow, dialog } from "../core/dialog.js";
 import { showLogin } from "../core/session.js";
 import { currentRun, onlineNodes } from "../core/live.js";
 import { upSteps } from "./run-view.js";
+import { setServerNow } from "./wait-bar.js";
 import { helpBox, helpButton, helpIsOpen } from "./help-buttons.js";
 import { onClick } from "../core/events.js";
 
@@ -70,7 +71,7 @@ export function upgradeBody(u) {
         ? `<div class="snap"><div><span class="dot ok"></span><b>Upgraded to Proxmox VE ${esc(up.version ?? String(up.to))}</b><small>Running kernel ${esc(up.kernel ?? "unknown")}.${up.keptConfig?.length ? ` These config files had been changed, so they were kept, with the new version beside each as .dpkg-dist: ${esc(up.keptConfig.join(", "))}.` : ""}${up.freeChannel?.turnedOff?.length ? ` It stays on the free update channel: BossMox turned off the paid source the upgrade added (${esc(up.freeChannel.turnedOff.join(", "))}).` : ""}${up.freeChannel?.note ? ` ${esc(up.freeChannel.note)}` : ""}</small></div></div>`
         : up.phase === "failed"
           ? `<div class="snap"><div><span class="dot bad"></span><b>The upgrade stopped</b><small>${esc(up.error ?? "")}</small></div></div>`
-          : `<div class="snap"><div><span class="dot warn"></span><b>Upgrading to Proxmox VE ${esc(String(up.to))}</b><small>You can close this window; the upgrade carries on.</small>${upSteps(up)}</div></div>`
+          : `<div class="snap"><div><span class="dot warn"></span><b>Upgrading to Proxmox VE ${esc(String(up.to))}</b><small>You can close this window; the upgrade carries on.</small>${upSteps(up, n.node)}</div></div>`
       : "";
     const src = u.sources?.[n.node];
     const srcErr = src?.error ? `<p class="loginerr">${esc(src.error)}</p>` : "";
@@ -97,6 +98,7 @@ export async function openUpgrade() {
   let u;
   try {
     u = await signal("api/upgrade");
+    setServerNow(u.now);
   } catch (err) {
     if (err.message === "signed out") return;
     return dialog(`<h3>Upgrade Proxmox</h3><p class="loginerr">${esc(err.message || "BossMox lost contact with Proxmox.")}</p>${closeRow}`);
@@ -171,6 +173,7 @@ async function followUpgradeCheck() {
     if (!$("#upbody")) return;
     const u = await signal("api/upgrade").catch(() => null);
     if (!u || !$("#upbody")) return;
+    setServerNow(u.now);
     if (upgrading(u)) {
       $("#upbody").innerHTML = upgradeBody(u);
       continue;

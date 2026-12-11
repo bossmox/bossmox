@@ -6,6 +6,7 @@ import { closeDialog, closeRow, confirmAction, dialog } from "../core/dialog.js"
 import { followTask, runAction, setTaskRunning } from "../core/tasks.js";
 import { cluster, currentRun, onNewData, onlineNodes, refresh, setCurrentRun } from "../core/live.js";
 import { PHASE_WORDS, awayWords, keepFree, keepFreeField, knownMoves, loadMoves, moveMeter, runMoving, vmDot, vmWords } from "./runs.js";
+import { setServerNow, waitMeter } from "./wait-bar.js";
 import { backupWarnLine, poolOption } from "./forms.js";
 import { openWin } from "../core/windows.js";
 import { NEXT, onChange, onClick } from "../core/events.js";
@@ -154,7 +155,9 @@ export async function openRun() {
     .catch(() => null);
   for (;;) {
     try {
-      setCurrentRun((await signal("api/run")).run);
+      const latest = await signal("api/run");
+      setServerNow(latest.now);
+      setCurrentRun(latest.run);
       // An upgrade run's node under way: its steps and package count come from the upgrade's own view (ADR 0044).
       my.upgradeLive = currentRun()?.kind === "upgrade" && currentRun().running ? await signal("api/upgrade").catch(() => null) : null;
       // A guest moving in the run: its percent is on the move job.
@@ -189,7 +192,7 @@ const UP_STEPS = [
   ["verifying", "Checking it came back on the new version"],
 ];
 
-export function upSteps(job) {
+export function upSteps(job, node = "") {
   if (!job) return "";
   const steps = job.finishing ? UP_STEPS.slice(2) : UP_STEPS;
   const at = job.phase === "done" ? steps.length : steps.findIndex(([k]) => k === job.phase);
@@ -203,7 +206,9 @@ export function upSteps(job) {
   const row = ([, words], i) => {
     const state = failed ? "" : i < at ? "done" : i === at ? "now" : "";
     const mark = state === "done" ? "✓" : state === "now" ? "•" : "";
-    return `<li class="upstep ${state}"><span class="upmark" aria-hidden="true">${mark}</span>${esc(words)}${state === "now" ? `<span class="visually-hidden"> (now)</span>${packages}` : ""}</li>`;
+    // The restart's wait, as a bar under its step (ADR 0051).
+    const bar = state === "now" && job.wait ? waitMeter(job.wait, node) : "";
+    return `<li class="upstep ${state}"><span class="upmark" aria-hidden="true">${mark}</span>${esc(words)}${state === "now" ? `<span class="visually-hidden"> (now)</span>${packages}${bar}` : ""}</li>`;
   };
   const counter = !failed && at >= 0 && at < steps.length ? `<small>Step ${at + 1} of ${steps.length}</small>` : "";
   return `${counter}<ol class="upsteps">${steps.map(row).join("")}</ol>`;
@@ -251,7 +256,8 @@ function drawRun(run) {
     n,
     i,
   ) => `<div class="restartlist"><div class="snap"><div><b>${esc(n.name)}</b>${n.upgrade?.version && n.upgrade?.kernel ? `<small>Now on Proxmox VE ${esc(n.upgrade.version)}, kernel ${esc(n.upgrade.kernel)}</small>` : ""}${n.note ? `<small>${esc(n.note)}</small>` : ""}</div><span class="state"><span class="dot ${n.phase === "done" ? "running" : n.phase === "failed" || halted(n, i) ? "warn" : i === run.current && run.running ? "busy" : ""}"></span>${esc(halted(n, i) ? `Stopped after ${(PHASE_WORDS[n.phase] ?? n.phase).toLowerCase()}` : (PHASE_WORDS[n.phase] ?? n.phase))}</span></div>
-    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(my.upgradeLive?.upgrades?.[n.name])}</div></div>` : ""}
+    ${run.kind === "upgrade" && run.running && i === run.current && n.phase === "upgrading" ? `<div class="snap"><div>${upSteps(my.upgradeLive?.upgrades?.[n.name], n.name)}</div></div>` : ""}
+    ${run.running && n.wait ? `<div class="snap"><div>${waitMeter(n.wait, n.name)}</div></div>` : ""}
     ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>

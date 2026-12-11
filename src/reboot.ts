@@ -11,6 +11,8 @@ export const REBOOT_WAIT_MS = 20 * 60 * 1000;
 
 /** How long a node gets to switch itself off after Proxmox is asked to shut it down. */
 export const SHUTDOWN_WAIT_MS = 15 * 60 * 1000;
+/** About how long a node usually takes to switch off, once its guests are off it. */
+export const SHUTDOWN_EXPECT_MS = 60_000;
 
 /**
  * Shut down a node (ADR 0045): asks Proxmox, then waits until the cluster lists it offline, so "off" is read back,
@@ -24,10 +26,12 @@ export async function shutdownAndWait(
   pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => number = Date.now,
   asked: () => void = () => {},
+  onWait?: (w: Wait) => void,
 ): Promise<void> {
   await pve.post<null>(`/nodes/${encodeURIComponent(node)}/status`, session, { command: "shutdown" });
   // Proxmox took the request: from here the node may go off, whatever happens to the wait (review 0.3.3 N L5).
   asked();
+  onWait?.({ what: "shutdown", since: now(), expectMs: SHUTDOWN_EXPECT_MS, limitMs });
   for (const until = now() + limitMs; ; await pause(5000)) {
     const resources = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket).catch(() => null);
     const it = resources?.find((r) => r.node === node);
@@ -36,6 +40,45 @@ export async function shutdownAndWait(
   }
 }
 
+/**
+ * A wait the page draws as a bar (ADR 0051, Rocky 2026-12-11: "any timers need a visual representation - or a
+ * percentage graph so people know what to expect"): what is being waited for, since when, about how long it usually
+ * takes and the most BossMox will wait.
+ */
+export interface Wait {
+  what: "restart" | "ha" | "shutdown";
+  since: number;
+  expectMs: number;
+  limitMs: number;
+}
+
+/** A restart's usual length when BossMox hasn't timed one on this node yet. */
+export const RESTART_EXPECT_MS = 150_000;
+/** How long HA usually takes to let a node back after it's online again, and the most BossMox waits for it. */
+export const HA_RELEASE_EXPECT_MS = 30_000;
+export const HA_RELEASE_WAIT_MS = 3 * 60 * 1000;
+
+/**
+ * Whether HA still holds this node in the maintenance it started itself (ADR 0051). Under the HA shutdown policy
+ * "migrate", a node going down is put in maintenance, and HA lets it out only once its manager notices the node is
+ * back: seconds after Proxmox lists it online (lab 2026-12-11: 24 s; Maverick 2026-12-10: 3 s and 8 s). Maintenance a
+ * person asked for (Proxmox's node-maintenance, which BossMox's Maintenance uses) carries `node_request.maintenance`
+ * and is not HA's to end, so it isn't this. Null when HA's status can't be read: then there's nothing to wait for.
+ */
+export async function haHolds(pve: Pick<PveClient, "get">, ticket: string, node: string): Promise<boolean | null> {
+  const r = await pve
+    .get<{ manager_status?: { node_status?: Record<string, string>; node_request?: Record<string, { maintenance?: unknown }> } }>("/cluster/ha/status/manager_status", ticket)
+    .catch(() => null);
+  if (!r) return null;
+  const m = r.manager_status;
+  return m?.node_status?.[node] === "maintenance" && !m.node_request?.[node]?.maintenance;
+}
+
+/**
+ * Restarts a node and waits until it's back and HA lets it back (ADR 0051). Resolves with how long the restart took,
+ * asked to online, so the next one on this node can say what to expect. HA still holding it after its wait isn't an
+ * error: the node restarted, and the run says which guests couldn't come home and why.
+ */
 export async function rebootAndWait(
   pve: Pick<PveClient, "get" | "post">,
   session: Session,
@@ -43,17 +86,31 @@ export async function rebootAndWait(
   limitMs = REBOOT_WAIT_MS,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => number = Date.now,
-): Promise<void> {
+  opts: { expectMs?: number; haLimitMs?: number; onWait?: (w: Wait) => void } = {},
+): Promise<number> {
   const enc = encodeURIComponent(node);
   const asked = now();
   await pve.post<null>(`/nodes/${enc}/status`, session, { command: "reboot" });
+  opts.onWait?.({ what: "restart", since: asked, expectMs: opts.expectMs ?? RESTART_EXPECT_MS, limitMs });
+  let took = 0;
   for (const until = asked + limitMs; ; await pause(5000)) {
     const s = await pve.get<RawStatus>(`/nodes/${enc}/status`, session.ticket).catch(() => null);
     const back = s?.uptime !== undefined && s.uptime * 1000 < now() - asked;
     if (back) {
       const resources = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket).catch(() => []);
-      if (resources.some((r) => r.node === node && r.status === "online")) return;
+      if (resources.some((r) => r.node === node && r.status === "online")) {
+        took = now() - asked;
+        break;
+      }
     }
     if (now() > until) throw new Error(`${node} hasn't come back after ${Math.round(limitMs / 60000)} minutes. Someone may need to look at the node itself.`);
+  }
+  if (!(await haHolds(pve, session.ticket, node))) return took;
+  const haLimit = opts.haLimitMs ?? HA_RELEASE_WAIT_MS;
+  const since = now();
+  opts.onWait?.({ what: "ha", since, expectMs: HA_RELEASE_EXPECT_MS, limitMs: haLimit });
+  for (const until = since + haLimit; ; ) {
+    await pause(3000);
+    if (!(await haHolds(pve, session.ticket, node)) || now() > until) return took;
   }
 }

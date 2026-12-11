@@ -163,7 +163,7 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
       title: "HA moves its guests before a node shuts down",
       on: haOn,
       recommend: h.haGuests > 0 ? true : null,
-      detail: `${h.haGuests ? `${h.haGuests === 1 ? "One guest is" : `${h.haGuests} guests are`} managed by HA. ` : "No guests are managed by HA yet, so this changes nothing today. "}When a node is restarted outside BossMox, from Proxmox or by hand, ${haOn ? `HA moves ${h.haGuests === 1 ? "that guest" : "those guests"} to another node first and brings ${them} back after.` : `Proxmox's default stops ${them} and leaves ${them} waiting for that node to come back.`} BossMox's own restarts move guests first either way. A guest that can't move holds up the shutdown.`,
+      detail: `${h.haGuests ? `${h.haGuests === 1 ? "One guest is" : `${h.haGuests} guests are`} managed by HA. ` : "No guests are managed by HA yet, so this changes nothing today. "}When a node is restarted outside BossMox, from Proxmox or by hand, ${haOn ? `HA moves ${h.haGuests === 1 ? "that guest" : "those guests"} to another node first and brings ${them} back after.` : `Proxmox's default stops ${them} and leaves ${them} waiting for that node to come back.`} BossMox's own restarts move guests first either way. A guest that can't move holds up the shutdown. With this on, HA keeps a restarted node in maintenance for a few seconds after it's back, so BossMox's update and restart runs wait for HA to let it go before bringing guests home.`,
       can: true,
       ...cant,
     });

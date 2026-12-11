@@ -11,7 +11,7 @@ import { checkNetworks, migrationNetwork, SAFE_BATCH, type NetCheck } from "./cl
 import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { moveOne, readMoves, runMoveHome, runMoveOff, upidParts, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
-import { rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
+import { haHolds, rebootAndWait, SHUTDOWN_WAIT_MS, shutdownAndWait } from "./reboot.js";
 import { releaseMismatch } from "./release-guard.js";
 import {
   asEjected,
@@ -1125,8 +1125,12 @@ export function createJobs(ctx: JobsContext) {
         );
         return { exitCode: r.exitCode, keptConfig: r.keptConfig, left };
       },
-      restart: (node) => rebootAndWait(pve, session, node),
-      powerOff: async (node, asked) => {
+      restart: async (node, onWait) => {
+        const took = await rebootAndWait(pve, session, node, undefined, undefined, undefined, { expectMs: moveRecord.restartMs?.[node], onWait });
+        moveRecord.restartMs = { ...moveRecord.restartMs, [node]: took };
+        saveMoveRecord();
+      },
+      powerOff: async (node, asked, onWait) => {
         // The votes again, right before the one step that can't be undone: the plan's count may be long out of date (N M3).
         const block = await shutdownStillSafe(t(), node);
         if (block) throw new Error(block);
@@ -1142,10 +1146,19 @@ export function createJobs(ctx: JobsContext) {
         }
         let taken = false;
         try {
-          await shutdownAndWait(pve, session, node, undefined, undefined, undefined, () => {
-            taken = true;
-            asked();
-          });
+          await shutdownAndWait(
+            pve,
+            session,
+            node,
+            undefined,
+            undefined,
+            undefined,
+            () => {
+              taken = true;
+              asked();
+            },
+            onWait,
+          );
         } catch (err) {
           // Never asked: the node stays on, and so does no record of it being off (G M4).
           if (!taken && moveRecord.down?.[node]?.why === "shut down") {
@@ -1181,7 +1194,10 @@ export function createJobs(ctx: JobsContext) {
       },
       moveHome: async (node, ids) => {
         const notes = new Map<number, string>();
-        if (moveRecord.away[node]?.guests.length) {
+        // HA kept the node past BossMox's wait for it (ADR 0051): nothing can move onto it, so nothing is tried.
+        const held = await haHolds(pve, t(), node);
+        if (held) for (const id of ids) notes.set(id, `HA still holds ${node} in maintenance, so nothing can move onto it yet`);
+        if (!held && moveRecord.away[node]?.guests.length) {
           // A node just back from a restart is busy for a while. Give it up to 5 minutes to drop under the processor cap.
           const cap = 100 - keep;
           const until = Date.now() + RETURN_SETTLE_MS;
@@ -1198,11 +1214,12 @@ export function createJobs(ctx: JobsContext) {
           for (const g of job?.guests ?? []) if (g.state === "stayed") notes.set(g.id, g.note ?? "its home had no room");
         }
         const where = await moves.where();
-        const out: Record<number, { on: string; why: string }> = {};
+        const out: Record<number, { on: string; why: string; elsewhere?: boolean }> = {};
         for (const id of ids) {
           const on = where.get(id);
           if (on === undefined || on === node) continue;
-          out[id] = { on, why: notes.get(id) ?? "BossMox's record has another node as its home" };
+          const why = notes.get(id);
+          out[id] = why ? { on, why } : { on, why: "BossMox's record has another node as its home", elsewhere: true };
         }
         return out;
       },
