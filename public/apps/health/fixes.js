@@ -1,4 +1,5 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
+import { helpAppLink } from "../../features/help-link.js";
 import { speedField, speedValid } from "../../features/speed-field.js";
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
@@ -41,7 +42,7 @@ export async function moveFix() {
 export function drawMoveFix() {
   const f = my.moveFix;
   const close = (label = "Cancel") => `<div class="row-end"><button class="btn" data-dlg="cancel">${label}</button></div>`;
-  const head = "<h3>Give moves their own network</h3>";
+  const head = `<h3>Give moves their own network</h3><p class="helpline">${helpAppLink("move-network", "About the move network and the speed limit")}</p>`;
   if (f.loading) return dialog(`${head}<p>Reading the cluster's networks.</p>${close()}`);
   if (f.error) return dialog(`${head}<p class="loginerr">${esc(f.error)}</p>${close("Close")}`);
   if (f.done) return dialog(`<h3>Done</h3><p>${esc(f.done)}</p>${close("Close")}`);

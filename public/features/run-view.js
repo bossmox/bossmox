@@ -1,4 +1,5 @@
 /* The run window: the plan before it starts and the progress while it runs. */
+import { helpAppLink } from "./help-link.js";
 import { $, esc } from "../core/dom.js";
 import { wait } from "../core/format.js";
 import { post, signal } from "../core/api.js";
@@ -99,7 +100,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   // One node is confirmed with its name, like every other action on one object (ADR 0044).
   const word = only ? only.toLowerCase() : kind === "shutdown" ? server.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
   dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : kind === "shutdown" ? `Shut down ${esc(server)}?` : `Restart ${esc(server)}?`}</h3>
-    <p>${how}</p>${skipped}${last}
+    <p>${how}</p><p class="helpline">${helpAppLink(kind === "restart" || kind === "shutdown" ? "restart-a-node" : kind === "upgrade" ? "upgrade-checker" : "update-all-nodes", "How this works")}</p>${skipped}${last}
     ${restarts.some((n) => n.vms.length) ? `<p class="meta">${plan.moveBatch > 1 ? `Moves run up to ${plan.moveBatch} at a time.` : plan.moveShared ? "Moves run one at a time: they share the cluster heartbeat's only network. Health check says how to give them their own." : "Moves run one at a time."}</p>` : ""}
     ${plan.nodes.map(nodeBlock).join("")}
     ${restarts.some((n) => n.vms.length) ? keepFreeField(again, keep ?? keepFree()) : ""}
@@ -266,6 +267,7 @@ function drawRun(run) {
     ${!run.running && n.restartLater && n.phase === "done" && !n.restartAsked ? `<div class="row-end"><button class="btn danger" data-rebootnow="${esc(n.name)}">Restart ${esc(n.name)} now</button></div>` : ""}
     ${n.restart ? n.vms.map((v) => `<div class="snap"><div>${esc(v.name)}${v.note && !["failed", "stayed"].includes(v.state) ? `<small>${esc(v.note)}</small>` : ""}${v.state === "moving" ? moveMeter(runMoving(v.id)) : ""}</div><span class="state"><span class="dot ${vmDot(v)}"></span>${esc(vmWords(v, run.running))}</span></div>`).join("") : ""}</div>`;
   dialog(`<h3>${esc(title)}</h3>
+    ${!run.running && run.nodes.some((n) => n.vms.some((v) => v.state === "stayed" && !v.elsewhere)) ? `<p class="helpline">${helpAppLink("move-everything-back", "When guests stay away")}</p>` : ""}
     ${run.error ? `<p class="loginerr">${esc(run.error)}</p>` : run.running ? `<p>Started by ${esc(run.by)}. It runs on the BossMox server, so this window can be closed; open it again from the desktop.</p>` : `<p>Everything that was planned is done.</p>`}
     ${run.running && run.stop ? `<p class="okline" role="status">${esc(stopWords(run))}</p>` : ""}
     ${run.running && my.moveLimit ? `<div class="advice"><div>Moves are limited to ${esc(String(my.moveLimit))} MB/s in this cluster's settings, so each one takes longer.</div><button class="btn" data-runsettings="1">Change it</button></div>` : ""}

@@ -3,6 +3,7 @@
  * its certificate and root password (step 1, checked by BossMox), then what it will have and the cluster's root
  * password (step 2, the join). Password boxes are emptied as soon as they're read.
  */
+import { helpAppLink } from "../../features/help-link.js";
 import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
@@ -40,7 +41,7 @@ export async function openAddNode() {
   }
   my.seen = null;
   my.checked = null;
-  dialog(`<h3>Add a node</h3>
+  dialog(`<h3>Add a node</h3><p class="helpline">${helpAppLink("add-a-node", "How adding a node works")}</p>
     <p>Install Proxmox VE on the new machine first, the same major version as this cluster. Give it its own name, set its root password and note its address. Then come back here: everything else is done from this screen.</p>
     <label class="field"><span>The new node's address</span><input id="anaddr" autocomplete="off" spellcheck="false" placeholder="192.168.1.20"></label>
     <p class="meta">${esc(LAN)}</p>

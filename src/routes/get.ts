@@ -2,6 +2,7 @@
  * Every signed-in GET route, by name (review #61). The server checks the sign-in first and passes the session; a
  * route that isn't listed here doesn't exist. Moved out of server.ts's if-chain, which listed each one twice.
  */
+import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { waitingChanges } from "../guest-settings.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
@@ -48,7 +49,9 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
   } = c;
   const routes: Record<string, GetRoute> = {
     // Every article at once: the page never names a file, so nothing in a request reaches the disk (ADR 0044).
-    "/api/help": async (_route, _session, _params, _req, res) => json(res, 200, { articles: help }),
+    // The topics come with the articles, each listing only the articles this copy has (ADR 0052).
+    "/api/help": async (_route, _session, _params, _req, res) =>
+      json(res, 200, { articles: help, topics: HELP_TOPICS.map((t) => ({ id: t.id, title: t.title, keys: t.keys.filter((k) => Object.hasOwn(help, k)) })).filter((t) => t.keys.length) }),
     "/api/task": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";
       const upid = params.get("task") ?? "";

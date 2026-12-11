@@ -507,6 +507,19 @@ i.s1{background:var(--series1)}i.s2{background:var(--series2)}
 .helpbox h4,.helpdoc h4{font-size:14px;margin:12px 0 4px}
 .helpbox p,.helpbox li,.helpdoc p,.helpdoc li{line-height:1.5}
 .helpdoc{padding:16px 22px;overflow:auto;max-width:72ch}
+.helpapp aside{padding:12px 8px 8px;gap:8px}.helpapp aside .search{margin:0 4px;width:auto}
+#helplist{overflow:auto;flex:1;display:grid;align-content:start;gap:2px}
+.helptopichd{display:grid;grid-template-columns:14px 1fr auto;gap:8px;align-items:center;width:100%;text-align:left;padding:9px 10px;border-radius:var(--r-s);font:inherit}
+.helptopichd:hover{background:color-mix(in srgb,var(--surface) 60%,transparent)}
+.helptopichd b{font-weight:700}.helptopichd small{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.helpchev::before{content:"";display:block;width:6px;height:6px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s}
+.helptopichd[aria-expanded=true] .helpchev::before{transform:rotate(45deg)}
+.helparts{display:grid;gap:1px;margin:0 0 6px 22px;border-left:1px solid var(--line);padding-left:6px}
+.helparts .row{display:block;padding:7px 10px;font-size:14px;line-height:1.35}
+.helphit{display:block}.helphit b{display:block;white-space:normal}.helphit small{display:block}.helpsnip{margin-top:3px;line-height:1.35}
+.helpcrumb{margin:0 0 6px;font-size:12.5px;font-weight:650;letter-spacing:.02em;color:var(--muted);text-transform:uppercase}
+.helpnext{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;margin:22px 0 6px;padding-top:14px;border-top:1px solid var(--line)}
+.helpline{margin:-4px 0 12px}.helplink{display:inline-flex;align-items:center;gap:6px;text-decoration:none;font-size:14px}.helplink span{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;border:1.5px solid currentColor;font-size:11px;font-weight:800}
 
 /* Upgrade steps with check marks (ADR 0044). */
 .upsteps{list-style:none;margin:6px 0 2px;padding:0}

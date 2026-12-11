@@ -1,4 +1,5 @@
 /* VMs and Containers: on and off, snapshots, moving and deleting. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
@@ -173,7 +174,7 @@ export async function startMove(id) {
     : v.running
       ? `${v.name} keeps running while it moves.`
       : `${v.name} is off, so it will just be moved.`;
-  dialog(`<h3>Move ${esc(v.name)}?</h3><p>${esc(words)} It's on ${esc(v.node)} now.${plan.localDisks ? " Its disks are copied too, which can take a while." : ""}</p>
+  dialog(`<h3>Move ${esc(v.name)}?</h3><p class="helpline">${helpAppLink("moving-a-guest", "About moving VMs and containers")}</p><p>${esc(words)} It's on ${esc(v.node)} now.${plan.localDisks ? " Its disks are copied too, which can take a while." : ""}</p>
     <label class="field restartname"><span>Move to</span><select id="mtarget">${plan.targets.map((n) => `<option>${esc(n)}</option>`).join("")}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-movego="1">Move ${esc(v.name)}</button></div>`);
 }

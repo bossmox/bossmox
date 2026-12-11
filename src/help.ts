@@ -7,8 +7,24 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { UPGRADE_HELP } from "./upgrade-check.js";
 
+/**
+ * The Help window's topics, each with its articles in reading order (ADR 0052, Rocky 2026-12-10: "we should have
+ * topics, with documents under the topics - like a normal help menu would have"). The server's fixed table: a request
+ * still never names a file (ADR 0044).
+ */
+export const HELP_TOPICS: readonly { id: string; title: string; keys: readonly string[] }[] = [
+  { id: "updates", title: "Updating and restarting nodes", keys: ["update-all-nodes", "restart-a-node", "move-everything-back"] },
+  { id: "moves", title: "Moving VMs and containers", keys: ["moving-a-guest", "move-network", "move-a-disk"] },
+  { id: "ha", title: "High availability (HA)", keys: ["ha-basics", "ha-and-restarts", "ha-rules"] },
+  { id: "shutdown", title: "Shut down everything", keys: ["shut-down-everything", "start-them-again"] },
+  { id: "nodes", title: "Nodes in the cluster", keys: ["add-a-node", "remove-a-node"] },
+  { id: "health", title: "Health check and Settings", keys: ["health-check", "settings"] },
+  // In the order the upgrade checker shows them.
+  { id: "upgrade", title: "Upgrading Proxmox VE 8 to 9", keys: UPGRADE_HELP },
+];
+
 /** Every article BossMox ships. A key here with no file is logged and left out; the page says it isn't available. */
-export const HELP_KEYS: readonly string[] = [...UPGRADE_HELP];
+export const HELP_KEYS: readonly string[] = HELP_TOPICS.flatMap((t) => t.keys);
 
 /** Articles longer than this are a mistake, not an article. */
 const MAX_BYTES = 64 * 1024;

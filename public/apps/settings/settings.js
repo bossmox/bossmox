@@ -1,4 +1,5 @@
 /* The Settings window. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { speedField, speedValid } from "../../features/speed-field.js";
 import { signal } from "../../core/api.js";
@@ -39,7 +40,7 @@ export function drawSettings() {
       ? `<select class="setpick" data-setpick="${esc(s.id)}" aria-label="${esc(s.title)}: choice" ${s.can ? "" : "disabled"}>${s.choices.map((c) => `<option value="${esc(c.value)}" ${c.value === (my.setChoice[s.id] ?? s.choice) ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`
       : "";
   const locked = (s) => !s.can || (s.onlyOn && s.on);
-  box.innerHTML = `<div class="sttop"><div><h2 class="hchead">Recommended settings</h2><p class="meta" style="margin:2px 0 0">${matching} of ${leaning.length} set the way BossMox recommends. These are Proxmox's own settings, so they apply however you manage the cluster.</p></div><div class="actions"><button class="btn" data-setagain="1">Read again</button></div></div>
+  box.innerHTML = `<div class="sttop"><div><h2 class="hchead">Recommended settings</h2><p class="meta" style="margin:2px 0 0">${matching} of ${leaning.length} set the way BossMox recommends. These are Proxmox's own settings, so they apply however you manage the cluster.</p></div><div class="actions">${helpAppLink("settings")}<button class="btn" data-setagain="1">Read again</button></div></div>
     <div class="stgroup">${list
       .map(
         (s) => `<div class="setrow">
