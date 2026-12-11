@@ -3,6 +3,7 @@
  * (read fresh from the cluster: guests moved and where, guests lost with the node, HA rules, storages), confirmed with
  * the node's name; then the steps as they're done. A removal that stopped part way is finished from here or Health.
  */
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, formError } from "../../core/dialog.js";
@@ -132,6 +133,7 @@ export async function watchRemoveNode() {
     let r;
     try {
       r = await signal("api/remove-node");
+      setServerNow(r.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -147,10 +149,7 @@ export async function watchRemoveNode() {
     }
     const steps = (j.steps ?? [])
       .filter((s) => s.state !== "todo" || !j.running)
-      .map(
-        (s) =>
-          `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : s.state === "todo" ? "" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`,
-      )
+      .map(stepRow)
       .join("");
     const done = !j.running;
     const head = !done

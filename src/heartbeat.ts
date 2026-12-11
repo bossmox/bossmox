@@ -3,6 +3,7 @@
  * API can't: corosync.conf, in a node's root console. Every step is checked, and a link that doesn't come up is
  * taken out again by putting the old file back.
  */
+import type { Wait } from "./reboot.js";
 import { createHash } from "node:crypto";
 import type { Session } from "./auth.js";
 import { migrationNetwork } from "./cluster-net.js";
@@ -18,6 +19,8 @@ export type HeartbeatView = HeartbeatState & { clusterName: string; quorate: boo
 export interface HeartbeatStep {
   text: string;
   state: "doing" | "ok" | "failed";
+  /** The wait under way in this step, drawn as a bar (ADR 0051). */
+  wait?: Wait;
 }
 export interface HeartbeatJob {
   running: boolean;
@@ -55,6 +58,8 @@ function between(output: string, start: string, end: string): string | null {
   return m ? (m[1] as string) : null;
 }
 const SETTLE_MS = 60 * 1000;
+/** About how long the nodes take to connect over a new link. */
+const SETTLE_EXPECT_MS = 20 * 1000;
 
 export function createHeartbeat(deps: HeartbeatDeps) {
   const { pve } = deps;
@@ -118,7 +123,17 @@ export function createHeartbeat(deps: HeartbeatDeps) {
     const step = (text: string) => {
       const s: HeartbeatStep = { text, state: "doing" };
       j.steps.push(s);
-      return { ok: (t?: string) => Object.assign(s, { state: "ok", ...(t ? { text: t } : {}) }), fail: (t: string) => Object.assign(s, { state: "failed", text: t }) };
+      return {
+        ok: (t?: string) => {
+          delete s.wait;
+          return Object.assign(s, { state: "ok", ...(t ? { text: t } : {}) });
+        },
+        fail: (t: string) => {
+          delete s.wait;
+          return Object.assign(s, { state: "failed", text: t });
+        },
+        waiting: (w: Wait) => Object.assign(s, { wait: w }),
+      };
     };
     const nodes = Object.keys(v.addresses);
     const first = nodes[0] as string;
@@ -200,6 +215,7 @@ export function createHeartbeat(deps: HeartbeatDeps) {
     /** The nodes every other node reports as not connected: the ones that couldn't join, rather than everyone. */
     const culprits = () => ids.filter((id) => (reported.get(id) ?? 0) >= ids.length - 1).map((id) => idName.get(id) as string);
     let down: string[] = nodes;
+    s.waiting({ what: "step", since: deps.now(), expectMs: SETTLE_EXPECT_MS, limitMs: SETTLE_MS });
     for (const until = deps.now() + SETTLE_MS; ; await deps.wait(5000)) {
       down = await upEverywhere(v.link);
       if (!down.length || deps.now() > until) break;

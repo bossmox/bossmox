@@ -13,6 +13,7 @@
  * Every step is recorded before it's taken and read back after it (R3, R4), and each checks whether it's already done,
  * so a restart part way can carry on (Finish) or undo what was done (Start them again).
  */
+import type { Wait } from "./reboot.js";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
@@ -120,6 +121,8 @@ export interface Step {
   key: string;
   text: string;
   state: "todo" | "doing" | "ok" | "failed";
+  /** The wait under way in this step, drawn as a bar (ADR 0051). */
+  wait?: Wait;
 }
 export interface ShutdownRecord {
   by: string;
@@ -558,7 +561,13 @@ export function createShutdownAll(deps: ShutdownDeps) {
         return;
       }
       deps.save(r);
-      const failed = await (r.phase === "restore" ? restoreStep(session, r, s.key) : shutdownStep(session, r, s.key)).catch((err: Error) => err.message || "it failed");
+      doing = s;
+      const failed = await (r.phase === "restore" ? restoreStep(session, r, s.key) : shutdownStep(session, r, s.key))
+        .catch((err: Error) => err.message || "it failed")
+        .finally(() => {
+          delete s.wait;
+          doing = null;
+        });
       if (failed && r.phase === "restore" && SOFT.includes(s.key)) {
         // Tried once already: it's left to the person, so Start them again can end (review 0.3.4 round 3).
         if (before === "failed") {
@@ -589,8 +598,20 @@ export function createShutdownAll(deps: ShutdownDeps) {
     deps.audit(r.phase === "restore" ? "shutdown-all-started" : "shutdown-all-off", r.by, {});
   }
 
+  /**
+   * The step under way, so its waits show as a bar (ADR 0051). Nobody knows how long these usually take, so the bar
+   * counts to the most BossMox waits; a step's first wait sets it.
+   */
+  let doing: Step | null = null;
+  const waiting = (limitMs: number) => {
+    if (!doing || doing.wait) return;
+    doing.wait = { what: "step", since: deps.now(), expectMs: limitMs, limitMs };
+    if (record) deps.save(record);
+  };
+
   /** Waits for a Proxmox task; a node that's going down may not answer for a while, so errors are read again. */
   async function waitTask(node: string, upid: string, session: Session, limitMs: number): Promise<string | null> {
+    waiting(limitMs);
     for (const until = deps.now() + limitMs; ; await deps.wait(POLL_MS)) {
       // The session's ticket each time: a wait can outlast the ticket it began with (review 0.3.4 round 2).
       const s = await pve.get<{ status?: string; exitstatus?: string }>(`/nodes/${enc(node)}/tasks/${enc(upid)}/status`, session.ticket).catch(() => null);
@@ -601,6 +622,7 @@ export function createShutdownAll(deps: ShutdownDeps) {
 
   /** Polls until `done` says yes, reading again after errors; the reason when the time runs out. */
   async function until(limitMs: number, done: () => Promise<string | null>): Promise<string | null> {
+    waiting(limitMs);
     let left: string | null = "it didn't happen";
     for (const end = deps.now() + limitMs; ; await deps.wait(POLL_MS)) {
       left = await done().catch((err: Error) => err.message || "Proxmox didn't answer");

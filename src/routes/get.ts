@@ -104,26 +104,26 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       // verify=1 reads pvecm status in a node's console after the person ran the setup there.
       if (params.get("verify") === "1") return json(res, 200, await c.tieBreaker.verify(session));
       const job = c.tieBreaker.job();
-      return json(res, 200, { view: await c.tieBreaker.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { view: await c.tieBreaker.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     "/api/heartbeat": async (_route, session, _params, _req, res) => {
       const job = c.heartbeat.job();
       // Who started it is a username; only that person sees it (review 2, S6).
-      return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { view: await c.heartbeat.view(session), job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     // Add a node's progress (ADR 0047), and cluster nodes missing from BossMox's node list (for Health check).
     "/api/add-node": async (_route, session, _params, _req, res) => {
       const job = c.addNode.job();
       // The steps name addresses and the node list: root@pam only, like the other two (R11, review 0.3.4 S L1).
       if (session.username !== "root@pam") return json(res, 200, { job: job && { node: job.node, running: job.running, result: job.result }, unlisted: [] });
-      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session) });
+      return json(res, 200, { job: job && { ...job, by: job.by === session.username ? job.by : "Someone else" }, unlisted: await c.addNode.unlisted(session), now: Date.now() });
     },
     // Remove from the cluster's progress (ADR 0048). What was on the node is shown to root@pam only (R11).
     "/api/remove-node": async (_route, session, _params, _req, res) => {
       const job = c.removeNode.job();
       if (!job) return json(res, 200, { job: null });
       if (session.username !== "root@pam") return json(res, 200, { job: { node: job.node, running: job.running, result: job.result } });
-      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" } });
+      return json(res, 200, { job: { ...job, by: job.by === session.username ? job.by : "Someone else" }, now: Date.now() });
     },
     // Shut down everything's progress and record (ADR 0050). The guests and steps are shown to root@pam only (R11).
     "/api/shutdown": async (_route, session, _params, _req, res) => {
@@ -132,7 +132,7 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const brief = { running: job.running, result: job.result, phase: job.phase, by: job.by === session.username ? job.by : "Someone else", startedAt: job.startedAt };
       if (session.username !== "root@pam") return json(res, 200, { job: brief });
       const waiting = job.result === "off" || job.result === "stopped" ? await c.shutdownAll.waitingFor(session).catch((err: Error) => err.message) : null;
-      return json(res, 200, { job: { ...job, ...brief }, waiting });
+      return json(res, 200, { job: { ...job, ...brief }, waiting, now: Date.now() });
     },
     "/api/recommended": async (_route, session, _params, _req, res) => {
       return json(res, 200, { settings: await loadRecommended(session) });

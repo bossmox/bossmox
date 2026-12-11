@@ -3,6 +3,7 @@
  * guests, other guests, HA turned off, the nodes in order with BossMox's last), confirmed with the cluster's name;
  * then the steps as they're done. When the power's back, the same view (and Health check) offers Start them again.
  */
+import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, dialog, formError } from "../../core/dialog.js";
@@ -130,6 +131,7 @@ export async function watchShutdownAll() {
     let r;
     try {
       r = await signal("api/shutdown");
+      setServerNow(r.now);
     } catch (err) {
       setTaskRunning(false);
       if (err.message === "signed out") return;
@@ -157,10 +159,7 @@ export async function watchShutdownAll() {
     const list = j.phase === "restore" ? (j.restore ?? []) : j.steps;
     const steps = list
       .filter((s) => s.state !== "todo" || !j.running)
-      .map(
-        (s) =>
-          `<div class="hbstep"><span class="dot ${s.state === "ok" ? "running" : s.state === "failed" ? "warn" : s.state === "todo" ? "" : "busy"}" aria-hidden="true"></span><span>${esc(s.text)}</span></div>`,
-      )
+      .map(stepRow)
       .join("");
     const notes = j.notes?.length ? `<ul class="hblist">${j.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
     if (j.running) {

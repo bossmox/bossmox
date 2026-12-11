@@ -46,3 +46,22 @@ test("wait bar: nothing drawn for a wait it doesn't know, and names are escaped"
   assert.equal(page.waitMeter(undefined, "n1"), "");
   assert.doesNotMatch(page.waitMeter({ what: "ha", since: Date.now(), expectMs: 1000, limitMs: 2000 }, "<b>x"), /<b>x/);
 });
+
+test("wait bar: a step's wait with no usual time counts to the limit and says so", () => {
+  page.setServerNow(Date.now());
+  const w = page.waitMeter({ what: "step", since: ago(45_000), expectMs: 180_000, limitMs: 180_000 }, "");
+  assert.match(w, /<b>25%<\/b>/);
+  assert.match(w, /45 s so far\. BossMox waits up to 3 min\./);
+  const late = page.waitMeter({ what: "step", since: ago(200_000), expectMs: 180_000, limitMs: 180_000 }, "");
+  assert.match(late, /Still waiting/);
+  assert.doesNotMatch(late, /longer than the usual/, "no usual time to be longer than");
+});
+
+test("step rows: the bar shows under the step under way, only while it runs", () => {
+  const p = page as unknown as { stepRow(s: unknown): string };
+  const wait = { what: "step", since: ago(10_000), expectMs: 60_000, limitMs: 240_000 };
+  assert.match(p.stepRow({ text: "Waiting for n4 to come online in the cluster", state: "doing", wait }), /class="dot busy"[\s\S]*Waiting for n4[\s\S]*class="waitbar"/);
+  assert.doesNotMatch(p.stepRow({ text: "n4 is in the cluster and online", state: "ok", wait }), /waitbar/);
+  assert.match(p.stepRow({ text: "Later", state: "todo" }), /class="dot "/);
+  assert.doesNotMatch(p.stepRow({ text: "<i>x", state: "doing" }), /<i>x/);
+});

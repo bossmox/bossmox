@@ -24,14 +24,25 @@ const WAIT_WORDS = {
  * people know what to expect"): the time so far against how long it usually takes. Past that, the bar stays full and
  * moves, and the words say it's taking longer than usual and how long BossMox waits, so it never reads as stuck.
  */
-export function waitMeter(w, node) {
-  const label = WAIT_WORDS[w?.what];
-  if (!label || !(Number(w.expectMs) > 0) || !(Number(w.limitMs) > 0)) return "";
+export function waitMeter(w, node = "") {
+  const label = w?.what === "step" ? (w.label ?? "") : WAIT_WORDS[w?.what]?.(node);
+  if (label === undefined || !(Number(w.expectMs) > 0) || !(Number(w.limitMs) > 0)) return "";
   const gone = Math.max(0, Date.now() + skew - Number(w.since));
+  // Nobody knows how long it usually takes: the bar counts to the most BossMox waits.
+  const known = w.expectMs < w.limitMs;
   const over = gone > w.expectMs;
   const pct = over ? 100 : Math.round((gone / w.expectMs) * 100);
-  const words = over
-    ? `${minutes(gone)} so far, longer than the usual ${minutes(w.expectMs)}. BossMox waits up to ${minutes(w.limitMs)}.`
-    : `${minutes(gone)} of about ${minutes(w.expectMs)}. BossMox waits up to ${minutes(w.limitMs)}.`;
-  return `<div class="waitbar${over ? " over" : ""}"><div class="waithead"><span>${esc(label(node))}</span><b>${over ? "Longer than usual" : `${pct}%`}</b></div><div class="meter" role="progressbar" aria-label="${esc(label(node))}" ${over ? "" : `aria-valuenow="${pct}" `}aria-valuemin="0" aria-valuemax="100" aria-valuetext="${esc(words)}"><i style="width:${pct}%"></i></div><small>${esc(words)}</small></div>`;
+  const words = !known
+    ? `${minutes(gone)} so far. BossMox waits up to ${minutes(w.limitMs)}.`
+    : over
+      ? `${minutes(gone)} so far, longer than the usual ${minutes(w.expectMs)}. BossMox waits up to ${minutes(w.limitMs)}.`
+      : `${minutes(gone)} of about ${minutes(w.expectMs)}. BossMox waits up to ${minutes(w.limitMs)}.`;
+  const name = label || "Time so far";
+  return `<div class="waitbar${over ? " over" : ""}"><div class="waithead"><span>${esc(label)}</span><b>${over ? (known ? "Longer than usual" : "Still waiting") : `${pct}%`}</b></div><div class="meter" role="progressbar" aria-label="${esc(name)}" ${over ? "" : `aria-valuenow="${pct}" `}aria-valuemin="0" aria-valuemax="100" aria-valuetext="${esc(words)}"><i style="width:${pct}%"></i></div><small>${esc(words)}</small></div>`;
+}
+
+/** One step of a longer job (Add a node, Remove a node, the backup link, the tie-breaker, Shut down everything), with its wait's bar while it runs. */
+export function stepRow(s) {
+  const dot = s.state === "ok" ? "running" : s.state === "failed" ? "warn" : s.state === "todo" ? "" : "busy";
+  return `<div class="hbstep"><span class="dot ${dot}" aria-hidden="true"></span><div class="hbtext">${esc(s.text)}${s.state === "doing" && s.wait ? waitMeter(s.wait) : ""}</div></div>`;
 }

@@ -46,8 +46,11 @@ export async function shutdownAndWait(
  * takes and the most BossMox will wait.
  */
 export interface Wait {
-  what: "restart" | "ha" | "shutdown";
+  /** A step of a longer job ("step") says what it waits for in `label`; the others are named by the page. */
+  what: "restart" | "ha" | "shutdown" | "step";
+  label?: string;
   since: number;
+  /** About how long it usually takes; the same as `limitMs` when nobody knows, and the bar then counts to the limit. */
   expectMs: number;
   limitMs: number;
 }
