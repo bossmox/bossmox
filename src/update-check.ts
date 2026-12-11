@@ -41,7 +41,9 @@ export function buildStamp(v: string): number | null {
   // A real date and time only: "99999999.9999" isn't a build (0.3.6 review, Gemini M2).
   const [y, mo, d] = [Number(m[1]!.slice(0, 4)), Number(m[1]!.slice(4, 6)), Number(m[1]!.slice(6, 8))];
   const [h, mi] = [Number((m[2] ?? "0000").slice(0, 2)), Number((m[2] ?? "0000").slice(2, 4))];
-  if (y < 2020 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  // A day that exists in that month (no 31 February), and no year past 2100 (0.3.6 review round 2).
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 2020 || y > 2100 || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d || h > 23 || mi > 59) return null;
   return Number(m[1]) * 10000 + Number(m[2] ?? 0);
 }
 
@@ -66,16 +68,21 @@ export function newerRelease(current: string, release: { tag_name?: unknown; htm
   if (typeof release.tag_name !== "string" || typeof release.html_url !== "string") return null;
   // Only a release name in the form BossMox gives them, and a link to this project's own releases, reach the page
   // (0.3.6 review, Gemini M1: a name with words after it, or a link that climbs out of the project with "..").
-  if (!/^v\d+\.\d+\.\d+(?:-[a-z]+)?$/.test(release.tag_name)) return null;
+  // Short numbers and a short lower-case label: no name long enough to flood the page (0.3.6 review round 2).
+  if (!/^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9]{1,16})?$/.test(release.tag_name)) return null;
   if (!ownReleasePage(release.html_url)) return null;
   const tag = release.tag_name.replace(/^v/, "");
+  // The link the page gets is made here from the checked name, not passed on from the answer (round 2).
+  const url = `https://github.com/bossmox/bossmox/releases/tag/${release.tag_name}`;
   const mine = versionNumbers(current);
   const theirs = versionNumbers(release.tag_name);
   if (!mine || !theirs) return null;
   for (let i = 0; i < 3; i++) {
-    if (theirs[i]! > mine[i]!) return { version: tag, url: release.html_url };
+    if (theirs[i]! > mine[i]!) return { version: tag, url };
     if (theirs[i]! < mine[i]!) return null;
   }
+  // The same numbers: the full release outranks a preview (or any labelled build) of them (0.3.6 review round 2, F M1).
+  if (!tag.includes("-") && /^\d+\.\d+\.\d+-/.test(current.trim())) return { version: tag, url };
   // A patch is a build of this very release: the running copy and the label both start with its name, so a preview
   // build is never offered to a full release or the other way round (0.3.6 review, Gemini M2).
   const build = releaseBuild(release);
@@ -85,14 +92,14 @@ export function newerRelease(current: string, release: { tag_name?: unknown; htm
   if (theirStamp === null || myStamp === null || theirStamp <= myStamp) return null;
   // The time is in the words, so a second patch the same day isn't hidden by a dismissed first one (0.3.6 review).
   const s = String(theirStamp);
-  return { version: `${tag}, patched ${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)} UTC`, url: release.html_url };
+  return { version: `${tag}, patched ${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)} UTC`, url };
 }
 
 /** A link to one of this project's release pages, read as a URL, so ".." can't climb out of it. */
 function ownReleasePage(link: string): boolean {
   try {
     const u = new URL(link);
-    return u.origin === "https://github.com" && u.pathname.startsWith("/bossmox/bossmox/releases/") && !link.includes("..");
+    return u.origin === "https://github.com" && !u.username && !u.password && u.pathname.startsWith("/bossmox/bossmox/releases/");
   } catch {
     return false;
   }

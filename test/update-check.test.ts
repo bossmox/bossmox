@@ -126,3 +126,16 @@ test("a release name with more after it, or a link that climbs out of the projec
   assert.equal(newerRelease(mine, { tag_name: "v0.3.6-preview", html_url: "https://github.com/bossmox/bossmox/releases/../../../someone/else" }), null);
   assert.ok(newerRelease(mine, rel("v0.3.6-preview")), "the normal answer still counts");
 });
+
+// 0.3.6 review round 2.
+test("the full release outranks a preview of the same numbers; links are made from the checked name", () => {
+  const full = rel("v0.3.6");
+  assert.deepEqual(newerRelease("0.3.6-preview.20261212.1530.abc1234", full), { version: "0.3.6", url: "https://github.com/bossmox/bossmox/releases/tag/v0.3.6" });
+  assert.equal(newerRelease("0.3.6.20261212.1530.abc1234", full), null, "the full release already running");
+  const odd = { tag_name: "v0.3.7-preview", html_url: "https://github.com/bossmox/bossmox/releases/download/v0.1.0-preview/bossmox.tgz?x=1#y" };
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", odd)?.url, "https://github.com/bossmox/bossmox/releases/tag/v0.3.7-preview");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", { tag_name: "v0.3.7-preview", html_url: "https://someone:x@github.com/bossmox/bossmox/releases/tag/v0.3.7-preview" }), null);
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel(`v${"9".repeat(40)}.0.0`)), null, "no name long enough to flood the page");
+  assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", patched("0.3.6-preview.20270231.1200.def5678")), null, "31 February isn't a date");
+  for (const t of ["v0.1.0-preview", "v0.1.10-preview", "v0.3.5-preview", "v1.0.0", "v0.4.0-rc1"]) assert.ok(newerRelease("0.0.9-preview.20261109.abc1234", rel(t)), t);
+});

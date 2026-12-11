@@ -9,9 +9,9 @@
 set -euo pipefail
 
 LABEL=${1-preview}
-# Letters only: the label goes into the version, the folder name, the printed commands and the label GitHub keeps,
+# Letters only, spelled out so no locale lets capitals through: the label goes into the version, the folder name, the printed commands and the label GitHub keeps,
 # and the update check reads only that form (0.3.6 review).
-case "$LABEL" in *[!a-z]*) echo "The label is lower-case letters only, or empty for a full release." >&2; exit 1 ;; esac
+case "$LABEL" in *[!abcdefghijklmnopqrstuvwxyz]*) echo "The label is lower-case letters only, or empty for a full release." >&2; exit 1 ;; esac
 # A clean build, so nothing compiled from a deleted source file can ship (pre-public review 2026-11-09).
 rm -rf dist
 npm test >/dev/null
@@ -22,12 +22,16 @@ HAVE=$(node -p 'require("./node_modules/ws/package.json").version')
 [ -z "$(git status --porcelain)" ] || { echo "Commit first, so the release matches a commit." >&2; exit 1; }
 BASE=$(node -p 'require("./package.json").version')
 FULL=$(git rev-parse HEAD)
-# Always 7 characters, whatever git's own setting: the update check reads 7 to 40 (0.3.6 review).
+# At least 7 characters, whatever git's own setting (longer only when 7 is ambiguous): the check reads 7 to 40.
 COMMIT=$(git rev-parse --short=7 HEAD)
 # Says what it is, when it was built (UTC, to the minute) and from which commit: 0.3.6-preview.20261212.1530.abc1234.
 # The time lets a patch built the same day as the release still read as newer (ADR 0053).
 VERSION="$BASE${LABEL:+-$LABEL}.$(date -u +%Y%m%d.%H%M).$COMMIT"
 TAG="v$BASE${LABEL:+-$LABEL}"
+# Releases are tagged on main (CONTRIBUTING.md), and the commands below need the notes file (0.3.6 review round 2).
+git fetch -q origin main 2>/dev/null || true
+git merge-base --is-ancestor HEAD origin/main 2>/dev/null || echo "Note: this commit isn't on origin/main. Merge first, then build the release from main." >&2
+[ -f "docs/release-notes/$TAG.md" ] || echo "Note: write docs/release-notes/$TAG.md before running the commands below." >&2
 
 OUT="out/$VERSION"
 rm -rf "$OUT"
