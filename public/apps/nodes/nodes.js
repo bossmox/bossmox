@@ -7,6 +7,7 @@ import { followTask, runAction } from "../../core/tasks.js";
 import { showLogin } from "../../core/session.js";
 import { cluster, generation, onRefresh, onlineNodes, refresh } from "../../core/live.js";
 import { awayWords, downLine, knownMoves, leftOffLine, loadMoves, movedGuests } from "../../features/runs.js";
+import { runCard } from "../../features/run-view.js";
 import { loadUsage, usagePane } from "../../features/usage.js";
 import { onClick } from "../../core/events.js";
 import { isOpen, openWin, registerApp, show } from "../../core/windows.js";
@@ -164,6 +165,7 @@ const SERVER_TAB = {
         ? `<div class="advice"><div><b>${m.guests.length} moved off this node${m.at ? `, ${esc(new Date(m.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}` : ""}</b>${esc(awayWords(m))}</div><button class="btn" data-moveback="${esc(d.name)}">Move everything back</button></div>`
         : "";
     })()}
+    ${runCard(d.name)}
     ${d.channel && !d.channel.ok ? `<div class="advice"><div><b>${esc(d.channel.headline)}</b>${esc(d.channel.note)}</div>${channelButton(d)}</div>` : ""}
     ${d.updates?.total ? `<div class="advice"><div><b>${d.updates.total} ${d.updates.total === 1 ? "update is" : "updates are"} waiting</b>${d.updates.rebootNeeded ? "This includes a new kernel, so the node will need a restart." : "No restart should be needed."}</div><button class="btn" data-servertab="updates">See updates</button></div>` : ""}
     ${

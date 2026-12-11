@@ -17,6 +17,9 @@ const my = {};
 
 /** Opens the start window: what will happen to each running VM, with a choice for each. */
 export async function openRunStart(kind, server = "", only = "", keep = undefined) {
+  // A run going already: show it, the one thing these buttons can lead to now (0.3.5 E: the top bar's "Updates on 2
+  // nodes" said "Couldn't prepare it: A run is going").
+  if (currentRun()?.running) return openRun();
   setTaskRunning(true);
   try {
     if (kind === "update") {
@@ -63,10 +66,12 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
         `<p class="loginerr">Left out: ${esc(n.name)}. Its check for updates failed (${esc(n.why)}), so BossMox doesn't know what it needs. If its update channel needs a subscription it doesn't have, Health check can switch it to the free one.</p>`,
     )
     .join("");
-  if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${closeRow}`);
-  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${closeRow}`);
+  // The last run's result, from where it was started (0.3.5 E).
+  const last = kind === "update" || kind === "upgrade" ? runCard(only) : runCard(server);
+  if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${last}${closeRow}`);
+  if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${last}${closeRow}`);
   if (!plan.nodes.length)
-    return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${closeRow}`);
+    return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${last}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${last}${closeRow}`);
   const to = plan.nodes[0]?.upgrade?.to;
   const restarts = plan.nodes.filter((n) => n.restart);
   const pick = (v) => {
@@ -94,7 +99,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   // One node is confirmed with its name, like every other action on one object (ADR 0044).
   const word = only ? only.toLowerCase() : kind === "shutdown" ? server.toLowerCase() : kind === "restart" ? "reboot" : "confirm";
   dialog(`<h3>${kind === "upgrade" ? `Upgrade ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${plan.nodes.length} nodes`} to Proxmox VE ${esc(String(to ?? ""))}?` : kind === "update" ? `Update ${plan.nodes.length === 1 ? esc(plan.nodes[0].name) : `${skipped ? "" : "all "}${plan.nodes.length} nodes`}?` : kind === "shutdown" ? `Shut down ${esc(server)}?` : `Restart ${esc(server)}?`}</h3>
-    <p>${how}</p>${skipped}
+    <p>${how}</p>${skipped}${last}
     ${restarts.some((n) => n.vms.length) ? `<p class="meta">${plan.moveBatch > 1 ? `Moves run up to ${plan.moveBatch} at a time.` : plan.moveShared ? "Moves run one at a time: they share the cluster heartbeat's only network. Health check says how to give them their own." : "Moves run one at a time."}</p>` : ""}
     ${plan.nodes.map(nodeBlock).join("")}
     ${restarts.some((n) => n.vms.length) ? keepFreeField(again, keep ?? keepFree()) : ""}
@@ -284,12 +289,32 @@ function stillAwayBlocks() {
     .join("");
 }
 
-/** A line on the desktop while a run is going, for any browser. */
+const runKindWords = (r) => (r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node");
+
+/** A line on the desktop while a run is going, for any browser. It opens the run's window (0.3.5 E). */
 export function runLine() {
   const r = currentRun();
   if (!r?.running) return "";
   const n = r.nodes[r.current];
-  return `<div class="look-items"><div class="look-row"><button class="look-item" data-runopen="1"><span class="dot busy"></span><span>${esc(r.kind === "upgrade" ? "Upgrading Proxmox VE" : r.kind === "update" ? "Updating nodes" : r.kind === "shutdown" ? "Shutting down a node" : "Restarting a node")}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span></button></div></div>`;
+  return `<div class="look-items"><div class="look-row"><button class="look-item runopen" data-runopen="1"><span class="dot busy"></span><span>${esc(runKindWords(r))}${n ? `: ${esc(n.name)}, ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}` : ""}</span><span class="look-go">Show progress</span></button></div></div>`;
+}
+
+/**
+ * The run, going or last finished, as a card with a button to its window (0.3.5 E, Rocky 2026-12-10: "if you close
+ * the update nodes window, there's no way to get it back"). With `node`, only a run that included that node. The
+ * finished one stays until the next run starts, as runs.json keeps it.
+ */
+export function runCard(node = "") {
+  const r = currentRun();
+  if (!r || (node && !r.nodes.some((n) => n.name === node))) return "";
+  if (r.running) {
+    const n = r.nodes[r.current];
+    return `<div class="advice runcard"><div><b>${esc(runKindWords(r))}</b>${n ? `${esc(n.name)}: ${esc((PHASE_WORDS[n.phase] ?? n.phase).toLowerCase())}.` : "Under way."}</div><button class="btn primary" data-runopen="1">Show progress</button></div>`;
+  }
+  const what = r.kind === "upgrade" ? "Upgrade" : r.kind === "update" ? "Update" : r.kind === "shutdown" ? "Shutdown" : "Restart";
+  const when = r.finishedAt ? new Date(r.finishedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  const left = r.error || r.nodes.some((n) => n.note || n.phase === "failed" || n.vms.some((v) => v.state === "stayed" || v.state === "failed"));
+  return `<div class="advice runcard${left ? "" : " ok"}"><div><b>Last run: ${esc(what)} of ${esc(r.nodes.map((n) => n.name).join(", "))}</b>${r.error ? "It stopped before finishing." : left ? "Finished, with something to look at." : "Finished."}${when ? ` ${esc(when)}.` : ""}</div><button class="btn" data-runopen="1">Show result</button></div>`;
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
