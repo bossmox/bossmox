@@ -13,6 +13,8 @@ export interface AwayGuest {
   type: "qemu" | "lxc";
   /** The node BossMox moved it to. */
   to: string;
+  /** When it left home. A later move away from the same node joins the entry, so the entry's own time is the first. */
+  at?: number;
 }
 export interface Away {
   by: string;
@@ -552,8 +554,14 @@ function recordAway(record: MoveRecord, node: string, by: string, g: { id: numbe
   }
   // biome-ignore lint/suspicious/noAssignInExpressions: creates the node's entry on first use and returns it.
   const away = (record.away[node] ??= { by, at: Date.now(), guests: [] });
-  away.guests.push({ id: g.id, name: g.name, type: g.type, to });
+  away.guests.push({ id: g.id, name: g.name, type: g.type, to, at: Date.now() });
 }
+
+/**
+ * When the guests still away from a node left it: the newest of their own times (0.3.5 B). Maverick 2026-12-10 showed
+ * "away since Dec 3" for guests moved that day, because a second move away joined the first entry and kept its time.
+ */
+export const awaySince = (a: Away, still: AwayGuest[]) => Math.max(0, ...still.map((g) => g.at ?? a.at));
 
 /** The guests still where BossMox left them. Anything moved elsewhere since is someone else's choice. */
 export function stillAway(record: MoveRecord, node: string, where: Map<number, string>): AwayGuest[] {

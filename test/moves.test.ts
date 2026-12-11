@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { jobFor, onlyBusy, readMoves, runMoveHome, runMoveOff, stillAway, writeMoves, type MoveDeps, type MoveRecord } from "../src/moves.js";
+import { awaySince, jobFor, onlyBusy, readMoves, runMoveHome, runMoveOff, stillAway, writeMoves, type MoveDeps, type MoveRecord } from "../src/moves.js";
 import type { Move, MovePlan } from "../src/placement.js";
 
 /** A pretend cluster: guests sit on nodes, a move's task finishes on the next check and the guest arrives. */
@@ -44,10 +44,14 @@ test("moving off records each guest's home and where it went, one at a time", as
   const record: MoveRecord = { away: {}, job: null };
   await runMoveOff(record, c.deps, "n1", "root@pam", moves([1, "a", "n2"], [2, "b", "n3"]), 1);
   assert.deepEqual(c.started, ["a->n2", "b->n3"]);
-  assert.deepEqual(record.away.n1?.guests, [
-    { id: 1, name: "a", type: "qemu", to: "n2" },
-    { id: 2, name: "b", type: "qemu", to: "n3" },
-  ]);
+  assert.deepEqual(
+    record.away.n1?.guests.map(({ at, ...g }) => g),
+    [
+      { id: 1, name: "a", type: "qemu", to: "n2" },
+      { id: 2, name: "b", type: "qemu", to: "n3" },
+    ],
+  );
+  assert.ok(record.away.n1?.guests.every((g) => typeof g.at === "number"), "each guest has its own time");
   assert.equal(record.job?.running, false);
   assert.equal(record.job?.error, null);
   // The first finished move is on disk before the second one starts.
@@ -513,7 +517,10 @@ test("a guest caught moving off when BossMox restarted goes in the away record, 
       },
     });
     const back = readMoves(file);
-    assert.deepEqual(back.away.n1?.guests, [{ id: 1, name: "a", type: "qemu", to: "n2" }]);
+    assert.deepEqual(
+      back.away.n1?.guests.map(({ at, ...g }) => g),
+      [{ id: 1, name: "a", type: "qemu", to: "n2" }],
+    );
     assert.deepEqual(
       back.job?.guests.map((g) => g.state),
       ["failed", "failed"],
@@ -524,4 +531,31 @@ test("a guest caught moving off when BossMox restarted goes in the away record, 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a second move away from the same node keeps each guest's own time, and the record shows the newest (0.3.5 B)", async () => {
+  // Maverick 2026-12-10: guests moved that day showed under an entry from Dec 3.
+  const c = cluster({ 1: "n1", 2: "n1" });
+  const record: MoveRecord = { away: {}, job: null };
+  const real = Date.now;
+  try {
+    Date.now = () => 1_000;
+    await runMoveOff(record, c.deps, "n1", "root@pam", moves([1, "a", "n2"]), 1);
+    Date.now = () => 9_000;
+    await runMoveOff(record, c.deps, "n1", "root@pam", moves([2, "b", "n3"]), 1);
+  } finally {
+    Date.now = real;
+  }
+  const a = record.away.n1;
+  assert.ok(a);
+  assert.equal(a.at, 1_000, "the entry keeps when it began");
+  assert.deepEqual(
+    a.guests.map((g) => g.at),
+    [1_000, 9_000],
+  );
+  assert.equal(awaySince(a, a.guests), 9_000);
+  // Once b is home, what's left away is a, from the first time.
+  assert.equal(awaySince(a, a.guests.filter((g) => g.id === 1)), 1_000);
+  // A record from before 0.3.5 has no time per guest: the entry's own.
+  assert.equal(awaySince({ by: "x", at: 5, guests: [] }, [{ id: 1, name: "a", type: "qemu", to: "n2" }]), 5);
 });

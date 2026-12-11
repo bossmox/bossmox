@@ -161,7 +161,7 @@ const SERVER_TAB = {
     ${(() => {
       const m = movedGuests(d.name);
       return m
-        ? `<div class="advice"><div><b>${m.guests.length} moved off this node</b>${esc(awayWords(m))}</div><button class="btn" data-moveback="${esc(d.name)}">Move everything back</button></div>`
+        ? `<div class="advice"><div><b>${m.guests.length} moved off this node${m.at ? `, ${esc(new Date(m.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}` : ""}</b>${esc(awayWords(m))}</div><button class="btn" data-moveback="${esc(d.name)}">Move everything back</button></div>`
         : "";
     })()}
     ${d.channel && !d.channel.ok ? `<div class="advice"><div><b>${esc(d.channel.headline)}</b>${esc(d.channel.note)}</div>${channelButton(d)}</div>` : ""}

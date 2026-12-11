@@ -7,7 +7,7 @@ import { waitingChanges } from "../guest-settings.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
 import { pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
-import { jobFor, stillAway } from "../moves.js";
+import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
@@ -326,7 +326,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const admin = (await viewerOf(session, undefined)).full;
       const away = Object.fromEntries(
         Object.entries(jobs.moveRecord.away)
-          .map(([node, a]) => [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: a.at, guests: stillAway(jobs.moveRecord, node, where) }] as const)
+          .map(([node, a]) => {
+            const guests = stillAway(jobs.moveRecord, node, where);
+            return [node, { by: admin || a.by === session.username ? a.by : "Someone else", at: awaySince(a, guests), guests }] as const;
+          })
           .filter(([, a]) => a.guests.length > 0),
       );
       // Nodes down on purpose (ADR 0045): BossMox's record, plus any node Proxmox has in maintenance that it didn't record.
