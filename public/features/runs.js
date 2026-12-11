@@ -278,7 +278,16 @@ export function vmWords(v, running = true) {
   );
 }
 
-export const vmDot = (v) => (["home", "started", "moved"].includes(v.state) ? "running" : v.state === "failed" || (v.state === "stayed" && !v.elsewhere) ? "warn" : v.state === "stayed" ? "running" : v.state === "waiting" || v.state === "off" ? "" : "busy");
+export const vmDot = (v) =>
+  ["home", "started", "moved"].includes(v.state)
+    ? "running"
+    : v.state === "failed" || (v.state === "stayed" && !v.elsewhere)
+      ? "warn"
+      : v.state === "stayed"
+        ? "running"
+        : v.state === "waiting" || v.state === "off"
+          ? ""
+          : "busy";
 
 /* Buttons and fields this module answers (ADR 0046). */
 onClick("moveback", (d) => {

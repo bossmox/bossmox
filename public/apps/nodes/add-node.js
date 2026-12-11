@@ -144,9 +144,7 @@ export async function watchAddNode() {
     }
     if (me !== my.watch) return;
     const j = r.job;
-    const steps = (j?.steps ?? [])
-      .map(stepRow)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = !j?.running;
     const head = !done ? `Adding ${j.node}` : j?.result === "listed" ? `${j.node} is part of the cluster` : j?.result === "joined" ? `${j.node} joined, one thing left` : "It stopped";
     dialog(`<h3>${esc(head)}</h3><div class="hbsteps" aria-live="polite">${steps || "<p>Starting.</p>"}</div>${done ? closeRow : ""}`);

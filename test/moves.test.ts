@@ -51,7 +51,10 @@ test("moving off records each guest's home and where it went, one at a time", as
       { id: 2, name: "b", type: "qemu", to: "n3" },
     ],
   );
-  assert.ok(record.away.n1?.guests.every((g) => typeof g.at === "number"), "each guest has its own time");
+  assert.ok(
+    record.away.n1?.guests.every((g) => typeof g.at === "number"),
+    "each guest has its own time",
+  );
   assert.equal(record.job?.running, false);
   assert.equal(record.job?.error, null);
   // The first finished move is on disk before the second one starts.
@@ -555,7 +558,13 @@ test("a second move away from the same node keeps each guest's own time, and the
   );
   assert.equal(awaySince(a, a.guests), 9_000);
   // Once b is home, what's left away is a, from the first time.
-  assert.equal(awaySince(a, a.guests.filter((g) => g.id === 1)), 1_000);
+  assert.equal(
+    awaySince(
+      a,
+      a.guests.filter((g) => g.id === 1),
+    ),
+    1_000,
+  );
   // A record from before 0.3.5 has no time per guest: the entry's own.
   assert.equal(awaySince({ by: "x", at: 5, guests: [] }, [{ id: 1, name: "a", type: "qemu", to: "n2" }]), 5);
 });

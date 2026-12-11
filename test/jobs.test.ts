@@ -1000,7 +1000,11 @@ test("guests a shut-down node takes with it are written down, and Start brings t
   }) as never;
   try {
     const run = { nodes: [{ name: "n1", vms: [{ id: 100, name: "web", type: "qemu", choice: "shutdown", state: "off" }] }] } as unknown as Run;
-    await c.jobs.runDepsFor(person, run).powerOff?.("n1", () => {}, () => {});
+    await c.jobs.runDepsFor(person, run).powerOff?.(
+      "n1",
+      () => {},
+      () => {},
+    );
     assert.deepEqual(
       c.jobs.moveRecord.leftOff?.n1?.guests.map((g) => g.name),
       ["web"],
@@ -1336,7 +1340,10 @@ test("HA still holding the node: an HA guest's start task is read before waiting
       return get(p);
     }) as never;
     const deps = c.jobs.runDepsFor(person, { nodes: [] } as never);
-    const r = await Promise.race([deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" }).then(() => "started"), new Promise((done) => setTimeout(() => done("waited without reading the task"), 3000))]);
+    const r = await Promise.race([
+      deps.start("n1", { id: 100, name: "web", type: "qemu", choice: "shutdown", state: "waiting" }).then(() => "started"),
+      new Promise((done) => setTimeout(() => done("waited without reading the task"), 3000)),
+    ]);
     assert.equal(r, "started");
   } finally {
     c.done();

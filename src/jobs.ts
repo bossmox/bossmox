@@ -1198,9 +1198,7 @@ export function createJobs(ctx: JobsContext) {
             // HA kept the node past BossMox's wait (ADR 0051): HA won't run its guests there, so it starts one on
             // another node. That counts as started; waiting for it here would end in "didn't start" (0.3.5 review).
             const sid = `${vm.type === "lxc" ? "ct" : "vm"}:${vm.id}`;
-            const underHa =
-              (await haHolds(pve, t(), node)) === true &&
-              (await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t()).catch(() => [])).some((r) => r.sid === sid);
+            const underHa = (await haHolds(pve, t(), node)) === true && (await pve.get<{ sid?: string }[]>("/cluster/ha/resources", t()).catch(() => [])).some((r) => r.sid === sid);
             // HA may have started it elsewhere already: then there's nothing to ask (0.3.5 review round 2).
             if (underHa && (await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch(() => [])).some((r) => Number(r.vmid) === vm.id && r.status === "running")) return;
             const upid = await pve.post<string>(`/nodes/${enc(node)}/${vm.type}/${vm.id}/status/start`, session);

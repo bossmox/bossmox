@@ -118,7 +118,9 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       ...(n.wait ? { wait: { what: n.wait.what, since: n.wait.since, expectMs: n.wait.expectMs, limitMs: n.wait.limitMs } } : {}),
       // Where a guest went can be a node this person can't see; its note can name one. "elsewhere" names nothing: it
       // keeps the page from counting a guest whose home is another node now as away (0.3.5 review).
-      vms: n.vms.filter((v) => who.guests.has(v.id)).map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}), ...(v.elsewhere ? { elsewhere: true } : {}) })),
+      vms: n.vms
+        .filter((v) => who.guests.has(v.id))
+        .map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}), ...(v.elsewhere ? { elsewhere: true } : {}) })),
     })),
   };
 }

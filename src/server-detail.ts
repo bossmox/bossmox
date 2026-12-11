@@ -206,7 +206,8 @@ export function receivingStarts(perNode: { node: string; tasks: RawTask[] }[]): 
   const out = new Set<string>();
   for (const { node, tasks } of perNode)
     for (const t of tasks)
-      if (t.type === "qmstart" && t.starttime && moves.some((m) => m.id === t.id && m.node !== node && m.from <= (t.starttime as number) && (m.to === undefined || (t.starttime as number) < m.to))) out.add(t.upid);
+      if (t.type === "qmstart" && t.starttime && moves.some((m) => m.id === t.id && m.node !== node && m.from <= (t.starttime as number) && (m.to === undefined || (t.starttime as number) < m.to)))
+        out.add(t.upid);
   return out;
 }
 const RECEIVE = "Receive VM (part of a move)";

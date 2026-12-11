@@ -29,7 +29,9 @@ function drawList(articles, topics) {
     .map((t) => {
       const open = my.open.has(t.id);
       return `<div class="helptopic"><button class="helptopichd" data-helptopic="${esc(t.id)}" aria-expanded="${open}"><span class="helpchev" aria-hidden="true"></span><b>${esc(t.title)}</b><small>${t.keys.length}</small></button>${
-        open ? `<div class="helparts">${t.keys.map((k) => `<button class="row ${k === my.helpDoc ? "on" : ""}" data-helpdoc="${esc(k)}" ${k === my.helpDoc ? 'aria-current="page"' : ""}>${esc(helpTitle(articles[k]))}</button>`).join("")}</div>` : ""
+        open
+          ? `<div class="helparts">${t.keys.map((k) => `<button class="row ${k === my.helpDoc ? "on" : ""}" data-helpdoc="${esc(k)}" ${k === my.helpDoc ? 'aria-current="page"' : ""}>${esc(helpTitle(articles[k]))}</button>`).join("")}</div>`
+          : ""
       }</div>`;
     })
     .join("");

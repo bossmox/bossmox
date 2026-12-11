@@ -73,7 +73,9 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   if (!plan.nodes.length && kind === "upgrade") return dialog(`<h3>Every node is on the new version</h3><p>Nothing is left to upgrade.</p>${last}${closeRow}`);
   if (!plan.nodes.length && only) return dialog(`<h3>Nothing to install on ${esc(only)}</h3><p>It's up to date.</p>${last}${closeRow}`);
   if (!plan.nodes.length)
-    return dialog(skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${last}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${last}${closeRow}`);
+    return dialog(
+      skipped ? `<h3>Nothing to install on the nodes that were checked</h3>${skipped}${last}${closeRow}` : `<h3>Every node is up to date</h3><p>Nothing is waiting to install.</p>${last}${closeRow}`,
+    );
   const to = plan.nodes[0]?.upgrade?.to;
   const restarts = plan.nodes.filter((n) => n.restart);
   const pick = (v) => {

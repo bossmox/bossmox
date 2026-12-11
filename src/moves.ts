@@ -133,9 +133,7 @@ export function readMoves(file: string): MoveRecord {
     }
     const down = raw.down && typeof raw.down === "object" ? raw.down : {};
     const leftOff = raw.leftOff && typeof raw.leftOff === "object" ? raw.leftOff : {};
-    const restartMs = Object.fromEntries(
-      Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => saneRestartMs(v)),
-    );
+    const restartMs = Object.fromEntries(Object.entries(raw.restartMs && typeof raw.restartMs === "object" ? raw.restartMs : {}).filter(([, v]) => saneRestartMs(v)));
     return { away, job, down, leftOff, restartMs };
   } catch {
     return { away: {}, job: null };

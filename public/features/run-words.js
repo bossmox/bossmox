@@ -13,8 +13,7 @@ export const stillAway = (run) => run.nodes.flatMap((n) => n.vms.filter((v) => v
  */
 const plainOff = (n) => n.shutdown && n.phase === "done" && !n.vms.some((v) => v.state === "moved");
 export const somethingLeft = (run) =>
-  Boolean(run.error) ||
-  run.nodes.some((n) => (n.note && !plainOff(n)) || n.phase === "failed" || n.vms.some((v) => v.state === "failed" || (v.state === "stayed" && !v.elsewhere)));
+  Boolean(run.error) || run.nodes.some((n) => (n.note && !plainOff(n)) || n.phase === "failed" || n.vms.some((v) => v.state === "failed" || (v.state === "stayed" && !v.elsewhere)));
 
 /**
  * One line per guest still away, as plain text (the caller escapes it). Without its note (limited viewers don't get

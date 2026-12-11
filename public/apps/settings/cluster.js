@@ -129,9 +129,7 @@ export async function watchTieBreaker() {
     }
     if (me !== my.tbWatch) return;
     const j = t.job;
-    const steps = (j?.steps ?? [])
-      .map(stepRow)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = j && !j.running;
     my.tieBreaker = t;
     if (done && j.result === "ready") {
@@ -232,9 +230,7 @@ export async function watchHeartbeat() {
     }
     if (me !== my.hbWatch) return;
     const j = h.job;
-    const steps = (j?.steps ?? [])
-      .map(stepRow)
-      .join("");
+    const steps = (j?.steps ?? []).map(stepRow).join("");
     const done = j && !j.running;
     const head = !done
       ? "Setting up the backup heartbeat network"

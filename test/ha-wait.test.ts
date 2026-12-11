@@ -198,4 +198,3 @@ test("restart: a nonsense last restart time (a clock jump) isn't shown as usual"
     assert.equal(c.waits[0]?.expectMs, 150_000, String(bad));
   }
 });
-
