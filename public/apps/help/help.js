@@ -4,6 +4,7 @@ import { helpArticles, helpTitle, helpTopics } from "../../features/help-buttons
 import { helpHtml, searchHelp } from "../../features/help-text.js";
 import { NEXT, onClick, onInput } from "../../core/events.js";
 import { openWin, registerApp } from "../../core/windows.js";
+import { showArticleTopic } from "../../features/help-open.js";
 import { closeDialog } from "../../core/dialog.js";
 
 /** What this module remembers while the page is open. */
@@ -50,8 +51,8 @@ export async function drawHelpApp(key = my.helpDoc) {
   const keys = topics.flatMap((t) => t.keys);
   my.helpDoc = keys.includes(key) ? key : keys[0];
   const topic = topics.find((t) => t.keys.includes(my.helpDoc));
-  // The article's own topic is always open, so where you are shows in the list.
-  if (topic) my.open.add(topic.id);
+  // The article's own topic opens when you go to it, and can still be collapsed after.
+  showArticleTopic(my, topic?.id, my.helpDoc);
   drawList(articles, topics);
   if (!my.helpDoc) {
     doc.innerHTML = "";
