@@ -50,6 +50,9 @@ export interface RecommendedInput {
  * 2 Gbps) leaves most of a 10 Gb storage network for the disks.
  */
 export const LIMITS = [25, 50, 100, 250];
+/** The speeds a move limit may be set to, typed or picked, in MB/s. */
+export const MIN_LIMIT = 1;
+export const MAX_LIMIT = 10_000;
 export const DEFAULT_LIMIT = 50;
 export const STORAGE_LIMIT = 250;
 
@@ -137,7 +140,6 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
     const limitOn = h.moveLimit !== null && h.moveLimit > 0;
     const withStorage = own && storageNow.length > 0;
     const mb = limitOn ? Math.round((h.moveLimit as number) / 1024) : withStorage ? STORAGE_LIMIT : DEFAULT_LIMIT;
-    const speeds = [...new Set([...LIMITS, mb])].sort((a, b) => a - b);
     out.push({
       id: "move-limit",
       title: "Limit how fast moves run",
@@ -151,7 +153,8 @@ export function buildRecommended(h: RecommendedInput): Recommended[] {
             ? "Moves have a network of their own, so a limit only makes them slower."
             : "A limit slows moves down so other traffic on their network keeps room.",
       can: true,
-      choices: speeds.map((s) => ({ value: String(s), label: `${s} MB/s` })),
+      // The usual speeds, offered beside a box for any other (0.3.5 C); the one set now may be none of them.
+      choices: LIMITS.map((s) => ({ value: String(s), label: `${s} MB/s` })),
       choice: String(mb),
       ...cant,
     });
@@ -202,8 +205,9 @@ export function optionsForm(id: Exclude<SettingId, "boot">, on: boolean, choice:
     const b = props(options.bwlimit);
     delete b.migration;
     if (on) {
-      const mb = Number(choice);
-      if (!Number.isInteger(mb) || mb < 1 || mb > 10000) throw new RecommendedError("Pick one of the speeds shown.");
+      // Any whole number of MB/s, typed or picked (0.3.5 C, Rocky: "it should have options, but allow for manual entry").
+      const mb = /^\d{1,5}$/.test(choice) ? Number(choice) : Number.NaN;
+      if (!(mb >= MIN_LIMIT && mb <= MAX_LIMIT)) throw new RecommendedError("Enter a speed from 1 to 10,000 MB/s, in whole MB/s.");
       return { bwlimit: joinProps({ ...b, migration: String(kib(mb)) }) };
     }
     return Object.keys(b).length ? { bwlimit: joinProps(b) } : { delete: "bwlimit" };

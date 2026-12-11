@@ -88,7 +88,11 @@ test("each switch changes only its own part of Proxmox's cluster options", () =>
   assert.deepEqual(optionsForm("move-limit", true, "50", { bwlimit: { restore: "20000" } }, shared), { bwlimit: "restore=20000,migration=51200" });
   assert.deepEqual(optionsForm("move-limit", false, "", { bwlimit: { restore: "20000", migration: "51200" } }, shared), { bwlimit: "restore=20000" });
   assert.deepEqual(optionsForm("move-limit", false, "", { bwlimit: { migration: "51200" } }, shared), { delete: "bwlimit" });
-  assert.throws(() => optionsForm("move-limit", true, "fast", {}, shared), /Pick one of the speeds/);
+  // Typed speeds (0.3.5 C): any whole number from 1 to 10,000 MB/s, stored by Proxmox in KiB/s.
+  assert.deepEqual(optionsForm("move-limit", true, "175", {}, shared), { bwlimit: "migration=179200" });
+  assert.deepEqual(optionsForm("move-limit", true, "1", {}, shared), { bwlimit: "migration=1024" });
+  assert.deepEqual(optionsForm("move-limit", true, "10000", {}, shared), { bwlimit: "migration=10240000" });
+  for (const bad of ["fast", "0", "10001", "17.5", "-5", "1e3", "", " 50"]) assert.throws(() => optionsForm("move-limit", true, bad, {}, shared), /Enter a speed from 1 to 10,000 MB\/s/, bad);
   assert.deepEqual(optionsForm("ha-shutdown", true, "", {}, shared), { ha: "shutdown_policy=migrate" });
   assert.deepEqual(optionsForm("ha-shutdown", false, "", { ha: { shutdown_policy: "migrate" } }, shared), { delete: "ha" });
 });

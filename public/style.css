@@ -330,6 +330,7 @@ summary{cursor:pointer;font-weight:650}
 .setrow .hctext{flex:1;min-width:0}
 .setrow .setwhy{margin-top:4px;color:var(--ink)}
 .setpick{display:block;margin-top:9px;max-width:100%}
+.speedpick{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:9px}.speedbox{display:inline-flex;align-items:center;gap:6px}.speedbox input{width:7.5em;font-variant-numeric:tabular-nums}.speedbox input[aria-invalid=true]{border-color:var(--bad)}.speedpresets{display:inline-flex;flex-wrap:wrap;gap:6px}.speedchip{min-height:32px;padding:4px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface2);color:inherit;font:inherit;font-size:13px;font-variant-numeric:tabular-nums;cursor:pointer}.speedchip.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.speedchip:disabled{opacity:.5;cursor:default}.speedpick .loginerr{flex-basis:100%;margin:0}
 .rec{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;background:var(--warn-bg);vertical-align:1px}
 .rec.ok{background:var(--surface2);color:var(--muted)}
 .sw{flex:none;width:46px;height:26px;margin-top:2px;border-radius:13px;border:0;background:var(--line);position:relative;cursor:pointer;padding:0;transition:background .15s}

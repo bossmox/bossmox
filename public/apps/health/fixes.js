@@ -1,4 +1,5 @@
 /* Fixes offered by the Health check: move a guest's settings, remove leftovers. */
+import { speedField, speedValid } from "../../features/speed-field.js";
 import { esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
@@ -48,10 +49,12 @@ export function drawMoveFix() {
   const limit = my.recommended.find((x) => x.id === "move-limit");
   if (!net || net.on) return dialog(`${head}<p>Moves already have a network of their own, so there's nothing to fix.</p>${close("Close")}`);
   if (!limit?.can && limit?.why) return dialog(`${head}<p>${esc(limit.why)}</p>${close("Close")}`);
-  const speeds = (limit?.choices ?? []).map((c) => `<option value="${esc(c.value)}" ${c.value === f.speed ? "selected" : ""}>${esc(c.label)}</option>`).join("");
+  const presets = (limit?.choices ?? []).map((c) => c.value);
   const limitRow = (line) =>
-    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span> <select id="mfspeed" aria-label="Move speed limit">${speeds}</select></label><p class="meta">${esc(line)}</p>`;
-  const limitChange = f.limitOn && (!limit?.on || limit.choice !== f.speed);
+    `<label class="mfline"><input type="checkbox" id="mflimit" ${f.limitOn ? "checked" : ""}> <span>Limit moves to</span></label>${speedField(f.speed, presets, { input: 'id="mfspeed"', preset: "mfpreset", label: "Move speed limit, in MB/s", disabled: !f.limitOn })}<p class="meta">${esc(line)}</p>`;
+  // A typed speed the server won't take holds the change back, and the box says why.
+  const speedOk = !f.limitOn || speedValid(f.speed);
+  const limitChange = f.limitOn && speedOk && (!limit?.on || limit.choice !== f.speed);
   if (!net.choices?.length) {
     // No second network yet: say what it takes, and offer the limit in the meantime.
     return dialog(`${head}<p>Moves run on the only network the nodes use to check on each other. BossMox can't give moves another one yet, because the nodes don't share a second network.</p>
@@ -67,11 +70,12 @@ export function drawMoveFix() {
     <div class="choices" role="radiogroup" aria-label="Network for moves" style="grid-template-columns:1fr">${net.choices.map((c) => `<button class="choice ${c === chosen ? "on" : ""}" role="radio" aria-checked="${c === chosen}" data-mfnet="${esc(c.value)}"><b>${esc(c.value)}</b><small>${c.storage ? `Also carries ${esc(c.storage.join(", "))}, so a speed limit keeps moves from crowding the disks.` : "Nothing else BossMox knows of uses it."}</small></button>`).join("")}</div>
     ${limitRow(chosen.storage ? "250 MB/s is about 2 Gbps: most of a 10 Gb link stays free for the disks, and a 16 GB VM still moves in about a minute." : "Not needed on a network of its own. It only makes moves slower.")}
     <p><b>What changes:</b> ${esc(changes.join(", and "))}. This is for the whole cluster, from BossMox and Proxmox alike. BossMox then moves up to 3 at a time. Moves already running finish where they are.</p>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1">Make the change</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-mfgo="1" ${speedOk ? "" : "disabled"}>Make the change</button></div>`);
 }
 
 export async function applyMoveFix() {
   const f = my.moveFix;
+  if (f.limitOn && !speedValid(f.speed)) return drawMoveFix();
   const net = my.recommended.find((x) => x.id === "move-network");
   const limit = my.recommended.find((x) => x.id === "move-limit");
   const steps = [];
@@ -265,6 +269,10 @@ onChange((e) => {
     return drawLeftover();
   }
   return NEXT;
+});
+onClick("mfpreset", (d) => {
+  my.moveFix.speed = d.mfpreset;
+  drawMoveFix();
 });
 onChange((e) => {
   if (e.target.id === "mflimit" || e.target.id === "mfspeed") {
