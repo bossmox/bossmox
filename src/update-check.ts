@@ -95,6 +95,29 @@ export function newerRelease(current: string, release: { tag_name?: unknown; htm
   return { version: `${tag}, patched ${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)} UTC`, url };
 }
 
+/** Said when GitHub's answer isn't in the form BossMox reads (0.3.6 patch 1). */
+export const ODD_ANSWER = "GitHub's answer about the latest release wasn't in the form BossMox reads";
+
+/**
+ * Why GitHub's answer can't be read, or null when it can. A name, link or build label that isn't in the form BossMox
+ * reads would otherwise be passed over as "nothing newer", and a change at GitHub would quietly say "up to date"
+ * forever (0.3.6 patch 1). A draft or pre-release flag isn't odd: newerRelease passes those over on purpose.
+ */
+export function oddAnswer(release: unknown): string | null {
+  if (!release || typeof release !== "object") return ODD_ANSWER;
+  const r = release as { tag_name?: unknown; html_url?: unknown; assets?: unknown };
+  if (typeof r.tag_name !== "string" || !/^v\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9]{1,16})?$/.test(r.tag_name)) return ODD_ANSWER;
+  if (typeof r.html_url !== "string" || !ownReleasePage(r.html_url)) return ODD_ANSWER;
+  // Releases before 0.3.6 have no label, so an empty one is fine; a label in another form is not.
+  const assets = Array.isArray(r.assets) ? (r.assets as { name?: unknown; label?: unknown }[]) : [];
+  const label = assets.find((a) => a?.name === "bossmox.tgz")?.label;
+  if (typeof label !== "string" || label === "") return null;
+  // A label in the right form must name a build of this very release, with a real stamp (0.3.6 patch 1 review, M1).
+  const build = releaseBuild(r);
+  if (!build?.startsWith(`${r.tag_name.slice(1)}.`) || buildStamp(build) === null) return ODD_ANSWER;
+  return null;
+}
+
 /** A link to one of this project's release pages, read as a URL, so ".." can't climb out of it. */
 function ownReleasePage(link: string): boolean {
   try {
@@ -130,7 +153,10 @@ export class UpdateChecker {
         signal: AbortSignal.timeout(15000),
       });
       if (!res.ok) throw new CheckError(res.status === 403 || res.status === 429 ? "GitHub asked BossMox to slow down" : `GitHub answered ${res.status}`);
-      const available = newerRelease(this.current, (await res.json()) as Record<string, unknown>);
+      const body = (await res.json()) as Record<string, unknown>;
+      const odd = oddAnswer(body);
+      if (odd) throw new CheckError(odd);
+      const available = newerRelease(this.current, body);
       if (this.state.on) this.state = { on: true, checkedAt: Date.now(), available, failed: null };
     } catch (err) {
       const why = err instanceof CheckError ? err.message : "BossMox couldn't reach GitHub";

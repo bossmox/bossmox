@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newerRelease, RELEASES_API, UpdateChecker, versionNumbers } from "../src/update-check.js";
+import { newerRelease, ODD_ANSWER, oddAnswer, RELEASES_API, UpdateChecker, versionNumbers } from "../src/update-check.js";
 
 const rel = (tag: string, extra: Record<string, unknown> = {}) => ({ tag_name: tag, html_url: `https://github.com/bossmox/bossmox/releases/tag/${tag}`, ...extra });
 const running = "0.1.0-preview.20261109.b55906c";
@@ -141,4 +141,53 @@ test("the full release outranks a preview of the same numbers; links are made fr
   assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel(`v0.3.7-${"a".repeat(17)}`)), null, "a label of 17");
   assert.equal(newerRelease("0.3.6-preview.20261212.1530.abc1234", rel("v0.3.12345")), null, "a number of 5 digits");
   for (const t of ["v0.1.0-preview", "v0.1.10-preview", "v0.3.5-preview", "v1.0.0", "v0.4.0-rc1"]) assert.ok(newerRelease("0.0.9-preview.20261109.abc1234", rel(t)), t);
+});
+
+test("an answer BossMox can't read says so, instead of a quiet up to date (0.3.6 patch 1)", async () => {
+  const mine = "0.3.6-preview.20261211.2033.6b1cddc";
+  const label = (l: unknown) =>
+    rel("v0.3.6-preview", {
+      assets: [
+        { name: "bossmox.tgz.sha256", label: "" },
+        { name: "bossmox.tgz", label: l },
+      ],
+    });
+  const odd = [
+    null,
+    "text",
+    { html_url: "https://github.com/bossmox/bossmox/releases/tag/v0.3.6-preview" },
+    rel("0.3.6-preview"),
+    rel("v0.3.6-preview — run this"),
+    { tag_name: "v0.3.6-preview", html_url: "https://github.com/bossmox/bossmox/r/v0.3.6-preview" },
+    { tag_name: "v0.3.6-preview" },
+    label("bossmox.tgz 0.3.6-preview.20261213.0910.def5678"),
+    label("bossmox.tgz (0.3.5-preview.20261213.0910.def5678)"),
+    label("bossmox.tgz (0.3.6.20261213.0910.def5678)"),
+    label("bossmox.tgz (0.3.6-preview.20261213.0910.XYZ)"),
+    label("bossmox.tgz (0.3.6-preview.20261231.2400.def5678)"),
+    label("bossmox.tgz (0.3.6-preview)"),
+  ];
+  for (const body of odd) {
+    assert.equal(oddAnswer(body), ODD_ANSWER, JSON.stringify(body));
+    const s = await new UpdateChecker(mine, true, answer(200, body)).check();
+    assert.equal(s.failed, ODD_ANSWER, JSON.stringify(body));
+    assert.equal(s.available, null);
+  }
+  // Read normally: an older release with no label, a labelled one, an empty or missing label, a draft flag.
+  for (const body of [
+    rel("v0.3.5-preview"),
+    label("bossmox.tgz (0.3.6-preview.20261213.0910.def5678)"),
+    label(""),
+    label(null),
+    rel("v0.3.6-preview", { assets: [] }),
+    rel("v0.3.6-preview", { assets: "x" }),
+    rel("v0.3.6-preview", { assets: { name: "bossmox.tgz", label: "odd" } }),
+    rel("v0.3.7-preview", { draft: true }),
+  ]) {
+    assert.equal(oddAnswer(body), null, JSON.stringify(body));
+    assert.equal((await new UpdateChecker(mine, true, answer(200, body)).check()).failed, null, JSON.stringify(body));
+  }
+  // The patch itself is still offered through a full check.
+  const s = await new UpdateChecker(mine, true, answer(200, label("bossmox.tgz (0.3.6-preview.20261213.0910.def5678)"))).check();
+  assert.equal(s.available?.version, "0.3.6-preview, patched 2026-12-13 09:10 UTC");
 });
