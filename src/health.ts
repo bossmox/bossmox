@@ -8,6 +8,7 @@ import { KIND_NAMES, type AlertsView } from "./alerts.js";
 import type { NetCheck } from "./cluster-net.js";
 import type { StorageMap } from "./storage-map.js";
 import { lifeOf, longDate } from "./lifecycle.js";
+import { ODD_ANSWER } from "./update-check.js";
 
 /**
  * "off" is a check the person turned off: never counted as passed, and it says how to turn it back on. "tip" is best
@@ -645,6 +646,16 @@ export function buildHealth(h: HealthInput): Check[] {
       status: "warn",
       title: `BossMox ${u.available.version} is available`,
       detail: `This is ${u.running}. Updating takes one command on a Proxmox node, and your settings stay.`,
+      fix: { kind: "bossmox-update", label: "How to update" },
+    });
+  else if (u?.failed === ODD_ANSWER)
+    // BossMox reached GitHub, so retrying or turning the check off isn't the fix (0.3.6 patch 1 review, M2).
+    add({
+      id: "bossmox-version",
+      group: "BossMox",
+      status: "warn",
+      title: "BossMox couldn't check for updates",
+      detail: `BossMox reached GitHub, but couldn't read its answer about the latest release, so a newer version may be out. This is ${u.running}. Updating takes one command on a Proxmox node, and your settings stay.`,
       fix: { kind: "bossmox-update", label: "How to update" },
     });
   else if (u?.failed)

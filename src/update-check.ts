@@ -111,7 +111,10 @@ export function oddAnswer(release: unknown): string | null {
   // Releases before 0.3.6 have no label, so an empty one is fine; a label in another form is not.
   const assets = Array.isArray(r.assets) ? (r.assets as { name?: unknown; label?: unknown }[]) : [];
   const label = assets.find((a) => a?.name === "bossmox.tgz")?.label;
-  if (typeof label === "string" && label !== "" && !releaseBuild(r)) return ODD_ANSWER;
+  if (typeof label !== "string" || label === "") return null;
+  // A label in the right form must name a build of this very release, with a real stamp (0.3.6 patch 1 review, M1).
+  const build = releaseBuild(r);
+  if (!build?.startsWith(`${r.tag_name.slice(1)}.`) || buildStamp(build) === null) return ODD_ANSWER;
   return null;
 }
 

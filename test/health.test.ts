@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ODD_ANSWER } from "../src/update-check.js";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { buildHealth, type HealthInput } from "../src/health.js";
@@ -122,6 +123,12 @@ test("the BossMox version check: newer available, up to date, couldn't check, an
   assert.equal(v({ ...u, available: { version: "0.1.1-preview" } })!.fix!.kind, "bossmox-update");
   assert.equal(v(u)!.status, "ok");
   assert.equal(v({ ...u, failed: "BossMox couldn't reach GitHub" })!.status, "warn");
+  assert.equal(v({ ...u, failed: "BossMox couldn't reach GitHub" })!.fix!.kind, "update-check");
+  const odd = v({ ...u, failed: ODD_ANSWER })!;
+  assert.equal(odd.status, "warn", "an answer BossMox can't read (0.3.6 patch 1)");
+  assert.equal(odd.fix!.kind, "bossmox-update", "offers How to update, not turning the check off");
+  assert.match(odd.detail, /reached GitHub, but couldn't read/);
+  assert.doesNotMatch(odd.detail, /can't reach the internet/);
   const off = v({ ...u, on: false, checkedAt: null })!;
   assert.equal(off.status, "off", "never counted as passed");
   assert.equal(off.fix!.kind, "update-check");

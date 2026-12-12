@@ -25,5 +25,5 @@ A build says what it is in `VERSION`, for example `0.3.5-preview.20261211.335c5a
 - The stamp orders builds by when they were built, not by what's in them: a rebuild of the same commit, uploaded as a patch, is offered as one. Patch only with a real fix.
 - The files are replaced one at a time: until a patch upload ends, installs and updates from the latest release fail on the checksum (safely). If it stops part-way, run it again.
 - The VM console's Version line is five characters longer; it still fits a 1280-wide console.
-- An answer from GitHub whose name, link or build label isn't in the form above shows as "BossMox couldn't check for updates" in Health check, not as up to date, so a change at GitHub can't hide releases quietly (0.3.6 patch 1).
+- An answer from GitHub whose name, link or build label isn't in the form above shows as "BossMox couldn't check for updates" in Health check (with How to update, since BossMox did reach GitHub), not as up to date; a label must name a build of its own release with a real stamp, so a change at GitHub can't hide releases quietly (0.3.6 patch 1).
 - Rejected: a fourth number (not a valid npm version, and old installs ignore it); a separate `VERSION` download on every check (one more request to GitHub for what the label already carries).

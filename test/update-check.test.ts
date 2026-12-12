@@ -161,6 +161,11 @@ test("an answer BossMox can't read says so, instead of a quiet up to date (0.3.6
     { tag_name: "v0.3.6-preview", html_url: "https://github.com/bossmox/bossmox/r/v0.3.6-preview" },
     { tag_name: "v0.3.6-preview" },
     label("bossmox.tgz 0.3.6-preview.20261213.0910.def5678"),
+    label("bossmox.tgz (0.3.5-preview.20261213.0910.def5678)"),
+    label("bossmox.tgz (0.3.6.20261213.0910.def5678)"),
+    label("bossmox.tgz (0.3.6-preview.20261213.0910.XYZ)"),
+    label("bossmox.tgz (0.3.6-preview.20261231.2400.def5678)"),
+    label("bossmox.tgz (0.3.6-preview)"),
   ];
   for (const body of odd) {
     assert.equal(oddAnswer(body), ODD_ANSWER, JSON.stringify(body));
@@ -175,6 +180,8 @@ test("an answer BossMox can't read says so, instead of a quiet up to date (0.3.6
     label(""),
     label(null),
     rel("v0.3.6-preview", { assets: [] }),
+    rel("v0.3.6-preview", { assets: "x" }),
+    rel("v0.3.6-preview", { assets: { name: "bossmox.tgz", label: "odd" } }),
     rel("v0.3.7-preview", { draft: true }),
   ]) {
     assert.equal(oddAnswer(body), null, JSON.stringify(body));
