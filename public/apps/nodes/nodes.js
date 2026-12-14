@@ -252,7 +252,7 @@ export function renderServerDetail() {
 onClick("nodeguests", (d) => {
   const guests = (cluster()?.vms ?? []).filter((v) => v.node === d.nodeguests && !v.template);
   if (!guests.length) return dialog(`<h3>No guests on ${esc(d.nodeguests)}</h3><p>There's nothing on this node to start or stop.</p>${closeRow}`);
-  dialog(`<h3>All ${guests.length} guests on ${esc(d.nodeguests)}</h3><p>Pick what to do with every one of them. They go in their start order, and each is listed as it's done.</p>
+  dialog(`<h3>${guests.length === 1 ? "The 1 guest" : `All ${guests.length} guests`} on ${esc(d.nodeguests)}</h3><p>Pick what to do with every one of them. They go in their start order, and each is listed as it's done.</p>
     <div class="pickacts">${Object.entries(SEVERAL_WORDS)
       .map(([k, w]) => `<button class="btn" data-nodeguestsdo="${k}:${esc(d.nodeguests)}">${w.verb} all</button>`)
       .join("")}</div>${closeRow}`);

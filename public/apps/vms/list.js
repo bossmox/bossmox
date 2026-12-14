@@ -94,6 +94,7 @@ export function renderList() {
 
 /* Several at once (ADR 0055): Select turns the list into tick boxes, and the bar acts on every ticked guest. */
 function drawPickBar(list) {
+  document.querySelector(".vms")?.classList.toggle("picking", Boolean(my.picking));
   const bar = $("#vmbar");
   const button = $("#vmselect");
   if (button) button.textContent = my.picking ? "Done" : "Select";
