@@ -317,7 +317,7 @@ function overview(session: Session): Promise<Loaded> {
 
 /** Frame 3 (ADR 0055): one power action on several guests. Reads the guests fresh, not from the page's cache. */
 const several = createSeveral({
-  guests: async (session) => (await loadOverview(session.ticket)).vms.map((v) => ({ ...v, type: v.type === "lxc" ? ("lxc" as const) : ("qemu" as const) })),
+  guests: async (session) => (await loadOverview(session.ticket)).vms.map((v) => ({ ...v, type: v.type === "lxc" ? ("lxc" as const) : ("qemu" as const), startOrder: v.settings?.startOrder ?? null })),
   post: (path, who, form) => pve.post<string>(path, who, form),
   finishTask: (node, upid, who, seconds) => finishTask(node, upid, who, seconds),
   busy: () => jobs.busy() ?? clusterChanging(),

@@ -10,6 +10,7 @@ import { onAhead } from "../../core/ahead.js";
 import { loadCpuTypes, loadWaiting } from "./settings.js";
 import { checkSnapshots } from "./lifecycle.js";
 import { listen, onSignOut } from "../../core/bus.js";
+import { askSeveral, loadSeveral, SEVERAL_WORDS, severalLine } from "../../features/several.js";
 
 /* VMs and Containers */
 export const selected = () => cluster()?.vms.find((v) => v.id === my.sel) ?? null;
@@ -34,8 +35,9 @@ export function vmsShell() {
     <select class="search" id="vmsort" aria-label="Sort by">${GUEST_SORTS.map(([k, l]) => `<option value="${k}" ${k === my.vmSort ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="pair"><select class="search" id="vmnode" aria-label="Show VMs and containers on"></select>
     <select class="search" id="vmtype" aria-label="Show which type">${GUEST_TYPES.map(([k, l]) => `<option value="${k}" ${k === my.vmType ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="seg" id="seg"></div></div>
-    <div id="vmlist"></div></aside><div id="vmdetail"></div></div>`;
+    <div class="segrow"><div class="seg" id="seg"></div><button class="btn small" data-vmselect="1" id="vmselect">${my.picking ? "Done" : "Select"}</button></div></div>
+    <div id="severalline">${severalLine()}</div>
+    <div id="vmlist"></div><div id="vmbar"></div></aside><div id="vmdetail"></div></div>`;
 }
 
 export const shownList = () => guestList(cluster()?.vms ?? [], { q: my.q, node: my.vmNode, state: my.filter, type: my.vmType, sort: my.vmSort });
@@ -75,17 +77,65 @@ export function renderList() {
   $("#vmnode").innerHTML = `<option value="">Every node</option>${names.map((n) => `<option value="${esc(n)}" ${n === my.vmNode ? "selected" : ""}>On ${esc(n)}</option>`).join("")}`;
   const list = shownList();
   const what = { all: "VMs or containers", qemu: "VMs", lxc: "containers" }[my.vmType];
+  const picked = my.picked ?? new Set();
   $("#vmlist").innerHTML = list.length
     ? list
-        .map(
-          (v) => `<button class="row guest ${v.id === my.sel ? "on" : ""}" data-pick="${v.id}">
+        .map((v) =>
+          my.picking
+            ? `<button class="row guest pickrow ${picked.has(v.id) ? "picked" : ""}" data-pickone="${v.id}" aria-pressed="${picked.has(v.id)}">
+      <span class="tick" aria-hidden="true"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`
+            : `<button class="row guest ${v.id === my.sel ? "on" : ""}" data-pick="${v.id}">
       <span class="dot ${dotClass(v)}"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`,
         )
         .join("")
     : `<p class="empty">No ${what} match${my.vmNode ? ` on ${esc(my.vmNode)}` : ""}. Try a different word or filter.</p>`;
+  drawPickBar(list);
 }
 
+/* Several at once (ADR 0055): Select turns the list into tick boxes, and the bar acts on every ticked guest. */
+function drawPickBar(list) {
+  const bar = $("#vmbar");
+  const button = $("#vmselect");
+  if (button) button.textContent = my.picking ? "Done" : "Select";
+  if (!bar) return;
+  if (!my.picking) {
+    bar.innerHTML = "";
+    return;
+  }
+  const n = pickedGuests().length;
+  const allShown = list.length > 0 && list.every((v) => my.picked?.has(v.id));
+  bar.innerHTML = `<div class="pickbar"><span>${n ? `${n} selected` : "Tick the guests to act on"}</span><button class="btn small" data-pickall="${allShown ? "none" : "all"}">${allShown ? "Clear" : "All shown"}</button>
+    <div class="pickacts">${Object.entries(SEVERAL_WORDS)
+      .map(([k, w]) => `<button class="btn small" data-several="${k}" ${n ? "" : "disabled"}>${w.verb}</button>`)
+      .join("")}</div></div>`;
+}
+const pickedGuests = () => (cluster()?.vms ?? []).filter((v) => my.picked?.has(v.id) && !v.template);
+
 /* Buttons and fields this module answers (ADR 0046). */
+onClick("vmselect", () => {
+  my.picking = !my.picking;
+  my.picked = new Set();
+  renderList();
+});
+onClick("pickone", (d) => {
+  const id = +d.pickone;
+  my.picked ??= new Set();
+  if (my.picked.has(id)) my.picked.delete(id);
+  else my.picked.add(id);
+  renderList();
+});
+onClick("pickall", (d) => {
+  my.picked = new Set(d.pickall === "all" ? shownList().filter((v) => !v.template).map((v) => v.id) : []);
+  renderList();
+});
+onClick("several", (d) => {
+  const guests = pickedGuests();
+  if (guests.length) askSeveral(d.several, guests, guests[0].node);
+});
+listen("several-changed", () => {
+  const line = $("#severalline");
+  if (line) line.innerHTML = severalLine();
+});
 onClick("vm", (d) => {
   if (d.vm) {
     my.sel = +d.vm;
@@ -176,7 +226,7 @@ onRefresh(() => {
   if (my.tab !== "settings") renderDetail();
 });
 onAhead(30, async ({ first }) => {
-  if (first) await loadCpuTypes(onlineNodes()[0]);
+  if (first) await Promise.all([loadCpuTypes(onlineNodes()[0]), loadSeveral()]);
 });
 onAhead(90, async ({ first, current }) => {
   if (!first && !isOpen("vms")) return;
@@ -192,6 +242,8 @@ listen("usage-range", () => {
 });
 onSignOut(() => {
   my.sel = null;
+  my.picking = false;
+  my.picked = new Set();
   my.waiting = {};
   my.addresses = {};
   my.snapSupport = null;

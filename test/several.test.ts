@@ -88,3 +88,28 @@ test("the job is shown to whoever started it and to root only", async () => {
   assert.equal(several.current({ username: "other@pve" } as Session), null);
   assert.ok(several.current({ username: "root@pam" } as Session));
 });
+
+test("start order is kept: lowest first going up, unordered guests last; reversed going down", async () => {
+  const ordered = [
+    { id: 201, node: "n1", type: "qemu" as const, name: "app", running: false, startOrder: 2 },
+    { id: 202, node: "n1", type: "qemu" as const, name: "db", running: false, startOrder: 1 },
+    { id: 203, node: "n1", type: "qemu" as const, name: "misc", running: false },
+  ];
+  const run = async (what: string, running: boolean) => {
+    const posted: string[] = [];
+    const several = createSeveral({
+      guests: async () => ordered.map((g) => ({ ...g, running })),
+      post: async (path) => {
+        posted.push(path.split("/")[4] ?? "");
+        return path;
+      },
+      finishTask: async () => {},
+      busy: () => null,
+      now: () => 1,
+    });
+    await done(await several.start(who, what, [201, 202, 203], 3));
+    return posted;
+  };
+  assert.deepEqual(await run("start", false), ["202", "201", "203"]);
+  assert.deepEqual(await run("shutdown", true), ["203", "201", "202"]);
+});

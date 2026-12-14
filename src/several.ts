@@ -19,6 +19,8 @@ interface GuestNow {
   paused?: boolean;
   hibernated?: boolean;
   template?: boolean;
+  /** Proxmox's start order (Settings → Start order), if set. */
+  startOrder?: number | null;
 }
 
 /** What each action needs a guest to be, and how long Proxmox's task may take. */
@@ -117,13 +119,25 @@ export function createSeveral(deps: SeveralDeps) {
       });
       const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
       job = mine;
-      const queue = guests.filter((g) => g.state === "waiting");
-      const worker = async () => {
-        for (let g = queue.shift(); g; g = queue.shift()) await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
-      };
-      void Promise.all(Array.from({ length: AT_ONCE }, worker)).then(() => {
+      // Start order as Proxmox keeps it: a guest without one counts as last. Lowest first going up, highest first going
+      // down (so unordered guests go down first). One order at a time, a few guests of the same order at once.
+      const down = what === "shutdown" || what === "suspend" || what === "hibernate";
+      const groups = new Map<number, SeveralGuest[]>();
+      for (const g of guests.filter((x) => x.state === "waiting")) {
+        const key = seen.get(g.id)?.startOrder ?? Number.POSITIVE_INFINITY;
+        groups.set(key, [...(groups.get(key) ?? []), g]);
+      }
+      const order = [...groups.keys()].sort((a, b) => (down ? b - a : a - b));
+      void (async () => {
+        for (const key of order) {
+          const queue = [...(groups.get(key) ?? [])];
+          const worker = async () => {
+            for (let g = queue.shift(); g; g = queue.shift()) await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
+          };
+          await Promise.all(Array.from({ length: AT_ONCE }, worker));
+        }
         mine.finished = deps.now();
-      });
+      })();
       return mine;
     },
   };
