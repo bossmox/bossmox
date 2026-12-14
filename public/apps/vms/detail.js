@@ -92,6 +92,7 @@ const TAB = {
           : ""
       }
       ${v.type === "qemu" ? cloudInitSection(v, lock) : ""}
+      ${v.type === "qemu" && v.bootOrder ? bootSection(v, lock) : ""}
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (
@@ -144,6 +145,18 @@ function snapshotAdvice(v) {
     return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.${move.length ? " Moving the disk to storage that can take them makes snapshots work." : ""}</div>${buttons}</div>`;
   }
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
+}
+
+/* Boot order (0.3.7): what the VM tries to start from, in order. */
+export const bootWords = (v, slot) => {
+  const d = v.bootOrder.devices.find((x) => x.slot === slot);
+  const what = { disk: "disk", disc: "disc drive", network: "network card (PXE)", device: "passed-through device" }[d?.kind] ?? "device";
+  return `${slot}, ${what}`;
+};
+function bootSection(v, lock) {
+  const b = v.bootOrder;
+  const list = b.order === null ? "Proxmox's old default: the first disk, then a disc, then the network" : b.order.length ? b.order.map((s) => bootWords(v, s)).join(", then ") : "Nothing is ticked";
+  return `<div class="hwhead"><h3>Starts from</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, use Boot menu.</small></div></div>`;
 }
 
 /* Cloud-init (0.3.7): what the VM's cloud-init drive hands the system inside on its next start. */

@@ -449,3 +449,32 @@ export function removeCloudInitForm(config: Config, confirm: unknown): Record<st
   if (confirm !== drive) throw new HardwareError("That wasn't confirmed.");
   return { delete: drive };
 }
+
+/*
+ * Boot order (0.3.7): which of a VM's disks, disc drives and network cards it tries, in order. Proxmox keeps it as
+ * `boot: order=scsi0;ide2;net0`. Older VMs have the legacy letters form (`boot: cdn`); saving replaces it.
+ */
+const BOOTABLE = /^((scsi|virtio|sata|ide)\d+|net\d+|hostpci\d+|usb\d+)$/;
+
+export function readBootOrder(config: Config) {
+  const ci = cloudInitDrive(config);
+  const devices = Object.keys(config)
+    .filter((k) => BOOTABLE.test(k) && k !== ci && String(config[k]) !== "none")
+    .map((slot) => {
+      const value = String(config[slot]);
+      const kind = slot.startsWith("net") ? "network" : slot.startsWith("hostpci") || slot.startsWith("usb") ? "device" : value.includes("media=cdrom") ? "disc" : "disk";
+      return { slot, kind };
+    })
+    .sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }));
+  const raw = String(config.boot ?? "");
+  const listed = /(^|,)order=/.test(raw) ? (part(raw, "order") ?? "").split(";").filter(Boolean) : null;
+  return { order: listed ? listed.filter((s) => devices.some((d) => d.slot === s)) : null, devices };
+}
+
+export function bootOrderForm(config: Config, order: unknown): Record<string, string> {
+  if (!Array.isArray(order) || !order.length) throw new HardwareError("Pick at least one thing to start from.");
+  if (order.length > 32 || new Set(order).size !== order.length) throw new HardwareError("That request isn't valid.");
+  const { devices } = readBootOrder(config);
+  for (const s of order) if (typeof s !== "string" || !devices.some((d) => d.slot === s)) throw new HardwareError("That isn't on this VM any more. Check again.");
+  return { boot: `order=${order.join(";")}` };
+}

@@ -6,7 +6,7 @@ import { runAction } from "../../core/tasks.js";
 import { cluster, refresh } from "../../core/live.js";
 import { bridgeOptions, guestBody, planFor, poolOption, storageOptions } from "../../features/forms.js";
 import { selected } from "./list.js";
-import { renderDetail } from "./detail.js";
+import { bootWords, renderDetail } from "./detail.js";
 
 import { NEXT, onChange, onClick } from "../../core/events.js";
 import { signal } from "../../core/api.js";
@@ -403,3 +403,38 @@ onChange((e) => {
   const row = e.target.closest("[data-cicard]");
   for (const el of row.querySelectorAll("[data-ciaddr],[data-cigw]")) el.disabled = e.target.value !== "fixed";
 });
+
+/* Boot order (0.3.7): tick what it may start from and put it in order. */
+function askBootOrder() {
+  const v = selected();
+  const b = v.bootOrder;
+  const ticked = b.order ?? [];
+  const rows = [...ticked, ...b.devices.map((d) => d.slot).filter((s) => !ticked.includes(s))];
+  dialog(`<h3>What ${esc(v.name)} starts from</h3><p>It tries the ticked ones from the top down and starts from the first that works.</p><p class="loginerr" id="formerr" hidden></p>
+    <div class="bootlist" id="bootlist">${rows.map((s) => bootRow(v, s, ticked.includes(s))).join("")}</div>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-bootgo="1">Save order</button></div>`);
+}
+const bootRow = (v, slot, on) =>
+  `<div class="bootrow" data-bootslot="${esc(slot)}"><label class="createcheck"><input type="checkbox" ${on ? "checked" : ""}> ${esc(bootWords(v, slot))}</label>
+    <span class="bootmove"><button class="btn small" data-bootup="${esc(slot)}" aria-label="Move ${esc(slot)} up">↑</button><button class="btn small" data-bootdown="${esc(slot)}" aria-label="Move ${esc(slot)} down">↓</button></span></div>`;
+
+function moveBoot(slot, by) {
+  const row = document.querySelector(`[data-bootslot="${CSS.escape(slot)}"]`);
+  const other = by < 0 ? row?.previousElementSibling : row?.nextElementSibling;
+  if (!row || !other) return;
+  if (by < 0) other.before(row);
+  else other.after(row);
+  row.querySelector(`[data-boot${by < 0 ? "up" : "down"}]`)?.focus();
+}
+
+function saveBootOrder() {
+  const v = selected();
+  const order = [...document.querySelectorAll("#bootlist [data-bootslot]")].filter((r) => r.querySelector("input").checked).map((r) => r.dataset.bootslot);
+  if (!order.length) return formError("Tick at least one thing to start from.");
+  runAction("boot-order", v.node, `Saving what ${v.name} starts from`, { ...guestBody(v), order }, after);
+}
+
+onClick("bootedit", () => askBootOrder());
+onClick("bootup", (d) => moveBoot(d.bootup, -1));
+onClick("bootdown", (d) => moveBoot(d.bootdown, 1));
+onClick("bootgo", () => saveBootOrder());

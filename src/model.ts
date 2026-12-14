@@ -1,6 +1,6 @@
 import { advancedValues } from "./guest-advanced.js";
 import { readSettings } from "./guest-settings.js";
-import { readDisks, readCloudInit, readDevices, readNics } from "./hardware.js";
+import { readDisks, readBootOrder, readCloudInit, readDevices, readNics } from "./hardware.js";
 /** Turns raw Proxmox answers into the plain-language view the screens use. */
 
 export interface RawResource {
@@ -174,6 +174,7 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         passthrough: config && r.type !== "lxc" ? readDevices(config) : [],
         // Cloud-init (0.3.7): the setup its cloud-init drive hands the system inside. The password shows only as set.
         cloudinit: config && r.type !== "lxc" ? readCloudInit(config) : { drive: null },
+        bootOrder: config && r.type !== "lxc" ? readBootOrder(config) : null,
         agent: String(config?.agent ?? "").startsWith("1") || /enabled=1/.test(String(config?.agent ?? "")),
         startsAtBoot: config?.onboot === 1,
         // HA's state when HA manages it (ADR 0036), and a lock such as a half-finished move.
