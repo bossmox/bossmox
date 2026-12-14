@@ -127,6 +127,10 @@ export function checkField(field: SchemaField, value: unknown, label: string): s
     const checked = checkPlain(part, v, `${label} (${key})`, true);
     out.push(part.default_key ? checked : `${key}=${checked}`);
   }
+  for (const [key, part] of Object.entries(field.parts)) {
+    const missing = !Object.hasOwn(given, key) || given[key] === "" || given[key] === null || given[key] === undefined;
+    if (part.alias === undefined && !part.optional && part.default === undefined && missing) fail(`${label} needs ${key}.`);
+  }
   // The part written without its key has to come first.
   out.sort((a, b) => Number(a.includes("=")) - Number(b.includes("=")));
   return out.join(",");

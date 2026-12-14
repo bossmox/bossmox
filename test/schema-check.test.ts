@@ -38,6 +38,8 @@ test("a packed value is written from its parts, and a part can't smuggle another
   assert.throws(() => checkField(audio, { device: "ich9-intel-hda,driver=spice" }, "audio0"), SchemaError);
   assert.throws(() => checkField(audio, { device: "ich9-intel-hda", nope: "1" }, "audio0"), /no part called nope/);
   assert.throws(() => checkField(audio, "device=ich9-intel-hda", "audio0"), /isn't valid/);
+  // A part Proxmox requires can't be left out when the others are set.
+  assert.throws(() => checkField(audio, { driver: "spice" }, "audio0"), /needs device/);
   // A free-text part (Proxmox's own all carry a pattern or format today) still can't start another part.
   const loose: SchemaField = { description: "", type: "string", parts: { label: { description: "", type: "string" }, mode: { description: "", type: "string", optional: 1 } } };
   assert.equal(checkField(loose, { label: "a b" }, "loose"), "label=a b");
