@@ -1146,11 +1146,19 @@ export function createJobs(ctx: JobsContext) {
         // Planned with the guests HA moves at the restart, so their room on HA's node is kept; only BossMox's own are moved (review M2).
         const all = await planEvacuation(t(), node, [...ids, ...haLater], undefined, {}, [], keep, haLater.length > 0);
         if (all.problems.length) throw new Error(all.problems.join(" "));
-        const plan = { ...all, moves: all.moves.filter((m) => ids.includes(m.id) && !m.byHa) };
+        const own = (p: MovePlan, left: number[]) => ({ ...p, moves: p.moves.filter((m) => left.includes(m.id) && !m.byHa) });
+        const plan = own(all, ids);
+        // The move loop plans again before each batch: that plan counts HA's guests too, or the room is lost (round 2 H1).
+        const runMoves: MoveDeps = haLater.length
+          ? {
+              ...moves,
+              plan: async (from, left, only, pending) => own(await planEvacuation(t(), from, [...left, ...haLater.filter((h) => !left.includes(h))], only, pending, [], keep, true), left),
+            }
+          : moves;
         // BossMox's own VM leaves last, as in Empty this node (ADR 0045, A7): while it switches over, nothing else is
         // being followed. Settings that can't be read keep the plan's order; the run's plan already refused those (R12).
         const self = await selfGuest(t(), node, plan.moves).catch(() => null);
-        await runMoveOff(moveRecord, moves, node, session.username, plan.moves, await batchFor(t()), self?.id, arrived);
+        await runMoveOff(moveRecord, runMoves, node, session.username, plan.moves, await batchFor(t()), self?.id, arrived);
         // Where each one is now, read from Proxmox: one may already have gone, moved home to another node earlier in the run.
         const where = await moves.where();
         const went = Object.fromEntries(ids.filter((id) => where.has(id) && where.get(id) !== node).map((id) => [id, where.get(id) as string]));

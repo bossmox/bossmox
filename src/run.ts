@@ -426,6 +426,7 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             await step(run, deps, node, "restarting", async () => {
               await moveLate(run, deps, node, "restarted");
               // HA moves these at the restart only under its Migrate policy, so it's read again right before (0.3.6 patch 3).
+              // Only here, not on the upgrade path: plans leave guests to HA only for update and restart runs (round 2 M2).
               if (leftToHa(node).length) {
                 const why = await deps.haWillMove(node.name, leftToHa(node));
                 if (why) throw new Error(why);

@@ -393,6 +393,11 @@ export function planMoves(from: string, guests: GuestNeed[], nodes: NodeRoom[], 
       unplaced.push({ id: g.id, why: problems[problems.length - 1] as string, ...(busyOnly && reasons.length ? { busyOnly: true } : {}) });
       continue;
     }
+    // HA picks among a tie, so its guest's room is kept on each of them (round 2 L4); shared storage only, so no disks.
+    for (const n of byHa ? others.filter((o) => byHa.includes(o.name) && o !== best) : []) {
+      n.memUsed += g.mem;
+      n.cpuLoad += g.cpuLoad;
+    }
     best.memUsed += g.mem;
     best.cpuLoad += g.cpuLoad;
     for (const d of g.localDisks) {

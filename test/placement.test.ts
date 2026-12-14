@@ -394,3 +394,10 @@ test("planMoves: on a tie HA picks, so the move names every node it may go to (p
   const tie = planMoves("n1", [guest(100, "bossmox", 2, { haNext: ["n2", "n3"] })], [node("n1", 64, 10), node("n2", 64, 10), node("n3", 64, 20)]);
   assert.deepEqual(tie.moves[0]?.haTo, ["n2", "n3"]);
 });
+
+test("planMoves: HA's guest keeps room on every tied node, so BossMox's own can't fill the one HA picks (round 2 L4)", () => {
+  const nodes = [node("n1", 64, 10), node("n2", 64, 10), node("n3", 64, 10)];
+  const p = planMoves("n1", [guest(100, "bossmox", 30, { haNext: ["n2", "n3"] }), guest(1, "web", 20)], nodes);
+  assert.equal(p.moves.length, 0, "with 30 GB kept on both, 20 GB more fits on neither");
+  assert.match(p.problems[0] ?? "", /web/);
+});
