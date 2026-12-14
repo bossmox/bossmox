@@ -16,6 +16,8 @@ export interface ObjectField {
   help?: string;
   /** For a list of per-node entries: where the page can offer the node's own devices to pick from. */
   pickFrom?: "usb" | "pci";
+  /** Plain words for the parts of a packed value; a part not named here shows Proxmox's name. */
+  parts?: Record<string, string>;
 }
 export interface ObjectType {
   kind: string;
@@ -38,7 +40,16 @@ const mapping = (bus: "usb" | "pci", noun: string, extra: ObjectField[] = []): O
   fields: [
     { name: "id", label: "Name", help: "What VMs will ask for, such as backup-disk or gpu. Letters, numbers, - and _." },
     { name: "description", label: "Notes" },
-    { name: "map", label: "Where it is on each node", help: "The same device on every node it's plugged into, so a VM using it can move between them.", pickFrom: bus },
+    {
+      name: "map",
+      label: "Where it is on each node",
+      help: "The same device on every node it's plugged into, so a VM using it can move between them.",
+      pickFrom: bus,
+      parts:
+        bus === "usb"
+          ? { id: "Vendor and product ID", path: "Port, to pick one of two identical devices (optional)", description: "Notes for this node (optional)" }
+          : { path: "PCI address", id: "Vendor and device ID", iommugroup: "IOMMU group (optional)", "subsystem-id": "Subsystem ID (optional)", description: "Notes for this node (optional)" },
+    },
     ...extra,
   ],
 });
@@ -69,7 +80,7 @@ export function objectForm(type: ObjectType) {
       type: shape.parts ? "parts" : (shape.type ?? "string"),
       ...(f.pickFrom ? { pickFrom: f.pickFrom } : {}),
       ...(shape.parts
-        ? { parts: Object.entries(shape.parts).filter(([, p]) => p.alias === undefined).map(([name, p]) => ({ name, type: p.type ?? "string", required: !p.optional, help: p.description })) }
+        ? { parts: Object.entries(shape.parts).filter(([, p]) => p.alias === undefined).map(([name, p]) => ({ name, label: f.parts?.[name] ?? name, type: p.type ?? "string", required: !p.optional, help: p.description })) }
         : {}),
     };
   });

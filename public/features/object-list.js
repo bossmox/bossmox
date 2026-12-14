@@ -68,7 +68,7 @@ function entryHtml(f, r) {
   return `<div class="objrow createrow" data-objentry="1">
     <label class="field"><span>Node</span><select data-part="node" data-pickfrom="${esc(f.pickFrom ?? "")}"><option value="">Pick a node</option>${nodes.map((n) => `<option ${n === r.node ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
     ${f.pickFrom ? `<label class="field"><span>Device</span><select data-devpick="1"><option value="">${r.node ? "Pick a device, or type it below" : "Pick a node first"}</option></select></label>` : ""}
-    ${others.map((p) => `<label class="field"><span>${esc(p.name)}${p.required ? "" : " (optional)"}</span><input data-part="${esc(p.name)}" value="${esc(r[p.name] ?? "")}" title="${esc(p.help)}" autocomplete="off" spellcheck="false"></label>`).join("")}
+    ${others.map((p) => `<label class="field"><span>${esc(p.label ?? p.name)}</span><input data-part="${esc(p.name)}" value="${esc(r[p.name] ?? "")}" title="${esc(p.help)}" autocomplete="off" spellcheck="false"></label>`).join("")}
   </div>`;
 }
 
@@ -100,7 +100,7 @@ async function loadDevices(select) {
     devices[key] = [];
   }
   const list = devices[key];
-  pick.innerHTML = `<option value="">${list.length ? "Pick a device, or type it below" : `No ${bus.toUpperCase()} devices found on ${esc(node)}`}</option>${list
+  pick.innerHTML = `<option value="">${list.length ? "Pick a device, or type it below" : `None found on ${esc(node)}: type it below`}</option>${list
     .map((d, i) => `<option value="${i}">${esc(d.label)} (${esc(d.path ?? d.id)})</option>`)
     .join("")}`;
 }
