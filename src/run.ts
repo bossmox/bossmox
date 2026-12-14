@@ -22,6 +22,8 @@ export interface RunVm {
   note?: string;
   /** Stayed because its home is another node now, not because it couldn't come back. */
   elsewhere?: boolean;
+  /** Its own HA rule prefers this node: HA moves it at the restart and brings it back after, not BossMox (0.3.6 patch 3). */
+  byHa?: true;
 }
 export interface RunNode {
   name: string;
@@ -120,7 +122,16 @@ export function runFor(run: Run | null, who: Viewer): Run | null {
       // keeps the page from counting a guest whose home is another node now as away (0.3.5 review).
       vms: n.vms
         .filter((v) => who.guests.has(v.id))
-        .map((v) => ({ id: v.id, name: v.name, type: v.type, choice: v.choice, state: v.state, ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}), ...(v.elsewhere ? { elsewhere: true } : {}) })),
+        .map((v) => ({
+          id: v.id,
+          name: v.name,
+          type: v.type,
+          choice: v.choice,
+          state: v.state,
+          ...(v.on && who.nodes.has(v.on) ? { on: v.on } : {}),
+          ...(v.elsewhere ? { elsewhere: true } : {}),
+          ...(v.byHa ? { byHa: true } : {}),
+        })),
     })),
   };
 }
@@ -196,7 +207,7 @@ export interface RunDeps {
    * whoever moved it, and why the moves ended early if they did. One missing from `went` is still on the node.
    * Rejects only when it can't tell.
    */
-  moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void): Promise<MoveOffResult>;
+  moveOff(node: string, ids: number[], arrived?: (id: number, on: string) => void, haLater?: number[]): Promise<MoveOffResult>;
   install(node: string): Promise<InstallResult>;
   /** `onWait` hears each wait as it begins: the restart, then HA letting the node back (ADR 0051). */
   restart(node: string, onWait: (w: Wait) => void): Promise<void>;
@@ -213,9 +224,19 @@ export interface RunDeps {
    * `elsewhere` marks one whose home is another node by now, so it isn't waiting to come back here.
    */
   moveHome(node: string, ids: number[]): Promise<Record<number, { on: string; why: string; elsewhere?: boolean }>>;
+  /**
+   * Read right before a restart that leaves guests to HA (0.3.6 patch 3): why HA won't move them now, or null when its
+   * shutdown policy is still Migrate and each still has a node HA can send it to (review L6). Under any other policy
+   * HA would stop or freeze them with the node.
+   */
+  haWillMove(node: string, guests: { id: number; name: string; type: "qemu" | "lxc" }[]): Promise<string | null>;
+  /** After that restart: waits for HA to bring them back, and resolves with each of `ids` that isn't back, where it is and why. */
+  haReturn(node: string, ids: number[]): Promise<Record<number, { on: string; why: string }>>;
 }
 
 const READY_WAIT_MS = 3 * 60 * 1000;
+/** Guests a restart leaves to HA: chosen to move, and planned for HA to move (0.3.6 patch 3). */
+const leftToHa = (node: RunNode) => node.vms.filter((v) => v.choice === "move" && v.byHa);
 const plain = (err: unknown) => (err instanceof Error && err.message ? err.message : "BossMox lost contact with Proxmox.");
 
 /** Records each wait on the node as it begins, so every browser draws the same bar (ADR 0051). */
@@ -249,7 +270,8 @@ const landed = (run: Run, deps: RunDeps, vms: RunVm[]) => (id: number, on: strin
  * Anything running there that wasn't shut down for it is moved off; one that won't move stops the node here.
  */
 async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted" | "upgraded" | "shut down") {
-  const late = (await deps.runningOn(node.name)).filter((g) => !node.vms.some((v) => v.id === g.id && v.state === "off"));
+  // One left to HA is meant to be here until the restart.
+  const late = (await deps.runningOn(node.name)).filter((g) => !node.vms.some((v) => v.id === g.id && (v.state === "off" || (v.choice === "move" && v.byHa))));
   if (!late.length) return;
   for (const g of late) if (!node.vms.some((v) => v.id === g.id)) node.vms.push({ ...g, choice: "move", state: "waiting", note: "arrived during the run" });
   const lateVms = node.vms.filter((v) => late.some((g) => g.id === v.id));
@@ -259,6 +281,7 @@ async function moveLate(run: Run, deps: RunDeps, node: RunNode, done: "restarted
     node.name,
     lateVms.map((v) => v.id),
     landed(run, deps, lateVms),
+    leftToHa(node).map((v) => v.id),
   );
   for (const vm of lateVms) {
     const on = result.went[vm.id];
@@ -317,16 +340,18 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
               vm.state = "off";
               deps.save(run);
             }
-            const moving = node.vms.filter((v) => v.choice === "move");
+            const moving = node.vms.filter((v) => v.choice === "move" && !v.byHa);
             if (!moving.length) return;
             for (const vm of moving) vm.state = "moving";
             deps.save(run);
             let result: MoveOffResult;
             try {
+              // The room HA's guests will need at the restart is kept while the others move (review M2).
               result = await deps.moveOff(
                 node.name,
                 moving.map((v) => v.id),
                 landed(run, deps, moving),
+                leftToHa(node).map((v) => v.id),
               );
             } catch (err) {
               for (const vm of moving) vm.state = "failed";
@@ -400,6 +425,12 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
           if (!node.upgrade)
             await step(run, deps, node, "restarting", async () => {
               await moveLate(run, deps, node, "restarted");
+              // HA moves these at the restart only under its Migrate policy, so it's read again right before (0.3.6 patch 3).
+              // Only here, not on the upgrade path: plans leave guests to HA only for update and restart runs (round 2 M2).
+              if (leftToHa(node).length) {
+                const why = await deps.haWillMove(node.name, leftToHa(node));
+                if (why) throw new Error(why);
+              }
               rebootAsked = true;
               try {
                 await deps.restart(node.name, waiting(run, deps, node));
@@ -429,9 +460,30 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             },
             true,
           );
-          if (node.vms.some((v) => v.state === "moved")) {
+          if (node.vms.some((v) => v.state === "moved") || leftToHa(node).length) {
             await step(run, deps, node, "returning", async () => {
+              // HA brings these home itself once it lets the node back: BossMox waits and reads where they are.
+              const byHa = leftToHa(node);
+              if (byHa.length) {
+                const away = await deps.haReturn(
+                  node.name,
+                  byHa.map((v) => v.id),
+                );
+                for (const vm of byHa) {
+                  const a = away[vm.id];
+                  if (a) {
+                    vm.state = "stayed";
+                    vm.on = a.on;
+                    vm.note = a.why;
+                  } else {
+                    vm.state = "home";
+                    delete vm.on;
+                  }
+                }
+                deps.save(run);
+              }
               const moved = node.vms.filter((v) => v.state === "moved");
+              if (!moved.length) return;
               const stayed = await deps.moveHome(
                 node.name,
                 moved.map((v) => v.id),
@@ -459,10 +511,15 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         }
         const failed = node.vms.filter((v) => v.state === "failed").map((v) => v.name);
         // Guests that couldn't come home are said here too, so "done" never reads as all home (lab 2026-12-11).
-        const stayed = node.vms.filter((v) => v.state === "stayed" && !v.elsewhere).map((v) => v.name);
+        const stayed = node.vms.filter((v) => v.state === "stayed" && !v.elsewhere && !v.byHa).map((v) => v.name);
+        // HA brings its own back; Move everything back doesn't know about them (review L5).
+        const haAway = node.vms.filter((v) => v.state === "stayed" && v.byHa).map((v) => v.name);
         const missing = [
           failed.length ? `not everything started: ${failed.join(", ")}.` : "",
           stayed.length ? `not home yet: ${stayed.join(", ")}. Move everything back on ${node.name}'s Overview brings ${stayed.length === 1 ? "it" : "them"} home.` : "",
+          haAway.length
+            ? `HA hasn't brought ${haAway.join(", ")} back yet. Its HA rule brings ${haAway.length === 1 ? "it" : "them"} home by itself; Proxmox's HA status shows where ${haAway.length === 1 ? "it is" : "they are"}.`
+            : "",
         ].filter(Boolean);
         node.note = missing.length ? `Done, but ${missing.join(" And ")}` : null;
         deps.save(run);

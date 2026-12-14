@@ -263,7 +263,8 @@ function movingPercent(id) {
 export function vmWords(v, running = true) {
   return (
     {
-      waiting: !running ? (v.choice === "shutdown" ? "Not shut down" : "Not moved") : v.choice === "shutdown" ? "Will shut down" : "Will move",
+      // Left to HA (0.3.6 patch 3): it stays here until the restart, when HA moves it.
+      waiting: !running ? (v.choice === "shutdown" ? "Not shut down" : "Not moved") : v.choice === "shutdown" ? "Will shut down" : v.byHa ? "HA moves it at the restart" : "Will move",
       moving: `Moving${movingPercent(v.id)}`,
       moved: `On ${v.on ?? "another node"}`,
       stopping: "Shutting down",

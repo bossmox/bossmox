@@ -80,9 +80,12 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   const to = plan.nodes[0]?.upgrade?.to;
   const restarts = plan.nodes.filter((n) => n.restart);
   const pick = (v) => {
-    if (v.self) return `<span class="state">BossMox itself: moves${v.to ? ` to ${esc(v.to)}` : ""}</span>`;
+    // Its own HA rule prefers this node: Proxmox won't move it by hand, so HA moves it at the restart (0.3.6 patch 3).
+    const haTo = v.haTo?.length ? v.haTo.join(" or ") : v.to;
+    const moveWords = v.byHa ? `HA moves it${haTo ? ` to ${esc(haTo)}` : ""} at the restart` : `Move${v.to ? ` to ${esc(v.to)}` : ""}`;
+    if (v.self) return `<span class="state">BossMox itself: ${v.byHa ? moveWords : `moves${v.to ? ` to ${esc(v.to)}` : ""}`}</span>`;
     const opts = [
-      v.canMove ? `<option value="move" ${v.choice === "move" ? "selected" : ""}>Move${v.to ? ` to ${esc(v.to)}` : ""}</option>` : "",
+      v.canMove ? `<option value="move" ${v.choice === "move" ? "selected" : ""}>${moveWords}</option>` : "",
       v.discSlots.length ? `<option value="eject">Eject its disc, then move</option>` : "",
       `<option value="shutdown" ${v.choice === "shutdown" ? "selected" : ""}>${kind === "shutdown" ? "Shut down, stays off with the node" : "Shut down, start again after"}</option>`,
     ].join("");

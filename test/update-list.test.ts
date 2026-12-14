@@ -41,3 +41,12 @@ test("the Update window and the Updates tab draw the list with the same helper",
   assert.match(runView, /kind === "update" \? updateListToggle\(n\) : ""/);
   assert.match(nodes, /\$\{updateGroups\(d\.updates\)\}/);
 });
+
+test("a BossMox update shows in the top bar beside Proxmox's notice and opens Update now (0.3.6 patch 3)", () => {
+  const html = readFileSync(path.join(PUBLIC, "index.html"), "utf8");
+  assert.match(html, /<span class="pvenotes" id="pvenotes"><button class="pvenote" id="pvenote" hidden><\/button><button class="pvenote new" id="bmxnote" data-bmupdate="1" hidden><\/button><\/span>/);
+  const notices = readFileSync(path.join(PUBLIC, "features", "notices.js"), "utf8");
+  assert.match(notices, /export function renderProxmoxNotice\(\) \{\n {2}renderBossmoxNotice\(\);/, "drawn on every refresh, with Proxmox's");
+  assert.match(notices, /const avail = cluster\(\)\?\.update\?\.available;\n {2}el\.hidden = !avail;/, "hidden with nothing newer");
+  assert.match(readFileSync(path.join(PUBLIC, "apps", "desktop", "update.js"), "utf8"), /onClick\("bmupdate"/, "the button the side list uses");
+});
