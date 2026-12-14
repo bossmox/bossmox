@@ -190,13 +190,15 @@ export function settingsPane(v) {
       ? `${common}
     <h3 class="sethead">Processor</h3>
     <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("sockets", "Sockets", s.sockets, 'min="1" max="4"')}</div>
+    <p class="meta">Sockets: leave at 1 unless software inside is licensed per socket. Cores are what make it faster.</p>
     ${setPick("cpu", "Type", cpu, s.cpu)}
     <div class="createrow">${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
-    ${setCheck("numa", "NUMA, for VMs that span physical processors", s.numa)}
+    ${setCheck("numa", "NUMA: only for a big VM on a node with more than one physical processor", s.numa)}
     <h3 class="sethead">Memory</h3>
     <div class="createrow">${setGb("memoryMb", "Memory in GB", s.memoryMb, 'min="0.25"')}${setGb("balloonMb", "Can shrink to, in GB. Blank to stay fixed", s.balloonMb)}</div>
     <h3 class="sethead">System</h3>
     ${setPick("ostype", "Operating system", OS_WORDS, s.ostype)}
+    <p class="setwarn">Starts with, Machine type and Disk controller have to match how the system inside was installed. Changing them on a VM that's already set up can stop it starting, Windows especially. Change them before installing, or with the drivers ready.</p>
     ${setPick(
       "bios",
       "Starts with",
@@ -211,8 +213,8 @@ export function settingsPane(v) {
     ${setPick("display", "Display", DISPLAY_WORDS, s.display)}
     ${setCheck("agent", "The guest agent is installed inside it", s.agent)}
     ${setCheck("tablet", "Tablet pointer, so the mouse tracks in the console", s.tablet)}
-    ${setCheck("acpi", "ACPI, so shutting down works from outside", s.acpi)}
-    ${setCheck("kvm", "Hardware virtualization", s.kvm)}`
+    ${setCheck("acpi", "ACPI, so Shut down works from BossMox. Leave on", s.acpi)}
+    ${setCheck("kvm", "Hardware virtualization. Leave on: without it the VM runs many times slower", s.kvm)}`
       : `${common}
     <h3 class="sethead">Processor and memory</h3>
     <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
@@ -223,7 +225,8 @@ export function settingsPane(v) {
     ${setCheck("nesting", "Nesting, needed for Docker and some newer systems", s.nesting)}
     ${setCheck("keyctl", "Keyctl, also needed for Docker in an unprivileged container", s.keyctl)}
     ${setCheck("fuse", "FUSE file systems", s.fuse)}
-    <p class="meta">System: ${esc(s.system || "unknown")}. ${s.unprivileged ? "Unprivileged" : "Privileged"} container. These can't be changed after it's made.</p>`;
+    <p class="meta">System: ${esc(s.system || "unknown")}. ${s.unprivileged ? "Unprivileged" : "Privileged"} container. These can't be changed after it's made.</p>
+    <p class="meta">${s.unprivileged ? "Unprivileged: root inside it is an ordinary user on the node, the safer kind." : "Privileged: root inside it is the node's real root. A few things need it, like some network file shares, but a break-in reaches the node."}</p>`;
   const advanced = `<details class="upgroup advgroup"><summary>Advanced: every other Proxmox option</summary><p class="meta">Proxmox's own names and help. Blank means Proxmox's default.</p><div id="advbody">${advancedInputs(v)}</div></details>`;
   return `<form id="setform" autocomplete="off">${body}${advanced}<div class="setbar"><button type="button" class="btn" id="setundo" data-setundo="1" disabled>Undo changes</button><button type="button" class="btn primary" id="setsave" data-setsave="1" disabled>Save changes</button></div></form>
     <details class="upgroup"><summary>Technical details</summary><div class="raw">${Object.entries(v.tech)
