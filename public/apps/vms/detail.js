@@ -103,7 +103,7 @@ const TAB = {
         ? v.snapshots
             .map(
               (s) =>
-                `<div class="snap"><div>${esc(s.name)}<small>${esc(s.description ? `${s.description}, ${when(s.takenAt)}` : when(s.takenAt))}</small></div><div class="actions"><button class="btn" data-snaprestore="${esc(s.name)}">Go back to this</button><button class="btn" data-snapdelete="${esc(s.name)}">Delete</button></div></div>`,
+                `<div class="snap"><div>${esc(s.name)}<small>${esc(s.description ? `${s.description}, ${when(s.takenAt)}` : when(s.takenAt))}</small></div><div class="actions"><button class="btn" data-snaprestore="${esc(s.name)}">Go back to this</button><button class="btn" data-snapnote="${esc(s.name)}">Note</button><button class="btn" data-snapdelete="${esc(s.name)}">Delete</button></div></div>`,
             )
             .join("")
         : my.snapSupport?.[v.id] === false

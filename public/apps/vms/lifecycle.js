@@ -151,6 +151,16 @@ export function doRestore(name) {
   runAction("snapshot-restore", v.node, `Going back to ${name}`, { ...guestBody(v), snapshot: name, confirm: "restore", start: v.running }, () => refresh());
 }
 
+/* A snapshot's note (0.3.7): change it or clear it. */
+export function askSnapNote(name) {
+  const v = selected();
+  const s = v?.snapshots.find((x) => x.name === name);
+  if (!s) return;
+  dialog(`<h3>Note on ${esc(name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Note</span><input id="snapnoteedit" maxlength="200" value="${esc(s.description ?? "")}" autocomplete="off"><small class="meta">Leave it empty to clear the note.</small></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-snapnotego="${esc(name)}">Save note</button></div>`);
+}
+
 export function askDeleteSnapshot(name) {
   const v = selected();
   if (!v) return;
@@ -227,6 +237,11 @@ onClick("snapback", (d, t) => {
   }
 });
 onClick("snapdelete", (d) => askDeleteSnapshot(d.snapdelete));
+onClick("snapnote", (d) => askSnapNote(d.snapnote));
+onClick("snapnotego", (d) => {
+  const v = selected();
+  runAction("snapshot-notes", v.node, `Saving the note on ${d.snapnotego}`, { ...guestBody(v), snapshot: d.snapnotego, description: $("#snapnoteedit").value.trim() }, () => refresh());
+});
 onClick("move", (d) => startMove(+d.move));
 onClick("movego", (d) => {
   if (d.movego) {

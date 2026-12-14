@@ -1,7 +1,8 @@
 import { clonesOf, type RawConfig } from "../model.js";
 import { containerForm, CreateError, discDownload, discForm, vmForm, type CreateInput } from "../create.js";
 import { SettingsError, settingsForm } from "../guest-settings.js";
-import { SchemaError } from "../schema-check.js";
+import { checkField, fieldsOf, SchemaError, type SchemaField } from "../schema-check.js";
+import { PVE_SCHEMA } from "../pve-schema.js";
 import { addDeviceForm, addDiskForm, addNicForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
@@ -82,6 +83,23 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       // The browser only sends this after the person types "restore", because newer changes are lost.
       if (body.confirm !== "restore") throw new HttpError(400, "That wasn't confirmed.");
       return pve.post<string>(`${path}/snapshot/${snap}/rollback`, who, body.start === true ? { start: "1" } : {});
+    },
+    // Snapshot notes (0.3.7). An empty note clears it. Checked against Proxmox's schema, so an over-long note is refused, not dropped.
+    "snapshot-notes": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      const type = kindOf(body);
+      const snap = snapshotName(body);
+      const raw = body.description ?? "";
+      if (typeof raw !== "string") throw new HttpError(400, "That request isn't valid.");
+      let description = "";
+      try {
+        if (raw.trim()) description = checkField(fieldsOf(PVE_SCHEMA, `PUT /nodes/{node}/${type}/{vmid}/snapshot/{snapname}/config`).description as SchemaField, raw.trim(), "The note");
+      } catch (err) {
+        if (err instanceof SchemaError) throw new HttpError(400, err.message);
+        throw err;
+      }
+      await pve.put<null>(`${path}/snapshot/${snap}/config`, who, { description });
+      return null;
     },
     "snapshot-delete": (name, who, body) => {
       const { path } = guestPath(name, body);
