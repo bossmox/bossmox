@@ -1,0 +1,130 @@
+/**
+ * Frame 3 (ADR 0055): one power action on several guests at once, with a result for each.
+ * One Proxmox call per guest, a few at a time, on the person's own ticket, so Proxmox still checks each guest's
+ * permissions. Not Proxmox 9's /cluster/bulk-action: BossMox also runs on Proxmox 8, and this gives a line per guest.
+ * Held in memory only. If BossMox restarts part way, what Proxmox already started carries on; the rest isn't sent.
+ */
+import { randomBytes } from "node:crypto";
+import type { Session } from "./auth.js";
+import { HttpError } from "./http-error.js";
+
+export type SeveralAction = "start" | "shutdown" | "reboot" | "suspend" | "hibernate" | "resume";
+
+interface GuestNow {
+  id: number;
+  node: string;
+  type: "qemu" | "lxc";
+  name: string;
+  running: boolean;
+  paused?: boolean;
+  hibernated?: boolean;
+  template?: boolean;
+}
+
+/** What each action needs a guest to be, and how long Proxmox's task may take. */
+const ACTIONS: Record<SeveralAction, { vmOnly?: true; seconds: number; skip(g: GuestNow): string | null }> = {
+  start: { seconds: 180, skip: (g) => (g.running ? "already running" : null) },
+  shutdown: { seconds: 300, skip: (g) => (!g.running ? "already off" : g.paused ? "paused: resume it first" : null) },
+  reboot: { seconds: 300, skip: (g) => (!g.running ? "not running" : g.paused ? "paused: resume it first" : null) },
+  suspend: { vmOnly: true, seconds: 120, skip: (g) => (!g.running ? "not running" : g.paused ? "already paused" : null) },
+  hibernate: { vmOnly: true, seconds: 900, skip: (g) => (!g.running ? "not running" : null) },
+  resume: { vmOnly: true, seconds: 180, skip: (g) => (g.paused ? null : g.hibernated ? null : "not paused or hibernated") },
+};
+export const SEVERAL_ACTIONS = Object.keys(ACTIONS) as SeveralAction[];
+
+/** How many guests are worked on at the same time, and the most one request may name. */
+const AT_ONCE = 3;
+const MOST = 200;
+
+export interface SeveralGuest {
+  id: number;
+  name: string;
+  node: string;
+  state: "waiting" | "doing" | "done" | "failed" | "skipped";
+  why?: string;
+}
+export interface SeveralJob {
+  id: string;
+  action: SeveralAction;
+  by: string;
+  started: number;
+  finished: number | null;
+  guests: SeveralGuest[];
+}
+
+export interface SeveralDeps {
+  /** The guests this person can see now, as the VMs window shows them. */
+  guests(session: Session): Promise<GuestNow[]>;
+  post(path: string, who: Session, form: Record<string, string>): Promise<string>;
+  finishTask(node: string, upid: string, who: Session, seconds: number): Promise<void>;
+  /** Why the cluster can't take a change now (a run, Shut down everything...), or null. */
+  busy(): string | null;
+  now(): number;
+}
+
+export function createSeveral(deps: SeveralDeps) {
+  let job: SeveralJob | null = null;
+
+  async function one(session: Session, g: SeveralGuest, type: "qemu" | "lxc", action: SeveralAction, hibernated: boolean) {
+    g.state = "doing";
+    try {
+      const path = `/nodes/${encodeURIComponent(g.node)}/${type}/${g.id}/status`;
+      // Starting a hibernated VM is what resumes it (checked on the lab, 0.3.7).
+      const upid =
+        action === "hibernate"
+          ? await deps.post(`${path}/suspend`, session, { todisk: "1" })
+          : action === "resume" && hibernated
+            ? await deps.post(`${path}/start`, session, {})
+            : await deps.post(`${path}/${action}`, session, {});
+      await deps.finishTask(g.node, upid, session, ACTIONS[action].seconds);
+      g.state = "done";
+    } catch (err) {
+      g.state = "failed";
+      g.why = err instanceof Error ? err.message : "Proxmox didn't answer.";
+    }
+  }
+
+  return {
+    current(session: Session): SeveralJob | null {
+      if (!job) return null;
+      return job.by === session.username || session.username === "root@pam" ? job : null;
+    },
+
+    async start(session: Session, action: unknown, ids: unknown, confirm: unknown): Promise<SeveralJob> {
+      if (typeof action !== "string" || !Object.hasOwn(ACTIONS, action)) throw new HttpError(400, "That request isn't valid.");
+      const what = action as SeveralAction;
+      if (!Array.isArray(ids) || !ids.length || ids.length > MOST || !ids.every((i) => Number.isInteger(i) && i > 0) || new Set(ids).size !== ids.length)
+        throw new HttpError(400, "That request isn't valid.");
+      // The dialog named how many; a request for a different count wasn't the one confirmed.
+      if (confirm !== ids.length) throw new HttpError(400, "That wasn't confirmed.");
+      if (job && job.finished === null) throw new HttpError(409, "Several guests are already being worked on. Wait for that to finish.");
+      const busy = deps.busy();
+      if (busy) throw new HttpError(409, busy);
+      const seen = new Map((await deps.guests(session)).map((g) => [g.id, g]));
+      const types = new Map<number, "qemu" | "lxc">();
+      const hibernated = new Set<number>();
+      const guests: SeveralGuest[] = (ids as number[]).map((id) => {
+        const g = seen.get(id);
+        if (!g) return { id, name: String(id), node: "", state: "skipped", why: "not found, or you can't see it" };
+        types.set(id, g.type);
+        const base = { id, name: g.name, node: g.node };
+        if (g.template) return { ...base, state: "skipped", why: "a template" };
+        if (ACTIONS[what].vmOnly && g.type !== "qemu") return { ...base, state: "skipped", why: "VMs only" };
+        const skip = ACTIONS[what].skip(g);
+        if (skip) return { ...base, state: "skipped", why: skip };
+        if (g.hibernated && !g.paused) hibernated.add(id);
+        return { ...base, state: "waiting" };
+      });
+      const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
+      job = mine;
+      const queue = guests.filter((g) => g.state === "waiting");
+      const worker = async () => {
+        for (let g = queue.shift(); g; g = queue.shift()) await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
+      };
+      void Promise.all(Array.from({ length: AT_ONCE }, worker)).then(() => {
+        mine.finished = deps.now();
+      });
+      return mine;
+    },
+  };
+}

@@ -20,6 +20,8 @@ const BIOS_ESC_AFTER_MS = 1500;
 export function guestActions(c: ActionContext): Record<string, Action> {
   const { finishTask, guestPath, keepsFiles, kindOf, loadOverview, ownAddresses, part, snapshotFixFor, snapshotName, withConfig, pve } = c;
   return {
+    // Frame 3 (ADR 0055): the same power action on several guests; the job is followed at /api/several.
+    "several-start": async (_name, who, body) => (await c.several.start(who, body.what, body.guests, body.confirm)) as unknown as Record<string, unknown>,
     "guest-power": (name, who, body) => {
       const { id, path } = guestPath(name, body);
       const power = text(body.power, 16);

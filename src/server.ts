@@ -20,6 +20,7 @@ import { canChangeCluster, preferencesPath, readPreferences, type Preferences } 
 import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
 import { createAddNode } from "./add-node.js";
 import { createRemoveNode, keepLostIn, readRemoveRecord } from "./remove-node.js";
+import { createSeveral } from "./several.js";
 import { createShutdownAll, readShutdownRecord } from "./shutdown-all.js";
 import { writeJsonAtomic } from "./json-file.js";
 import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
@@ -313,6 +314,15 @@ function overview(session: Session): Promise<Loaded> {
   value.catch(() => cache.delete(session));
   return value;
 }
+
+/** Frame 3 (ADR 0055): one power action on several guests. Reads the guests fresh, not from the page's cache. */
+const several = createSeveral({
+  guests: async (session) => (await loadOverview(session.ticket)).vms.map((v) => ({ ...v, type: v.type === "lxc" ? ("lxc" as const) : ("qemu" as const) })),
+  post: (path, who, form) => pve.post<string>(path, who, form),
+  finishTask: (node, upid, who, seconds) => finishTask(node, upid, who, seconds),
+  busy: () => jobs.busy() ?? clusterChanging(),
+  now: () => Date.now(),
+});
 
 export type { RawStorage } from "./loads/guests.js";
 
@@ -660,6 +670,7 @@ const shutdownAll = createShutdownAll({
 const actionContext = {
   pve,
   jobs,
+  several,
   clusterChanging,
   addNode,
   removeNode,
@@ -801,6 +812,8 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
+      // Several at once names what and which guests (ADR 0055).
+      ...(action === "several-start" && Array.isArray(body.guests) ? { what: text(body.what, 16), guests: body.guests.slice(0, 200).map(Number).join(",") } : {}),
     });
     return json(res, 200, { task });
   } catch (err) {
@@ -964,6 +977,7 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  several,
   addNode,
   removeNode,
   shutdownAll,

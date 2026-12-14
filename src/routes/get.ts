@@ -148,6 +148,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const list = await pve.get<{ name?: string }[]>(`/nodes/${encodeURIComponent(name)}/capabilities/qemu/cpu`, session.ticket);
       return json(res, 200, { types: list.flatMap((c) => (c.name ? [c.name] : [])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) });
     },
+    "/api/several": async (_route, session, _params, _req, res) => {
+      // Only the person who started it (or root) sees the names in it.
+      return json(res, 200, { job: c.several.current(session) });
+    },
     "/api/guest-advanced": async (_route, _session, params, _req, res) => {
       // The Advanced fields for one kind of guest, from Proxmox's pinned schema (ADR 0055). The same for everyone.
       return json(res, 200, { fields: advancedForm(params.get("type") === "lxc" ? "lxc" : "qemu"), source: PVE_SCHEMA.source });
