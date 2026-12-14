@@ -339,12 +339,12 @@ function askCloudInitEdit() {
   const ci = v.cloudinit;
   const card = (c) => `<div class="createrow cicard" data-cicard="${esc(c.slot)}">
       <label class="field"><span>${esc(c.slot)}</span><select data-cimode><option value="dhcp" ${c.mode === "dhcp" ? "selected" : ""}>Automatic (DHCP)</option><option value="fixed" ${c.mode === "fixed" ? "selected" : ""}>Fixed address</option><option value="none" ${c.mode === "none" ? "selected" : ""}>Not set</option></select></label>
-      <label class="field"><span>Address</span><input data-ciaddr value="${esc(c.address)}" placeholder="192.168.1.30/24" autocomplete="off" spellcheck="false"></label>
-      <label class="field"><span>Gateway</span><input data-cigw value="${esc(c.gateway)}" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label></div>`;
+      <label class="field"><span>Address</span><input data-ciaddr ${c.mode === "fixed" ? "" : "disabled"} value="${esc(c.address)}" placeholder="192.168.1.30/24" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Gateway</span><input data-cigw ${c.mode === "fixed" ? "" : "disabled"} value="${esc(c.gateway)}" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label></div>`;
   dialog(`<h3>Cloud-init setup for ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
     <div class="createrow"><label class="field"><span>Account</span><input id="ciuser" value="${esc(ci.user)}" placeholder="The image's default" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <label class="field"><span>${ci.password ? "New password (empty keeps it)" : "Password"}</span><input id="cipw" type="password" autocomplete="new-password"></label></div>
-    <label class="field"><span>SSH public keys, one per line</span><textarea id="cikeys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… you@laptop">${esc(ci.keys)}</textarea></label>
+    <label class="field"><span>SSH public keys, one per line</span><textarea id="cikeys" rows="4" spellcheck="false" placeholder="ssh-ed25519 AAAA… you@laptop">${esc(ci.keys)}</textarea></label>
     ${ci.cards.map(card).join("") || `<p class="meta">${esc(v.name)} has no network card, so there's no address to set.</p>`}
     <div class="createrow"><label class="field"><span>DNS servers</span><input id="cidns" value="${esc(ci.dns)}" placeholder="From the node" autocomplete="off" spellcheck="false"></label>
     <label class="field"><span>Search domain</span><input id="cisearch" value="${esc(ci.search)}" autocomplete="off" spellcheck="false"></label></div>
@@ -397,3 +397,9 @@ onClick("ciaddgo", () => {
 onClick("ciedit", () => askCloudInitEdit());
 onClick("cieditgo", () => cloudInitEdit());
 onClick("ciremove", () => askCloudInitRemove());
+// An address and gateway only mean something for a fixed address.
+onChange((e) => {
+  if (e.target.dataset?.cimode === undefined) return NEXT;
+  const row = e.target.closest("[data-cicard]");
+  for (const el of row.querySelectorAll("[data-ciaddr],[data-cigw]")) el.disabled = e.target.value !== "fixed";
+});
