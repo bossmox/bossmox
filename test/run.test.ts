@@ -48,6 +48,14 @@ function fake(opts: Partial<RunDeps> & { stopAfter?: string; at?: Run } = {}) {
       note(`home ${n}`);
       return {};
     },
+    haWillMove: async () => {
+      note("ha policy");
+      return null;
+    },
+    haReturn: async (n, ids) => {
+      note(`ha back ${n} ${ids.join(",")}`);
+      return {};
+    },
     ...opts,
   };
   return { deps, log };
@@ -598,4 +606,38 @@ test("a node left to restart later is installed, not restarted, and says how to 
   assert.deepEqual(log, ["check n1", "install n1"]);
   assert.equal(r.nodes[0]?.phase, "done");
   assert.match(r.nodes[0]?.note ?? "", /Installed\. n1 needs a restart to finish/);
+});
+
+// 0.3.6 patch 3: a guest its own HA rule prefers on this node is left for HA to move at the restart.
+test("a guest left to HA: not moved by BossMox, the policy read right before the restart, then waited for home", async () => {
+  const r = run([node("n1", [vm(1, "web"), { ...vm(2, "bossmox"), byHa: true }])]);
+  const { deps, log } = fake({ at: r });
+  await drive(r, deps);
+  assert.deepEqual(log, ["check n1", "moveOff n1 1", "install n1", "ha policy", "restart n1", "ha back n1 2", "home n1"]);
+  assert.equal(r.error, null);
+  assert.equal(r.nodes[0]?.vms[1]?.state, "home");
+});
+
+test("a guest left to HA: a policy that isn't Migrate any more stops the node before its restart", async () => {
+  const r = run([node("n1", [{ ...vm(2, "bossmox"), byHa: true }])]);
+  const { deps, log } = fake({ at: r, haWillMove: async () => "HA's shutdown policy is freeze now, not Migrate" });
+  await drive(r, deps);
+  assert.ok(!log.includes("restart n1"));
+  assert.match(r.error ?? "", /freeze/);
+});
+
+test("a guest left to HA that isn't back says where it is", async () => {
+  const r = run([node("n1", [{ ...vm(2, "bossmox"), byHa: true }])]);
+  const { deps, log } = fake({ at: r, haReturn: async () => ({ 2: { on: "n2", why: "HA hasn't brought it back from n2 yet" } }) });
+  await drive(r, deps);
+  assert.ok(!log.some((l) => l.startsWith("home")), "nothing of BossMox's own to bring home");
+  assert.equal(r.nodes[0]?.vms[0]?.state, "stayed");
+  assert.equal(r.nodes[0]?.vms[0]?.on, "n2");
+});
+
+test("a guest left to HA but chosen to shut down is shut down, not left to HA", async () => {
+  const r = run([node("n1", [{ ...vm(2, "bossmox", "shutdown"), byHa: true }])]);
+  const { deps, log } = fake({ at: r });
+  await drive(r, deps);
+  assert.deepEqual(log, ["check n1", "shutdown bossmox", "install n1", "restart n1", "start bossmox"]);
 });

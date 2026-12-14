@@ -44,6 +44,11 @@ export interface GuestNeed {
   onlyNodes?: string[];
   /** Nodes Proxmox itself refuses for this guest, with the reason. */
   refused: Record<string, string>;
+  /**
+   * Where HA sends it when its node restarts, when only its own HA rule's node preference keeps it on its node (0.3.6
+   * patch 3): Proxmox won't move it by hand while its node is up, but HA moves it there itself at the restart.
+   */
+  haNext?: string[];
 }
 export interface Move {
   id: number;
@@ -53,6 +58,8 @@ export interface Move {
   /** Its set memory and its processor load, so a batch can count what it promises a node. */
   mem?: number;
   cpu?: number;
+  /** HA moves it when its node restarts; BossMox doesn't move it itself (0.3.6 patch 3). */
+  byHa?: true;
 }
 /** Room already promised to a node by moves in the same batch, counted as used. */
 export type Pending = Record<string, { mem: number; cpu: number }>;
@@ -128,6 +135,55 @@ export interface GuestFacts {
   sourceStorages: Record<string, StorageRoom>;
   /** The nodes its restricted HA group allows, if it's in one. */
   haNodes?: string[];
+  /** Where HA would send it when its node restarts (haNextNodes), when a run restarts the node and HA's policy is Migrate. */
+  haNext?: string[];
+  /** HA's shutdown policy isn't Migrate, so a node preference rule can't be met by a restart: said in the refusal. */
+  haPolicyNotMigrate?: boolean;
+}
+
+/** A Proxmox VE 9 HA rule as /cluster/ha/rules lists it. */
+export interface RawHaRule {
+  rule?: string;
+  type?: string;
+  resources?: string;
+  nodes?: string;
+  strict?: number | string;
+  disable?: number | string;
+}
+
+/**
+ * Where HA sends a guest when its node goes into maintenance, as its node affinity rule says (lab 2026-12-14, Proxmox
+ * 9.3: node1 in maintenance moved vm:100 to node2, the rule's next priority, and back once it ended). The online nodes
+ * of the rule other than `from` with the highest priority; for a rule that isn't strict with none of those online, any
+ * other online node. Undefined with no such rule, or a strict one with nowhere left.
+ */
+export function haNextNodes(rules: RawHaRule[], sid: string, from: string, online: string[]): string[] | undefined {
+  const rule = rules.find(
+    (r) =>
+      r.type === "node-affinity" &&
+      Number(r.disable ?? 0) !== 1 &&
+      String(r.resources ?? "")
+        .split(",")
+        .map((x) => x.trim())
+        .includes(sid),
+  );
+  if (!rule) return undefined;
+  const others = online.filter((n) => n !== from);
+  const listed = String(rule.nodes ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => {
+      const [name, prio] = x.split(":");
+      return { name: (name ?? "").trim(), prio: Number(prio ?? 0) || 0 };
+    })
+    .filter((x) => others.includes(x.name));
+  if (listed.length) {
+    const top = Math.max(...listed.map((x) => x.prio));
+    return listed.filter((x) => x.prio === top).map((x) => x.name);
+  }
+  if (Number(rule.strict ?? 0) === 1 || !others.length) return undefined;
+  return others;
 }
 
 /**
@@ -207,14 +263,24 @@ export function guestNeed(f: GuestFacts): GuestNeed {
   const localDisks = copied.map((v) => ({ storage: v.storage, bytes: measured.get(v.value.split(",")[0] ?? "") || parseSize(v.value) }));
   const refused: Record<string, string> = {};
   const notAllowed = f.precondition.not_allowed_nodes ?? f.precondition["not-allowed-nodes"] ?? {};
+  const sid = `${f.type === "lxc" ? "ct" : "vm"}:${f.id}`;
+  // Only its own rule's node preference: HA moves it there itself when the node restarts (0.3.6 patch 3).
+  const ownPreference = (blocks: { sid?: string; cause?: string }[]) => blocks.length > 0 && blocks.every((b) => b.cause === "node-affinity" && b.sid === sid);
+  let haLeft = false;
   for (const [node, why] of Object.entries(notAllowed)) {
+    const blocks = why["blocking-ha-resources"] ?? [];
     // Proxmox can list a usable node here with an empty entry, so only a stated reason counts.
     if (why.unavailable_storages?.length) refused[node] = `doesn't have the storage ${why.unavailable_storages.join(", ")}`;
-    else if (why["blocking-ha-resources"]?.length)
-      refused[node] = `an HA rule keeps it off (${why["blocking-ha-resources"]
+    else if (blocks.length && ownPreference(blocks) && f.haNext?.includes(node)) haLeft = true;
+    else if (blocks.length) {
+      const sids = blocks
         .map((b) => b.sid)
         .filter(Boolean)
-        .join(", ")})`;
+        .join(", ");
+      refused[node] = ownPreference(blocks)
+        ? `${f.name}'s HA rule prefers another node, so Proxmox won't move it there while its node is up (${sids})${f.haPolicyNotMigrate ? ". With HA's shutdown policy set to Migrate (Health check), HA moves it itself when the node restarts" : ""}`
+        : `an HA rule keeps it off (${sids})`;
+    }
   }
   const cpu = String(f.config.cpu ?? "");
   const hostCpu = /^(cputype=)?host(,|$)/.test(cpu);
@@ -234,6 +300,7 @@ export function guestNeed(f: GuestFacts): GuestNeed {
     refused,
     discSlots: discOnly ? discSlots : [],
     ...(f.haNodes ? { onlyNodes: f.haNodes } : {}),
+    ...(haLeft && f.haNext?.length ? { haNext: f.haNext } : {}),
   };
 }
 
@@ -298,7 +365,9 @@ export function planMoves(from: string, guests: GuestNeed[], nodes: NodeRoom[], 
     let busyOnly = true;
     let best: Projected | null = null;
     let bestLeft = -Infinity;
-    for (const n of others) {
+    // HA picks among these itself, so each has to have room: BossMox can't steer it to the roomiest (0.3.6 patch 3).
+    const byHa = g.haNext?.length ? g.haNext : null;
+    for (const n of byHa ? others.filter((o) => byHa.includes(o.name)) : others) {
       const no = whyNot(g, n, source, keepPct);
       if (no) {
         reasons.push(`${n.name} ${no.why}`);
@@ -311,6 +380,8 @@ export function planMoves(from: string, guests: GuestNeed[], nodes: NodeRoom[], 
         bestLeft = left;
       }
     }
+    if (byHa && reasons.length) best = null;
+    if (byHa && !others.some((o) => byHa.includes(o.name))) reasons.push(`HA would send it to ${byHa.join(" or ")}, which BossMox can't read`);
     if (!best) {
       problems.push(`${g.name} (${gbText(g.mem)} memory) has nowhere to go: ${reasons.join("; ")}.`);
       // Only a busy processor in the way: that passes by itself, so a caller may wait and ask again.
@@ -323,7 +394,7 @@ export function planMoves(from: string, guests: GuestNeed[], nodes: NodeRoom[], 
       const s = best.storages[d.storage];
       if (s && !s.shared) s.free -= d.bytes;
     }
-    moves.push({ id: g.id, name: g.name, type: g.type, target: best.name, mem: g.mem, cpu: g.cpuLoad });
+    moves.push({ id: g.id, name: g.name, type: g.type, target: best.name, mem: g.mem, cpu: g.cpuLoad, ...(byHa ? { byHa: true as const } : {}) });
   }
   return problems.length ? { moves: [], problems, ejectable, unplaced, tentative: moves } : { moves, problems, ejectable, unplaced, tentative: moves };
 }

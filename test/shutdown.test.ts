@@ -70,6 +70,8 @@ function deps(r: Run, over: Partial<RunDeps> = {}) {
       log.push(`home ${n}`);
       return {};
     },
+    haWillMove: async () => null,
+    haReturn: async () => ({}),
     ...over,
   };
   return { d, log };

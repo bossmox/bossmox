@@ -43,12 +43,27 @@ export function proxmoxIssues() {
   ];
 }
 
+/*
+ * A BossMox update, beside Proxmox's notice (0.3.6 patch 3, Rocky 2026-12-14: "most people won't look in the places -
+ * especially if they have notices they want to ignore"). Not dismissable, like Proxmox's; it opens Update now.
+ */
+export function renderBossmoxNotice() {
+  const el = $("#bmxnote");
+  const avail = cluster()?.update?.available;
+  el.hidden = !avail;
+  if (!avail) return;
+  el.title = `BossMox ${avail.version} is available. Updating keeps your settings and doesn't touch your guests.`;
+  el.innerHTML = `<span class="pvedot" aria-hidden="true"></span><span class="pvetext">BossMox update</span>`;
+  el.setAttribute("aria-label", el.title);
+}
+
 export function renderProxmoxNotice() {
+  renderBossmoxNotice();
   const el = $("#pvenote");
   const p = cluster()?.proxmox;
   const parts = p ? [...(p.ended ? [`Proxmox VE ${p.ended.major} has ended`] : []), ...(p.updates ? [updatesText(p.updates)] : [])] : [];
   el.hidden = !parts.length;
-  $("#bar").classList.toggle("noticed", parts.length > 0);
+  $("#bar").classList.toggle("noticed", parts.length > 0 || !$("#bmxnote").hidden);
   if (!parts.length) return;
   el.className = `pvenote ${p.ended ? "bad" : "warn"}`;
   el.dataset.pvenote = p.ended ? "ended" : "updates";

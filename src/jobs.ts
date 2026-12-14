@@ -12,12 +12,14 @@ import type { Overview, RawConfig, RawResource, RawSnapshot } from "./model.js";
 import { moveOne, readMoves, runMoveHome, runMoveOff, upidParts, writeMoves, type DownNode, type LeftOff, type MoveDeps } from "./moves.js";
 import { INSTALL_COMMAND, maintenanceCommand, runOnNode, STILL_RUNNING, type ShellConfig } from "./node-shell.js";
 import { haHolds, rebootAndWait, SHUTDOWN_WAIT_MS, saneRestartMs, shutdownAndWait } from "./reboot.js";
+import { props } from "./recommended.js";
 import { releaseMismatch } from "./release-guard.js";
 import {
   asEjected,
   discsStillIn,
   gbText,
   guestNeed,
+  haNextNodes,
   pendingDiscs,
   planMoves,
   room as roomFor,
@@ -25,6 +27,7 @@ import {
   type MovePlan,
   type NodeRoom,
   type Pending,
+  type RawHaRule,
   type RawPending,
   type RawPrecondition,
 } from "./placement.js";
@@ -558,7 +561,11 @@ export function createJobs(ctx: JobsContext) {
     }
   }
 
-  async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow()) {
+  /**
+   * `haRestart`: the node is emptied for a restart by an update or restart run, so a guest that only its own HA rule's
+   * node preference keeps there can be left for HA to move at the restart, when HA's policy is Migrate (0.3.6 patch 3).
+   */
+  async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow(), haRestart = false) {
     const [resources, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources", ticket), haMaintenance(ticket)]);
     // Nothing is planned onto a node in maintenance (ADR 0045), and nothing at all when that can't be read (R12, G H2).
     if (!maint)
@@ -597,6 +604,18 @@ export function createJobs(ctx: JobsContext) {
       pve.get<{ sid?: string; group?: string }[]>("/cluster/ha/resources", ticket).catch(() => []),
       pve.get<{ group?: string; nodes?: string; restricted?: number }[]>("/cluster/ha/groups", ticket).catch(() => []),
     ]);
+    // Proxmox VE 8 has no rules (404/501): nothing to read, and its groups are handled above. Unread means not offered.
+    const [haRules, haPolicy] = haRestart
+      ? await Promise.all([
+          pve.get<RawHaRule[]>("/cluster/ha/rules", ticket).catch((): RawHaRule[] => []),
+          pve
+            .get<{ ha?: unknown }>("/cluster/options", ticket)
+            .then((o) => props(o.ha).shutdown_policy ?? "conditional")
+            .catch(() => null),
+        ])
+      : [[] as RawHaRule[], null];
+    const onlineNames = online.map((n) => n.node ?? "").filter(Boolean);
+    const haNextOf = (type: string, id: number) => (haPolicy === "migrate" ? haNextNodes(haRules, `${type === "lxc" ? "ct" : "vm"}:${id}`, from, onlineNames) : undefined);
     const haNodesOf = (type: string, id: number) => {
       const group = haResources.find((r) => r.sid === `${type === "lxc" ? "ct" : "vm"}:${id}`)?.group;
       const g = group ? haGroups.find((x) => x.group === group && x.restricted === 1) : undefined;
@@ -639,6 +658,8 @@ export function createJobs(ctx: JobsContext) {
           precondition,
           sourceStorages: storagesOf(from),
           ...(haNodesOf(type, id) ? { haNodes: haNodesOf(type, id) as string[] } : {}),
+          ...(haNextOf(type, id) ? { haNext: haNextOf(type, id) as string[] } : {}),
+          ...(haRestart && haPolicy !== null && haPolicy !== "migrate" ? { haPolicyNotMigrate: true } : {}),
         });
       }),
     );
@@ -813,7 +834,7 @@ export function createJobs(ctx: JobsContext) {
             // Each node that restarts is planned against the cluster as it is now: guests go home before the next one.
             const evac =
               list?.rebootNeeded && list.total > 0
-                ? await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct).catch((err: Error) => ({
+                ? await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct, true).catch((err: Error) => ({
                     problems: [`BossMox couldn't plan the moves: ${err.message}`],
                     ejectable: [],
                   }))
@@ -877,6 +898,8 @@ export function createJobs(ctx: JobsContext) {
     boot: boolean;
     discSlots: string[];
     choice: "move" | "shutdown";
+    /** HA moves it when the node restarts (0.3.6 patch 3). */
+    byHa?: true;
   }
   /** What a run would do on each node, with a choice per running VM: what it can do, and the safe default. */
   /** Refusals already logged, so the same one, asked for on every refresh, is written once per 10 minutes. */
@@ -929,7 +952,7 @@ export function createJobs(ctx: JobsContext) {
     const out = await Promise.all(
       nodes.map(async (n) => {
         if (!n.restart) return { ...n, vms: [] as PlanVm[] };
-        const evac = await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct);
+        const evac = await planEvacuation(ticket, n.name, undefined, undefined, {}, assumeEjected, keepFreePct, kind === "update" || kind === "restart");
         const resources = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket);
         const running = resources.filter((r) => r.node === n.name && (r.status === "running" || r.status === "paused") && r.template !== 1);
         const vms: PlanVm[] = await Promise.all(
@@ -940,7 +963,8 @@ export function createJobs(ctx: JobsContext) {
             // Not readable means BossMox can't tell whether it's itself: never planned for a shut down (review 0.3.2, R12).
             if (!config) unreadable.push(`${r.name ?? `VM ${id}`} on ${n.name}`);
             const unplaced = evac.unplaced?.find((u) => u.id === id);
-            const to = evac.tentative?.find((m) => m.id === id)?.target ?? null;
+            const planned = evac.tentative?.find((m) => m.id === id);
+            const to = planned?.target ?? null;
             const self = config ? isSelf(config, macs) : false;
             return {
               id,
@@ -953,6 +977,7 @@ export function createJobs(ctx: JobsContext) {
               boot: config?.onboot === 1 || String(config?.onboot ?? "") === "1",
               discSlots: evac.ejectable?.find((e) => e.id === id)?.slots ?? [],
               choice: unplaced && !self ? "shutdown" : "move",
+              ...(planned?.byHa ? { byHa: true as const } : {}),
             };
           }),
         );
@@ -1226,6 +1251,38 @@ export function createJobs(ctx: JobsContext) {
           }
         }
       },
+      haWillMove: async () => {
+        const o = await pve.get<{ ha?: unknown }>("/cluster/options", t()).catch(() => null);
+        if (!o) return "BossMox couldn't read HA's shutdown policy right before the restart, so it didn't restart. Try again.";
+        const policy = props(o.ha).shutdown_policy ?? "conditional";
+        return policy === "migrate"
+          ? null
+          : `HA's shutdown policy is ${policy} now, not Migrate, so HA wouldn't move its guests at the restart. Set it back to Migrate in Health check, then start again. Nothing was restarted.`;
+      },
+      // HA lets the node back before this (ADR 0051), then moves each one home itself: about 50 s on the lab (2026-12-14).
+      haReturn: async (node, ids) => {
+        const where = async () => new Map((await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch((): RawResource[] => [])).map((r) => [Number(r.vmid), r]));
+        let seen = await where();
+        for (const until = Date.now() + 5 * 60 * 1000; Date.now() < until; ) {
+          if (ids.every((id) => seen.get(id)?.node === node && seen.get(id)?.status === "running")) break;
+          await new Promise((r) => setTimeout(r, 5000));
+          seen = await where();
+        }
+        const away: Record<number, { on: string; why: string }> = {};
+        for (const id of ids) {
+          const r = seen.get(id);
+          if (r?.node === node && r.status === "running") continue;
+          away[id] = {
+            on: r?.node ?? "",
+            why: !r
+              ? "BossMox can't see where it is now"
+              : r.status !== "running"
+                ? `HA hasn't started it again yet (on ${r.node})`
+                : `HA hasn't brought it back from ${r.node} yet: its HA rule moves it home by itself`,
+          };
+        }
+        return away;
+      },
       moveHome: async (node, ids) => {
         const notes = new Map<number, string>();
         // HA kept the node past BossMox's wait for it (ADR 0051): nothing can move onto it, so nothing is tried.
@@ -1336,14 +1393,14 @@ export function createJobs(ctx: JobsContext) {
         vms: n.vms.map((v) => {
           const asked = choices[String(v.id)];
           const choice: Choice = v.self ? "move" : asked === "shutdown" ? "shutdown" : asked === "move" || asked === "eject" ? "move" : v.choice;
-          return { id: v.id, name: v.name, type: v.type, choice, state: "waiting" as const };
+          return { id: v.id, name: v.name, type: v.type, choice, state: "waiting" as const, ...(choice === "move" && v.byHa ? { byHa: true as const } : {}) };
         }),
       }));
       // Everything chosen to move has to fit together, node by node.
       for (const n of nodes) {
         const moving = n.vms.filter((v) => v.choice === "move").map((v) => v.id);
         if (!moving.length || !n.restart) continue;
-        const check = await planEvacuation(session.ticket, n.name, moving, undefined, {}, eject, keep);
+        const check = await planEvacuation(session.ticket, n.name, moving, undefined, {}, eject, keep, kind === "update" || kind === "restart");
         if (check.problems.length) throw new HttpError(400, `${n.name}: ${check.problems.join(" ")} Choose Shut down for it, or lower Keep free.`);
       }
       // Every check passed. Only now do the chosen discs come out, each read back before the next (R4, ADR 0045, A3).

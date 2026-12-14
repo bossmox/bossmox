@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asEjected, compareVersions, discsStillIn, guestNeed, parseSize, pendingDiscs, planMoves, type GuestNeed, type NodeRoom } from "../src/placement.js";
+import { asEjected, compareVersions, discsStillIn, guestNeed, haNextNodes, parseSize, pendingDiscs, planMoves, type GuestNeed, type NodeRoom } from "../src/placement.js";
 
 const GB = 1024 ** 3;
 const node = (name: string, memGb: number, usedGb: number, extra: Partial<NodeRoom> = {}): NodeRoom => ({
@@ -317,4 +317,69 @@ test("after an eject: what's still in, in plain words, by where Proxmox found it
     ]),
     ["ide2"],
   );
+});
+
+// 0.3.6 patch 3: a guest held on its node only by its own HA rule's node preference is left for HA to move.
+const labRule = { rule: "self", type: "node-affinity", resources: "vm:100", nodes: "n1:2,n2:1" };
+test("haNextNodes: the rule's next priority among the other online nodes, or any for a rule that isn't strict", () => {
+  assert.deepEqual(haNextNodes([labRule], "vm:100", "n1", ["n1", "n2", "n3"]), ["n2"]);
+  assert.deepEqual(haNextNodes([{ ...labRule, nodes: "n1:2,n2:1,n3:1" }], "vm:100", "n1", ["n1", "n2", "n3"]), ["n2", "n3"], "a tie: HA picks, so both count");
+  assert.deepEqual(haNextNodes([{ ...labRule, nodes: "n1,n2" }], "vm:100", "n1", ["n1", "n2"]), ["n2"], "no priority is 0");
+  assert.deepEqual(haNextNodes([labRule], "vm:100", "n1", ["n1", "n3"]), ["n3"], "n2 offline, not strict: anywhere");
+  assert.equal(haNextNodes([{ ...labRule, strict: 1 }], "vm:100", "n1", ["n1", "n3"]), undefined, "strict with nowhere left");
+  assert.equal(haNextNodes([{ ...labRule, disable: 1 }], "vm:100", "n1", ["n1", "n2"]), undefined, "a disabled rule");
+  assert.equal(haNextNodes([{ ...labRule, type: "resource-affinity" }], "vm:100", "n1", ["n1", "n2"]), undefined);
+  assert.equal(haNextNodes([labRule], "vm:101", "n1", ["n1", "n2"]), undefined, "another guest's rule");
+});
+
+// What Proxmox 9.3 answered for the lab's vm:100 (rule n1:2,n2:1) on 2026-12-14.
+const labCheck = {
+  not_allowed_nodes: {
+    n2: { "blocking-ha-resources": [{ cause: "node-affinity", sid: "vm:100" }] },
+    n3: { "blocking-ha-resources": [{ cause: "node-affinity", sid: "vm:100" }] },
+  },
+};
+const labGuest = { id: 100, name: "bossmox", type: "qemu" as const, mem: 2 * GB, cores: 1, cpuLoad: 0, hasSnapshots: false, sourceStorages, config: {}, precondition: labCheck };
+
+test("guestNeed: its own rule's preference is left to HA when HA has somewhere to send it", () => {
+  const need = guestNeed({ ...labGuest, haNext: ["n2"] });
+  assert.deepEqual(Object.keys(need.refused), ["n3"], "n2 is left to HA; n3 is still refused: HA won't send it there");
+  assert.deepEqual(need.haNext, ["n2"]);
+  const before = guestNeed(labGuest);
+  assert.equal(before.haNext, undefined, "without a restart run or Migrate, nothing is left to HA");
+  assert.match(before.refused.n2 ?? "", /prefers another node/);
+  assert.doesNotMatch(before.refused.n2 ?? "", /Migrate/);
+  assert.match(guestNeed({ ...labGuest, haPolicyNotMigrate: true }).refused.n2 ?? "", /shutdown policy set to Migrate/);
+});
+
+test("guestNeed: another guest's rule, or another cause, still refuses", () => {
+  const other = guestNeed({ ...labGuest, haNext: ["n2"], precondition: { not_allowed_nodes: { n2: { "blocking-ha-resources": [{ cause: "node-affinity", sid: "vm:101" }] } } } });
+  assert.match(other.refused.n2 ?? "", /an HA rule keeps it off \(vm:101\)/);
+  assert.equal(other.haNext, undefined);
+  const apart = guestNeed({ ...labGuest, haNext: ["n2"], precondition: { not_allowed_nodes: { n2: { "blocking-ha-resources": [{ cause: "resource-affinity", sid: "vm:100" }] } } } });
+  assert.match(apart.refused.n2 ?? "", /an HA rule keeps it off/);
+  const storage = guestNeed({
+    ...labGuest,
+    haNext: ["n2"],
+    precondition: { not_allowed_nodes: { n2: { unavailable_storages: ["fast"], "blocking-ha-resources": [{ cause: "node-affinity", sid: "vm:100" }] } } },
+  });
+  assert.match(storage.refused.n2 ?? "", /storage fast/);
+});
+
+test("planMoves: a guest left to HA goes where HA sends it, only with room there", () => {
+  const nodes = [node("n1", 64, 10), node("n2", 64, 10), node("n3", 128, 0)];
+  const ok = planMoves("n1", [guest(100, "bossmox", 2, { haNext: ["n2"] })], nodes);
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(
+    ok.moves.map((m) => [m.target, m.byHa]),
+    [["n2", true]],
+    "n2, not the roomier n3: HA picks",
+  );
+  const full = planMoves("n1", [guest(100, "bossmox", 2, { haNext: ["n2"] })], [node("n1", 64, 10), node("n2", 64, 62), node("n3", 128, 0)]);
+  assert.equal(full.moves.length, 0);
+  assert.match(full.problems[0] ?? "", /nowhere to go: n2 would have/);
+  const tie = planMoves("n1", [guest(100, "bossmox", 2, { haNext: ["n2", "n3"] })], [node("n1", 64, 10), node("n2", 64, 10), node("n3", 64, 63)]);
+  assert.equal(tie.moves.length, 0, "HA may pick either, so both need room");
+  const plain = planMoves("n1", [guest(1, "web", 2)], nodes);
+  assert.equal(plain.moves[0]?.byHa, undefined);
 });

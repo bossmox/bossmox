@@ -147,6 +147,8 @@ test("run: guests that couldn't come home are named in the node's note, not a pl
     },
     start: async () => {},
     moveHome: async () => ({ 1: { on: "n2", why: "HA still holds n1 in maintenance, so nothing can move onto it yet" } }),
+    haWillMove: async () => null,
+    haReturn: async () => ({}),
   };
   await drive(r, d);
   const n = r.nodes[0];
