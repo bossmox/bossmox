@@ -27,6 +27,9 @@ test("the Update window lists each node's updates, shut until opened (0.3.6 patc
   assert.match(html, /Everything else \(1\)/);
   assert.doesNotMatch(html, /Proxmox \(0\)/, "an empty group isn't shown");
   assert.match(html, /&lt;b&gt;curl&lt;\/b&gt;/, "names are escaped");
+  const all = page.updateGroups({ kernel: [], proxmox: [], other: [{ name: "a", title: "<i>t</i>", from: "<s>1", to: '2"><img>' }] });
+  assert.doesNotMatch(all, /<i>|<s>|<img>/, "description and versions are escaped too");
+  assert.match(all, /&lt;i&gt;t&lt;\/i&gt;/);
   assert.equal(page.updateListToggle({ updates: 1, list: { ...list, other: [] } }).includes("See the 1 update<"), true);
   assert.equal(page.updateListToggle({ updates: 2, list: null }), "", "no list, no line");
   assert.equal(page.updateListToggle({ updates: 0, list }), "");
