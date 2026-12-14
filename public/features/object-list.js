@@ -1,4 +1,5 @@
 /* Frame 1 (ADR 0055): a list of named Proxmox things, drawn from the server's description of the type. */
+import { helpAppLink } from "./help-link.js";
 import { $, esc } from "../core/dom.js";
 import { post, signal } from "../core/api.js";
 import { closeRow, confirmAction, dialog, formError } from "../core/dialog.js";
@@ -14,7 +15,7 @@ const FRESH_MS = 30 * 1000;
 /** A section for one type: its items, Add, and Change / Delete on each. Draws into #obj-<kind> once loaded. */
 export function objectSection(kind, title, intro) {
   if (!loaded[kind] || Date.now() - (loadedAt[kind] ?? 0) > FRESH_MS) queueMicrotask(() => loadObjects(kind));
-  return `<h3 class="sthd">${esc(title)}</h3><p class="meta">${esc(intro)}</p><div class="stgroup objlist" id="obj-${esc(kind)}">${listHtml(kind)}</div>`;
+  return `<h3 class="sthd">${esc(title)}</h3><p class="meta">${esc(intro)} ${helpAppLink("usb-and-pci-devices")}</p><div class="stgroup objlist" id="obj-${esc(kind)}">${listHtml(kind)}</div>`;
 }
 
 async function loadObjects(kind) {

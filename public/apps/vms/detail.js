@@ -1,4 +1,5 @@
 /* VMs and Containers: one guest's page. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
@@ -81,7 +82,7 @@ const TAB = {
       <div class="hwhead"><h3>Network</h3>${lock ? `<button class="btn" data-nicadd="1">Add a network card</button>` : ""}</div>${v.nics.map(nic).join("") || `<p class="empty">Not connected to a network.</p>`}
       ${
         v.type === "qemu"
-          ? `<div class="hwhead"><h3>Passed-through devices</h3>${lock ? `<span class="actions"><button class="btn" data-devadd="usb">Add a USB device</button><button class="btn" data-devadd="pci">Add a PCI device</button></span>` : ""}</div>${
+          ? `<div class="hwhead"><h3>Passed-through devices ${helpAppLink("usb-and-pci-devices")}</h3>${lock ? `<span class="actions"><button class="btn" data-devadd="usb">Add a USB device</button><button class="btn" data-devadd="pci">Add a PCI device</button></span>` : ""}</div>${
               (v.passthrough ?? [])
                 .map(
                   (d) =>
@@ -156,7 +157,7 @@ export const bootWords = (v, slot) => {
 function bootSection(v, lock) {
   const b = v.bootOrder;
   const list = b.order === null ? "Proxmox's old default: the first disk, then a disc, then the network" : b.order.length ? b.order.map((s) => bootWords(v, s)).join(", then ") : "Nothing is ticked";
-  return `<div class="hwhead"><h3>Starts from</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, use Boot menu.</small></div></div>`;
+  return `<div class="hwhead"><h3>Starts from ${helpAppLink("boot-order")}</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, use Boot menu.</small></div></div>`;
 }
 
 /* Cloud-init (0.3.7): what the VM's cloud-init drive hands the system inside on its next start. */
@@ -164,9 +165,9 @@ const ciAddress = (c) => (c.mode === "dhcp" ? "automatic" : c.mode === "fixed" ?
 function cloudInitSection(v, lock) {
   const ci = v.cloudinit ?? { drive: null };
   if (!ci.drive)
-    return `<div class="hwhead"><h3>Cloud-init</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
+    return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
   const keys = ci.keys ? ci.keys.split("\n").filter(Boolean).length : 0;
-  return `<div class="hwhead"><h3>Cloud-init</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
+  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
     <dl class="plain cilist">
       <dt>Account</dt><dd>${esc(ci.user || "The image's own default")}${ci.password ? ", password set" : ""}</dd>
       <dt>SSH keys</dt><dd>${keys ? `${keys} key${keys === 1 ? "" : "s"}` : "None"}</dd>
@@ -181,7 +182,7 @@ function cloudInitSection(v, lock) {
 function insideHtml(v, inside) {
   const disks = inside.disks.map((d) => `${esc(d.mount)}: ${d.usedGb} of ${d.totalGb} GB used`).join("<br>");
   return `${inside.os ? `<dt>System inside</dt><dd>${esc(inside.os)}</dd>` : ""}${inside.host ? `<dt>Its own name</dt><dd>${esc(inside.host)}</dd>` : ""}${disks ? `<dt>Space inside</dt><dd>${disks}</dd>` : ""}
-    <dt>Guest agent</dt><dd><span class="agentacts"><button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></dd>`;
+    <dt>Guest agent</dt><dd><span class="agentacts">${helpAppLink("guest-agent")}<button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></dd>`;
 }
 
 /* A guest's address, asked for only while its Overview is showing */

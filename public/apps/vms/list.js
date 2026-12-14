@@ -1,4 +1,5 @@
 /* VMs and Containers: the list. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { loadAddress, renderDetail } from "./detail.js";
 import { GUEST_SORTS, GUEST_TYPES, guestList, guestTypeWord, saveGuestListPref, shownGuest } from "../../features/guest-list.js";
@@ -105,7 +106,7 @@ function drawPickBar(list) {
   }
   const n = pickedGuests().length;
   const allShown = list.length > 0 && list.every((v) => my.picked?.has(v.id));
-  bar.innerHTML = `<div class="pickbar"><span>${n ? `${n} selected` : "Tick the guests to act on"}</span><button class="btn small" data-pickall="${allShown ? "none" : "all"}">${allShown ? "Clear" : "All shown"}</button>
+  bar.innerHTML = `<div class="pickbar"><span>${n ? `${n} selected` : "Tick the guests to act on"} ${helpAppLink("several-at-once")}</span><button class="btn small" data-pickall="${allShown ? "none" : "all"}">${allShown ? "Clear" : "All shown"}</button>
     <div class="pickacts">${Object.entries(SEVERAL_WORDS)
       .map(([k, w]) => `<button class="btn small" data-several="${k}" ${n ? "" : "disabled"}>${w.verb}</button>`)
       .join("")}</div></div>`;

@@ -1,4 +1,5 @@
 /* VMs and Containers: the Settings tab. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeDialog, closeRow, confirmAction, dialog, failDialog } from "../../core/dialog.js";
@@ -227,7 +228,7 @@ export function settingsPane(v) {
     ${setCheck("fuse", "FUSE file systems", s.fuse)}
     <p class="meta">System: ${esc(s.system || "unknown")}. ${s.unprivileged ? "Unprivileged" : "Privileged"} container. These can't be changed after it's made.</p>
     <p class="meta">${s.unprivileged ? "Unprivileged: root inside it is an ordinary user on the node, the safer kind." : "Privileged: root inside it is the node's real root. A few things need it, like some network file shares, but a break-in reaches the node."}</p>`;
-  const advanced = `<details class="upgroup advgroup"><summary>Advanced: every other Proxmox option</summary><p class="meta">Proxmox's own names and help. Blank means Proxmox's default.</p><div id="advbody">${advancedInputs(v)}</div></details>`;
+  const advanced = `<details class="upgroup advgroup"><summary>Advanced: every other Proxmox option</summary><p class="meta">Proxmox's own names and help. Blank means Proxmox's default. ${helpAppLink("advanced-settings")}</p><div id="advbody">${advancedInputs(v)}</div></details>`;
   return `<form id="setform" autocomplete="off">${body}${advanced}<div class="setbar"><button type="button" class="btn" id="setundo" data-setundo="1" disabled>Undo changes</button><button type="button" class="btn primary" id="setsave" data-setsave="1" disabled>Save changes</button></div></form>
     <details class="upgroup"><summary>Technical details</summary><div class="raw">${Object.entries(v.tech)
       .map(([k, val]) => `<span>${esc(k)}</span><code>${esc(val)}</code>`)
