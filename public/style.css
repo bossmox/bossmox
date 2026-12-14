@@ -453,6 +453,8 @@ dd.agenthelp code{font-size:12px}
 .uplist{margin:0 0 6px}.uplist>summary{color:var(--accent);font-size:13px;font-weight:600;width:max-content}.uplist .upgroup{margin:8px 0 0 12px}.uplist .upgroup summary{font-size:13px}
 /* An opened list uses the window's own scroll, not the 230px box (0.3.6 patch 2, lab check). */
 .restartlist:has(.uplist[open]){max-height:none;overflow:visible}
+/* Phones: a guest's row wraps instead of running its name under a long plan line (0.3.6 patch 3, lab 390 px). */
+@media (max-width:760px){.restartlist .snap{flex-wrap:wrap}.restartlist .snap>div:first-child{min-width:min(100%,8em)}.restartlist .snap .state{white-space:normal}.restartlist .snap select{max-width:100%}}
 @media (max-width:760px){.uplist .snap{display:block}.uplist .ver{display:block;margin:3px 0 0;white-space:normal;overflow-wrap:anywhere}}
 .restartbackup{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
 .restartbackup select{flex:1;min-width:170px;padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-s);background:var(--surface)}
