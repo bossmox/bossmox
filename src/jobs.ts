@@ -564,8 +564,20 @@ export function createJobs(ctx: JobsContext) {
   /**
    * `haRestart`: the node is emptied for a restart by an update or restart run, so a guest that only its own HA rule's
    * node preference keeps there can be left for HA to move at the restart, when HA's policy is Migrate (0.3.6 patch 3).
+   * A list limits that to those guests: during a run only the ones planned for HA are, never one that arrived later
+   * (round 3 M1).
    */
-  async function planEvacuation(ticket: string, from: string, ids?: number[], only?: string, pending: Pending = {}, assumeEjected: number[] = [], keepFreePct: number = keepNow(), haRestart = false) {
+  async function planEvacuation(
+    ticket: string,
+    from: string,
+    ids?: number[],
+    only?: string,
+    pending: Pending = {},
+    assumeEjected: number[] = [],
+    keepFreePct: number = keepNow(),
+    haRestart: boolean | number[] = false,
+  ) {
+    const haMay = (id: number) => haRestart === true || (Array.isArray(haRestart) && haRestart.includes(id));
     const [resources, maint] = await Promise.all([pve.get<RawResource[]>("/cluster/resources", ticket), haMaintenance(ticket)]);
     // Nothing is planned onto a node in maintenance (ADR 0045), and nothing at all when that can't be read (R12, G H2).
     if (!maint)
@@ -605,17 +617,18 @@ export function createJobs(ctx: JobsContext) {
       pve.get<{ group?: string; nodes?: string; restricted?: number }[]>("/cluster/ha/groups", ticket).catch(() => []),
     ]);
     // Proxmox VE 8 has no rules (404/501): nothing to read, and its groups are handled above. Unread means not offered.
-    const [haRules, haPolicy] = haRestart
-      ? await Promise.all([
-          pve.get<RawHaRule[]>("/cluster/ha/rules", ticket).catch((): RawHaRule[] => []),
-          pve
-            .get<{ ha?: unknown }>("/cluster/options", ticket)
-            .then((o) => props(o.ha).shutdown_policy ?? "conditional")
-            .catch(() => null),
-        ])
-      : [[] as RawHaRule[], null];
+    const [haRules, haPolicy] =
+      haRestart === true || (Array.isArray(haRestart) && haRestart.length > 0)
+        ? await Promise.all([
+            pve.get<RawHaRule[]>("/cluster/ha/rules", ticket).catch((): RawHaRule[] => []),
+            pve
+              .get<{ ha?: unknown }>("/cluster/options", ticket)
+              .then((o) => props(o.ha).shutdown_policy ?? "conditional")
+              .catch(() => null),
+          ])
+        : [[] as RawHaRule[], null];
     const onlineNames = online.map((n) => n.node ?? "").filter(Boolean);
-    const haNextOf = (type: string, id: number) => (haPolicy === "migrate" ? haNextNodes(haRules, `${type === "lxc" ? "ct" : "vm"}:${id}`, from, onlineNames) : undefined);
+    const haNextOf = (type: string, id: number) => (haPolicy === "migrate" && haMay(id) ? haNextNodes(haRules, `${type === "lxc" ? "ct" : "vm"}:${id}`, from, onlineNames) : undefined);
     const haNodesOf = (type: string, id: number) => {
       const group = haResources.find((r) => r.sid === `${type === "lxc" ? "ct" : "vm"}:${id}`)?.group;
       const g = group ? haGroups.find((x) => x.group === group && x.restricted === 1) : undefined;
@@ -659,7 +672,7 @@ export function createJobs(ctx: JobsContext) {
           sourceStorages: storagesOf(from),
           ...(haNodesOf(type, id) ? { haNodes: haNodesOf(type, id) as string[] } : {}),
           ...(haNextOf(type, id) ? { haNext: haNextOf(type, id) as string[] } : {}),
-          ...(haRestart && haPolicy !== null && haPolicy !== "migrate" ? { haPolicyNotMigrate: true } : {}),
+          ...(haMay(id) && haPolicy !== null && haPolicy !== "migrate" ? { haPolicyNotMigrate: true } : {}),
         });
       }),
     );
@@ -1144,7 +1157,7 @@ export function createJobs(ctx: JobsContext) {
       },
       moveOff: async (node, ids, arrived, haLater = []) => {
         // Planned with the guests HA moves at the restart, so their room on HA's node is kept; only BossMox's own are moved (review M2).
-        const all = await planEvacuation(t(), node, [...ids, ...haLater], undefined, {}, [], keep, haLater.length > 0);
+        const all = await planEvacuation(t(), node, [...ids, ...haLater], undefined, {}, [], keep, haLater);
         if (all.problems.length) throw new Error(all.problems.join(" "));
         const own = (p: MovePlan, left: number[]) => ({ ...p, moves: p.moves.filter((m) => left.includes(m.id) && !m.byHa) });
         const plan = own(all, ids);
@@ -1152,7 +1165,7 @@ export function createJobs(ctx: JobsContext) {
         const runMoves: MoveDeps = haLater.length
           ? {
               ...moves,
-              plan: async (from, left, only, pending) => own(await planEvacuation(t(), from, [...left, ...haLater.filter((h) => !left.includes(h))], only, pending, [], keep, true), left),
+              plan: async (from, left, only, pending) => own(await planEvacuation(t(), from, [...left, ...haLater.filter((h) => !left.includes(h))], only, pending, [], keep, haLater), left),
             }
           : moves;
         // BossMox's own VM leaves last, as in Empty this node (ADR 0045, A7): while it switches over, nothing else is
