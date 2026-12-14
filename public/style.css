@@ -287,7 +287,7 @@ summary{cursor:pointer;font-weight:650}
 .pvenote.warn{background:var(--warn-bg);color:var(--ink);border-color:var(--warn)}
 .pvedot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
 .pvenote.warn .pvedot{background:var(--warn)}
-@media (max-width:760px){.pvenote{padding:4px 8px}.pvenote .pvetext{display:none}.pvenote.new .pvetext{display:inline}}
+@media (max-width:760px){.pvenote{padding:4px 8px}.pvenote .pvetext{display:none}}
 .meta{color:var(--muted);font-size:13px;margin-top:12px}
 .stbox{padding:18px 24px;overflow:auto;height:100%}
 .stcard{padding:14px 0;border-bottom:1px solid var(--line);display:grid;gap:6px}
