@@ -63,7 +63,7 @@ const TAB = {
       <dt>Operating system</dt><dd>${esc(v.os)}</dd>
       <dt>Processor cores</dt><dd>${v.cores}</dd>
       ${v.running ? `<dt>Address</dt><dd id="vmaddr">${esc(addressWords(v))}</dd>` : ""}
-      ${v.running && v.type === "qemu" ? `<dd class="agenthelp" id="vmagent">${agentHelp(v)}</dd>` : ""}
+      ${v.running && v.type === "qemu" ? `<div class="agentrows" id="vmagent">${agentHelp(v)}</div>` : ""}
       <dt>Starts at boot</dt><dd>${v.startsAtBoot ? "Yes" : "No"}</dd>
       <dt>Snapshots</dt><dd>${v.snapshots.length || "None"}</dd>
     </dl>
@@ -127,6 +127,10 @@ function agentHelp(v) {
   const a = my.addresses?.[v.id];
   if (a?.known && a.inside) return insideHtml(v, a.inside);
   if (!a || a.known) return "";
+  return `<dd class="agenthelp">${agentSetup(v)}</dd>`;
+}
+
+function agentSetup(v) {
   return `<details class="agentmore"><summary>How to set that up</summary><small>The guest agent is a small program inside the VM that tells Proxmox its address and lets it shut down cleanly. To install it: on Debian or Ubuntu, <code>apt install qemu-guest-agent</code>; on Windows, the guest tools on the virtio-win disc. ${v.agent ? "Its setting is already on here, so once it's installed it should show up within a minute." : `Its setting is off here too. Turning it on takes effect after ${esc(v.name)} is shut down and started again.`}</small>${v.agent ? "" : `<button class="linkbtn" data-agenton="${v.id}">Turn on the guest agent setting</button>`}</details>`;
 }
 
@@ -144,8 +148,8 @@ function snapshotAdvice(v) {
 /* What the guest agent says about the inside of the VM (0.3.7), with what it can do for you. */
 function insideHtml(v, inside) {
   const disks = inside.disks.map((d) => `${esc(d.mount)}: ${d.usedGb} of ${d.totalGb} GB used`).join("<br>");
-  return `<div class="agentinside"><small>${[inside.os, inside.host ? `named ${inside.host}` : ""].filter(Boolean).map(esc).join(", ")}</small>${disks ? `<small>${disks}</small>` : ""}
-    <span class="actions"><button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></div>`;
+  return `${inside.os ? `<dt>System inside</dt><dd>${esc(inside.os)}</dd>` : ""}${inside.host ? `<dt>Its own name</dt><dd>${esc(inside.host)}</dd>` : ""}${disks ? `<dt>Space inside</dt><dd>${disks}</dd>` : ""}
+    <dt>Guest agent</dt><dd><span class="agentacts"><button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></dd>`;
 }
 
 /* A guest's address, asked for only while its Overview is showing */
