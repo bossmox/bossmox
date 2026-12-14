@@ -9,6 +9,7 @@ import { selected } from "./list.js";
 import { renderDetail } from "./detail.js";
 
 import { NEXT, onChange, onClick } from "../../core/events.js";
+import { signal } from "../../core/api.js";
 import { my } from "./state.js";
 
 export const after = () => refresh().then(renderDetail);
@@ -169,6 +170,40 @@ export function askRemoveNic(slot) {
   );
 }
 
+/* Passed-through devices (0.3.7): by the cluster's mappings, so the VM can still move between nodes that have them. */
+export async function askDevice(bus) {
+  const v = selected();
+  const word = bus === "usb" ? "USB" : "PCI";
+  let items = [];
+  try {
+    items = (await signal(`api/objects?kind=${bus}-mapping`)).items;
+  } catch (err) {
+    return failDialog(`Couldn't read the ${word} devices`, err);
+  }
+  const usable = items.filter((m) => (m.map ?? []).some((e) => e.node === v.node));
+  if (!items.length)
+    return dialog(`<h3>No ${word} devices named yet</h3><p>Name the device once in Settings, under ${word} devices for VMs, with where it's plugged in on each node. Then add it here.</p>${closeRow}`);
+  dialog(`<h3>Add a ${word} device to ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Device</span><select id="devmap">${items
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}${m.description ? `: ${esc(m.description)}` : ""}${usable.includes(m) ? "" : ` (not on ${esc(v.node)})`}</option>`)
+      .join("")}</select></label>
+    <p class="meta">${v.running ? `${esc(v.name)} is running: ${bus === "usb" ? "a USB device usually appears at once" : "a PCI device appears after it's shut down and started"}. ` : ""}A VM with a device only moves to nodes that have the same device mapped.${bus === "pci" ? " PCI devices also stop live moves." : ""}</p>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-devaddgo="${bus}">Add device</button></div>`);
+}
+
+export function askRemoveDevice(slot) {
+  const v = selected();
+  const d = v.passthrough.find((x) => x.slot === slot);
+  if (!d) return;
+  confirmAction(
+    `Remove ${d.mapping ?? slot} from ${v.name}?`,
+    `The device stays plugged into the node and named in Settings; ${v.name} just stops using it${v.running ? " (for a PCI device, once it's shut down and started)" : ""}.`,
+    "Remove device",
+    () => runAction("device-remove", v.node, `Removing ${d.mapping ?? slot} from ${v.name}`, { ...guestBody(v), slot, confirm: d.raw }, after),
+    true,
+  );
+}
+
 export async function askClone(id) {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
@@ -242,3 +277,10 @@ onClick("templatego", (d, t) => {
     return makeTemplate(+d.templatego);
   }
 });
+onClick("devadd", (d) => askDevice(d.devadd));
+onClick("devaddgo", (d) => {
+  const v = selected();
+  const mapping = $("#devmap")?.value;
+  if (mapping) runAction("device-add", v.node, `Adding ${mapping} to ${v.name}`, { ...guestBody(v), bus: d.devaddgo, mapping }, after);
+});
+onClick("devremove", (d) => askRemoveDevice(d.devremove));

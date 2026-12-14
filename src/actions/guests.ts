@@ -2,7 +2,7 @@ import { clonesOf, type RawConfig } from "../model.js";
 import { containerForm, CreateError, discDownload, discForm, vmForm, type CreateInput } from "../create.js";
 import { SettingsError, settingsForm } from "../guest-settings.js";
 import { SchemaError } from "../schema-check.js";
-import { addDiskForm, addNicForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
+import { addDeviceForm, addDiskForm, addNicForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -257,6 +257,21 @@ export function guestActions(c: ActionContext): Record<string, Action> {
         throw err;
       }
       return pve.post<string>(`${path}/${type === "qemu" ? "move_disk" : "move_volume"}`, who, form);
+    },
+    // Passthrough by cluster mapping (0.3.7): VMs only; Proxmox checks Mapping.Use on the mapping.
+    "device-add": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs take passed-through devices here.");
+      const form = await withConfig(path, who, (c) => addDeviceForm(c, text(body.bus, 4), text(body.mapping, 40)));
+      await pve.put<null>(`${path}/config`, who, form);
+      return null;
+    },
+    "device-remove": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      const form = await withConfig(path, who, (c) => removeDeviceForm(c, text(body.slot, 12), body.confirm));
+      await pve.put<null>(`${path}/config`, who, form);
+      return null;
     },
     "nic-add": async (name, who, body) => {
       const { path } = guestPath(name, body);

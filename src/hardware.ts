@@ -264,3 +264,43 @@ export function pickAddresses(type: "qemu" | "lxc", raw: unknown): string[] {
     .flatMap((i) => (i["ip-addresses"] ?? []).map((a) => a["ip-address"] ?? ""))
     .filter(usable);
 }
+
+/*
+ * Passed-through devices (0.3.7): a VM gets a USB or PCI device by its cluster mapping (Settings → USB / PCI devices),
+ * so the VM can move to any node that has the same device mapped. Raw host devices are root-only in Proxmox and stay
+ * shown, not added, here.
+ */
+const DEVICE_SLOT = /^(usb|hostpci)(\d+)$/;
+const MAPPING_ID = /^[a-z][a-z0-9_-]{1,39}$/i;
+const SLOTS = { usb: 14, pci: 16 };
+
+export function readDevices(config: Config) {
+  return Object.entries(config)
+    .filter(([k]) => DEVICE_SLOT.test(k))
+    .map(([slot, raw]) => {
+      const value = String(raw);
+      const mapping = part(value, "mapping");
+      return { slot, bus: slot.startsWith("usb") ? "usb" : "pci", ...(mapping ? { mapping } : {}), raw: value };
+    })
+    .sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }));
+}
+
+export function addDeviceForm(config: Config, bus: string, mapping: string): Record<string, string> {
+  if (bus !== "usb" && bus !== "pci") throw new HardwareError("That request isn't valid.");
+  if (!MAPPING_ID.test(mapping)) throw new HardwareError("Pick one of the devices named in Settings.");
+  const prefix = bus === "usb" ? "usb" : "hostpci";
+  const used = readDevices(config).filter((d) => d.bus === bus);
+  if (used.some((d) => d.mapping === mapping)) throw new HardwareError(`${mapping} is already added to this VM.`);
+  const free = Array.from({ length: SLOTS[bus] }, (_, i) => `${prefix}${i}`).find((s) => config[s] === undefined);
+  if (!free) throw new HardwareError(`This VM has all its ${bus === "usb" ? "USB" : "PCI"} slots in use.`);
+  // PCI Express needs the q35 machine type; on the older i440fx type the device goes on the plain PCI bus.
+  const q35 = /^(pc-)?q35/.test(String(config.machine ?? "").split(",")[0] ?? "");
+  return { [free]: bus === "pci" && q35 ? `mapping=${mapping},pcie=1` : `mapping=${mapping}` };
+}
+
+export function removeDeviceForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+  if (!DEVICE_SLOT.test(slot) || config[slot] === undefined) throw new HardwareError("That device isn't on this VM any more.");
+  // The device the person saw: if the slot now holds something else, nothing is removed.
+  if (confirm !== String(config[slot])) throw new HardwareError("That device has changed since BossMox looked. Check again, then remove it.");
+  return { delete: slot };
+}

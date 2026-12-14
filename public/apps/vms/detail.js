@@ -79,6 +79,18 @@ const TAB = {
       <div class="hwhead"><h3>Disks</h3>${lock ? `<button class="btn" data-diskadd="1">Add a disk</button>` : ""}</div>${v.disks.map(disk).join("") || `<p class="empty">No disks.</p>`}
       ${v.type === "qemu" ? discSection(v) : ""}
       <div class="hwhead"><h3>Network</h3>${lock ? `<button class="btn" data-nicadd="1">Add a network card</button>` : ""}</div>${v.nics.map(nic).join("") || `<p class="empty">Not connected to a network.</p>`}
+      ${
+        v.type === "qemu"
+          ? `<div class="hwhead"><h3>Passed-through devices</h3>${lock ? `<span class="actions"><button class="btn" data-devadd="usb">Add a USB device</button><button class="btn" data-devadd="pci">Add a PCI device</button></span>` : ""}</div>${
+              (v.passthrough ?? [])
+                .map(
+                  (d) =>
+                    `<div class="snap"><div>${esc(d.mapping ?? (d.bus === "usb" ? "USB device" : "PCI device"))}<small>${d.mapping ? `${d.bus === "usb" ? "USB" : "PCI"}, named in Settings` : `${esc(d.raw)}: set straight on the node, so this VM can't move`}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-devremove="${esc(d.slot)}">Remove</button></div>` : ""}</div>`,
+                )
+                .join("") || `<p class="empty">None.</p>`
+            }`
+          : ""
+      }
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (

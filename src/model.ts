@@ -1,6 +1,6 @@
 import { advancedValues } from "./guest-advanced.js";
 import { readSettings } from "./guest-settings.js";
-import { readDisks, readNics } from "./hardware.js";
+import { readDisks, readDevices, readNics } from "./hardware.js";
 /** Turns raw Proxmox answers into the plain-language view the screens use. */
 
 export interface RawResource {
@@ -170,6 +170,8 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         ],
         disks: config ? readDisks(r.type === "lxc" ? "lxc" : "qemu", config) : [],
         nics: config ? readNics(r.type === "lxc" ? "lxc" : "qemu", config) : [],
+        // USB and PCI devices passed through to a VM (0.3.7).
+        passthrough: config && r.type !== "lxc" ? readDevices(config) : [],
         agent: String(config?.agent ?? "").startsWith("1") || /enabled=1/.test(String(config?.agent ?? "")),
         startsAtBoot: config?.onboot === 1,
         // HA's state when HA manages it (ADR 0036), and a lock such as a half-finished move.
