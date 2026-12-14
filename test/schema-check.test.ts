@@ -71,3 +71,20 @@ test("Advanced changes: only offered fields get through; empty goes back to Prox
   assert.throws(() => advancedChanges("lxc", { "mp0": "/x" }), /can't be changed here/);
   assert.throws(() => advancedChanges("qemu", { constructor: 1 }), /can't be changed here/);
 });
+
+test("a guest's Advanced values are read back, packed ones as their parts", async () => {
+  const { advancedValues } = await import("../src/guest-advanced.js");
+  const values = advancedValues("qemu", { cpuunits: 200, audio0: "device=ich9-intel-hda,driver=spice", args: "-foo", name: "web" });
+  assert.deepEqual(values, { cpuunits: "200", audio0: { device: "ich9-intel-hda", driver: "spice" } });
+});
+
+test("settings: hand-written and Advanced changes go in one request, deletes merged", async () => {
+  const { settingsForm } = await import("../src/guest-settings.js");
+  const form = settingsForm("qemu", { cores: 2, localtime: 1 }, { cores: 4 }, { cpuunits: 300, localtime: "" }, false);
+  assert.equal(form.cores, "4");
+  assert.equal(form.cpuunits, "300");
+  assert.equal(form.delete, "localtime");
+  assert.deepEqual(settingsForm("qemu", {}, {}, { keyboard: "de" }, false), { keyboard: "de" });
+  assert.throws(() => settingsForm("qemu", {}, {}, {}, false), /Nothing changed/);
+  assert.throws(() => settingsForm("qemu", {}, {}, { args: "-x" }, false), /can't be changed here/);
+});

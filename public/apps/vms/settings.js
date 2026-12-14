@@ -27,6 +27,67 @@ export async function loadCpuTypes(node) {
   }
 }
 
+/** Every other Proxmox option for one kind of guest, from Proxmox's schema (ADR 0055). Loaded once per kind. */
+export async function loadAdvanced(type) {
+  my.advFields ??= {};
+  if (my.advFields[type]) return;
+  try {
+    my.advFields[type] = (await signal(`api/guest-advanced?type=${type === "lxc" ? "lxc" : "qemu"}`)).fields;
+  } catch {
+    return;
+  }
+  const v = selected();
+  const box = $("#advbody");
+  if (box && v?.type === type) box.innerHTML = advancedInputs(v);
+}
+
+const advDefault = (f) => (f.default === undefined ? "Proxmox default" : `Proxmox default (${f.type === "boolean" ? (f.default ? "on" : "off") : f.default})`);
+function advInput(f, now, attrs) {
+  const value = now ?? "";
+  if (f.type === "boolean")
+    return `<select ${attrs}><option value="">${esc(advDefault(f))}</option><option value="1" ${value === "1" ? "selected" : ""}>On</option><option value="0" ${value === "0" ? "selected" : ""}>Off</option></select>`;
+  if (f.choices)
+    return `<select ${attrs}><option value="">${esc(advDefault(f))}</option>${f.choices.map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+  const num = f.type === "integer" || f.type === "number";
+  return `<input ${attrs} ${num ? `type="number" ${f.min !== undefined ? `min="${f.min}"` : ""} ${f.max !== undefined ? `max="${f.max}"` : ""} ${f.type === "number" ? 'step="any"' : ""}` : 'autocomplete="off" spellcheck="false"'} value="${esc(value)}" placeholder="${esc(advDefault(f))}">`;
+}
+
+/** The Advanced fields, each with Proxmox's own help line. Packed ones show each part. */
+function advancedInputs(v) {
+  const fields = my.advFields?.[v.type];
+  if (!fields) return `<p class="meta">Loading Proxmox's options…</p>`;
+  const now = my.setBase?.id === v.id ? my.setBase.advanced : (v.advanced ?? {});
+  return fields
+    .map((f) =>
+      f.type === "parts"
+        ? `<fieldset class="advparts"><legend>${esc(f.name)}</legend><p class="meta">${esc(f.help)}</p><div class="createrow">${f.parts
+            .map((p) => `<label class="field"><span>${esc(p.name)}</span>${advInput(p, now[f.name]?.[p.name], `data-adv="${esc(f.name)}" data-part="${esc(p.name)}" title="${esc(p.help)}"`)}</label>`)
+            .join("")}</div></fieldset>`
+        : `<label class="field"><span>${esc(f.name)}</span>${advInput(f, now[f.name], `data-adv="${esc(f.name)}"`)}<small class="meta">${esc(f.help)}</small></label>`,
+    )
+    .join("");
+}
+
+/** What changed under Advanced: a value, an object of parts, or "" to go back to Proxmox's default. */
+function advancedChanges(v) {
+  const out = {};
+  const base = my.setBase?.id === v.id ? my.setBase.advanced : (v.advanced ?? {});
+  const parts = {};
+  document.querySelectorAll("#setform [data-adv]").forEach((el) => {
+    const name = el.dataset.adv;
+    if (el.dataset.part) {
+      parts[name] ??= {};
+      if (el.value !== "") parts[name][el.dataset.part] = el.value;
+    } else if (el.value !== (base[name] ?? "")) out[name] = el.value;
+  });
+  for (const [name, given] of Object.entries(parts)) {
+    const was = base[name] ?? {};
+    const same = Object.keys(given).length === Object.keys(was).length && Object.entries(given).every(([k, val]) => was[k] === val);
+    if (!same) out[name] = Object.keys(given).length ? given : "";
+  }
+  return out;
+}
+
 /* Changing a VM or container's settings. The whole tab is the form, and only what changed gets sent. */
 const CPU_COMMON = [
   ["", "Proxmox default (kvm64)"],
@@ -116,7 +177,7 @@ export function settingsPane(v) {
   if (!s) return `<p class="meta">Proxmox didn't return this guest's settings.</p>`;
   // What the form shows. Refreshes update v.settings but don't redraw the form, so changes are counted against this copy:
   // otherwise a field nobody touched here would be saved back over a change made elsewhere meanwhile (#56).
-  my.setBase = { id: v.id, settings: { ...s } };
+  my.setBase = { id: v.id, settings: { ...s }, advanced: structuredClone(v.advanced ?? {}) };
   const cpu = [...CPU_COMMON, ...(my.cpuTypes ?? []).filter((c) => !CPU_COMMON.some(([k]) => k === c)).map((c) => [c, c])];
   const common = `<h3 class="sethead">General</h3>
     ${setText("name", "Name", s.name, 'maxlength="63"')}
@@ -163,7 +224,8 @@ export function settingsPane(v) {
     ${setCheck("keyctl", "Keyctl, also needed for Docker in an unprivileged container", s.keyctl)}
     ${setCheck("fuse", "FUSE file systems", s.fuse)}
     <p class="meta">System: ${esc(s.system || "unknown")}. ${s.unprivileged ? "Unprivileged" : "Privileged"} container. These can't be changed after it's made.</p>`;
-  return `<form id="setform" autocomplete="off">${body}<div class="setbar"><button type="button" class="btn" id="setundo" data-setundo="1" disabled>Undo changes</button><button type="button" class="btn primary" id="setsave" data-setsave="1" disabled>Save changes</button></div></form>
+  const advanced = `<details class="upgroup advgroup"><summary>Advanced: every other Proxmox option</summary><p class="meta">Proxmox's own names and help. Blank means Proxmox's default.</p><div id="advbody">${advancedInputs(v)}</div></details>`;
+  return `<form id="setform" autocomplete="off">${body}${advanced}<div class="setbar"><button type="button" class="btn" id="setundo" data-setundo="1" disabled>Undo changes</button><button type="button" class="btn primary" id="setsave" data-setsave="1" disabled>Save changes</button></div></form>
     <details class="upgroup"><summary>Technical details</summary><div class="raw">${Object.entries(v.tech)
       .map(([k, val]) => `<span>${esc(k)}</span><code>${esc(val)}</code>`)
       .join("")}</div></details>`;
@@ -193,7 +255,7 @@ function settingsChanges(v) {
 export function settingsTouched() {
   const v = selected();
   if (!v?.settings) return;
-  const n = Object.keys(settingsChanges(v)).length;
+  const n = Object.keys(settingsChanges(v)).length + Object.keys(advancedChanges(v)).length;
   $("#setsave").disabled = !n;
   $("#setundo").disabled = !n;
   $("#setsave").textContent = n ? `Save ${n} ${n === 1 ? "change" : "changes"}` : "Save changes";
@@ -202,10 +264,11 @@ export function settingsTouched() {
 export function saveSettings() {
   const v = selected();
   const changes = settingsChanges(v);
+  const advanced = advancedChanges(v);
   const name = changes.name;
   const taken = name && cluster().vms.find((g) => g.id !== v.id && g.name.toLowerCase() === name.toLowerCase());
   const go = () =>
-    runAction("guest-settings", v.node, `Saving ${name ?? v.name}`, { ...guestBody(v), changes }, async () => {
+    runAction("guest-settings", v.node, `Saving ${name ?? v.name}`, { ...guestBody(v), changes, advanced }, async () => {
       await refresh();
       await loadWaiting(v);
       renderDetail();

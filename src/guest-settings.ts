@@ -1,3 +1,5 @@
+import { advancedChanges } from "./guest-advanced.js";
+
 type Config = Record<string, string | number | undefined>;
 type Kind = "qemu" | "lxc";
 
@@ -207,6 +209,25 @@ export function changesForm(kind: Kind, c: Config, changes: Record<string, unkno
     on("features", [...merged].map(([k, v]) => `${k}=${v}`).join(","));
   }
   if (remove.length) form.delete = remove.join(",");
+  if (!Object.keys(form).length) wrong("Nothing changed.");
+  return form;
+}
+
+/**
+ * The hand-written settings and the Advanced ones (ADR 0055) in one change. They never name the same Proxmox
+ * setting: Advanced leaves out everything the hand-written ones set (LEFT_OUT, tested).
+ */
+export function settingsForm(kind: Kind, c: Config, changes: Record<string, unknown>, advanced: Record<string, unknown>, running: boolean) {
+  const hand = Object.keys(changes).length ? changesForm(kind, c, changes, running) : {};
+  const more = advancedChanges(kind, advanced);
+  const form: Record<string, string> = { ...hand };
+  for (const [k, v] of Object.entries(more.form)) {
+    if (Object.hasOwn(hand, k)) wrong(`${k} was changed twice.`);
+    form[k] = v;
+  }
+  const remove = [...(hand.delete ? hand.delete.split(",") : []), ...more.remove];
+  if (remove.length) form.delete = [...new Set(remove)].join(",");
+  else delete form.delete;
   if (!Object.keys(form).length) wrong("Nothing changed.");
   return form;
 }

@@ -1,6 +1,7 @@
 import { clonesOf, type RawConfig } from "../model.js";
 import { containerForm, CreateError, discDownload, discForm, vmForm, type CreateInput } from "../create.js";
-import { changesForm, SettingsError } from "../guest-settings.js";
+import { SettingsError, settingsForm } from "../guest-settings.js";
+import { SchemaError } from "../schema-check.js";
 import { addDiskForm, addNicForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
@@ -108,13 +109,17 @@ export function guestActions(c: ActionContext): Record<string, Action> {
     },
     "guest-settings": async (name, who, body) => {
       const { path } = guestPath(name, body);
-      if (typeof body.changes !== "object" || body.changes === null || Array.isArray(body.changes)) throw new HttpError(400, "That request isn't valid.");
+      const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+      const changes = body.changes ?? {};
+      const advanced = body.advanced ?? {};
+      if (!isObject(changes) || !isObject(advanced)) throw new HttpError(400, "That request isn't valid.");
+      const kind = kindOf(body);
       const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config`, who.ticket), pve.get<{ status?: string }>(`${path}/status/current`, who.ticket)]);
       try {
-        await pve.put<null>(`${path}/config`, who, changesForm(kindOf(body), config, body.changes as Record<string, unknown>, status.status === "running"));
+        await pve.put<null>(`${path}/config`, who, settingsForm(kind, config, changes, advanced, status.status === "running"));
         return null;
       } catch (err) {
-        if (err instanceof SettingsError) throw new HttpError(400, err.message);
+        if (err instanceof SettingsError || err instanceof SchemaError) throw new HttpError(400, err.message);
         throw err;
       }
     },

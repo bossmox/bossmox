@@ -90,3 +90,28 @@ export function advancedChanges(kind: GuestKind, changes: Record<string, unknown
   }
   return { form, remove };
 }
+
+/** A packed value from a guest's config, as its parts. The part written without a key is the field's default key. */
+export function unpack(field: SchemaField, value: string): Record<string, string> {
+  const keyless = Object.entries(field.parts ?? {}).find(([, p]) => p.default_key)?.[0];
+  const out: Record<string, string> = {};
+  for (const piece of value.split(",")) {
+    if (!piece) continue;
+    const at = piece.indexOf("=");
+    if (at < 0) {
+      if (keyless) out[keyless] = piece;
+    } else out[piece.slice(0, at)] = piece.slice(at + 1);
+  }
+  return out;
+}
+
+/** The current value of each Advanced field a guest has set; a field not listed is on Proxmox's default. */
+export function advancedValues(kind: GuestKind, config: Record<string, unknown>) {
+  const out: Record<string, string | Record<string, string>> = {};
+  for (const [name, field] of advancedFields(kind)) {
+    if (!Object.hasOwn(config, name) || config[name] === undefined) continue;
+    const raw = String(config[name]);
+    out[name] = field.parts ? unpack(field, raw) : raw;
+  }
+  return out;
+}

@@ -4,7 +4,9 @@
  */
 import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
+import { advancedForm } from "../guest-advanced.js";
 import { waitingChanges } from "../guest-settings.js";
+import { PVE_SCHEMA } from "../pve-schema.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
 import { pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
@@ -145,6 +147,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const list = await pve.get<{ name?: string }[]>(`/nodes/${encodeURIComponent(name)}/capabilities/qemu/cpu`, session.ticket);
       return json(res, 200, { types: list.flatMap((c) => (c.name ? [c.name] : [])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) });
+    },
+    "/api/guest-advanced": async (_route, _session, params, _req, res) => {
+      // The Advanced fields for one kind of guest, from Proxmox's pinned schema (ADR 0055). The same for everyone.
+      return json(res, 200, { fields: advancedForm(params.get("type") === "lxc" ? "lxc" : "qemu"), source: PVE_SCHEMA.source });
     },
     "/api/guest-waiting": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";

@@ -7,7 +7,7 @@ import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
 import { checkSnapshots } from "./lifecycle.js";
-import { discSection, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
+import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
 import { cluster, refresh } from "../../core/live.js";
 import { onClick } from "../../core/events.js";
@@ -43,6 +43,7 @@ export function renderDetail() {
   if (my.tab === "overview") loadUsage();
   if (my.tab === "settings") {
     if (!my.cpuTypes) loadCpuTypes(v.node);
+    loadAdvanced(v.type);
     loadWaiting(v);
   }
 }

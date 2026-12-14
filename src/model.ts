@@ -1,3 +1,4 @@
+import { advancedValues } from "./guest-advanced.js";
 import { readSettings } from "./guest-settings.js";
 import { readDisks, readNics } from "./hardware.js";
 /** Turns raw Proxmox answers into the plain-language view the screens use. */
@@ -155,6 +156,8 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         os: (Object.hasOwn(OS_NAMES, String(config?.ostype ?? "")) ? OS_NAMES[String(config?.ostype)] : undefined) ?? (config?.ostype ? String(config.ostype) : "Not set"),
         template,
         settings: config ? readSettings(r.type === "lxc" ? "lxc" : "qemu", config) : null,
+        // Every other option Proxmox has, from its schema (ADR 0055); only the ones this guest has set.
+        advanced: config ? advancedValues(r.type === "lxc" ? "lxc" : "qemu", config) : null,
         // Everything that would break if a storage went away, disc drives and left-over disks included.
         usesStorage: [
           ...new Set(
