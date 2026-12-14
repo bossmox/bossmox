@@ -284,3 +284,38 @@ onClick("devaddgo", (d) => {
   if (mapping) runAction("device-add", v.node, `Adding ${mapping} to ${v.name}`, { ...guestBody(v), bus: d.devaddgo, mapping }, after);
 });
 onClick("devremove", (d) => askRemoveDevice(d.devremove));
+
+/* Guest agent (0.3.7): reset a password inside the VM, and hand unused disk space back to the storage. */
+function askAgentPassword() {
+  const v = selected();
+  dialog(`<h3>Reset a password inside ${esc(v.name)}</h3><p>The guest agent sets it for an account that already exists in ${esc(v.name)}, such as root or Administrator. Nobody needs to be signed in.</p><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Account</span><input id="agentuser" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>New password</span><input id="agentpw1" type="password" autocomplete="new-password"></label>
+    <label class="field"><span>The same password again</span><input id="agentpw2" type="password" autocomplete="new-password"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-agentpwgo="1">Reset password</button></div>`);
+  $("#agentuser").focus();
+}
+
+function agentPassword() {
+  const v = selected();
+  const username = $("#agentuser").value.trim();
+  const password = $("#agentpw1").value;
+  if (!username) return formError("Type the account's name.");
+  if (password !== $("#agentpw2").value) return formError("The two passwords don't match.");
+  if (password.length < 5) return formError("Use at least 5 characters.");
+  runAction("guest-password", v.node, `Resetting ${username}'s password in ${v.name}`, { ...guestBody(v), username, password, confirm: username }, after);
+}
+
+function askTrim() {
+  const v = selected();
+  confirmAction(
+    `Free unused space in ${v.name}?`,
+    `${v.name} tells its storage which parts of its disks it no longer uses, so thin storage can take them back. It keeps running; on a big disk this can take a few minutes. Disks need the discard option on for it to help.`,
+    "Free space",
+    () => runAction("guest-trim", v.node, `Freeing unused space in ${v.name}`, guestBody(v), after),
+  );
+}
+
+onClick("agentpw", () => askAgentPassword());
+onClick("agentpwgo", () => agentPassword());
+onClick("agenttrim", () => askTrim());

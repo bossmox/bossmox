@@ -125,6 +125,7 @@ function drawAgentHelp(v) {
 
 function agentHelp(v) {
   const a = my.addresses?.[v.id];
+  if (a?.known && a.inside) return insideHtml(v, a.inside);
   if (!a || a.known) return "";
   return `<details class="agentmore"><summary>How to set that up</summary><small>The guest agent is a small program inside the VM that tells Proxmox its address and lets it shut down cleanly. To install it: on Debian or Ubuntu, <code>apt install qemu-guest-agent</code>; on Windows, the guest tools on the virtio-win disc. ${v.agent ? "Its setting is already on here, so once it's installed it should show up within a minute." : `Its setting is off here too. Turning it on takes effect after ${esc(v.name)} is shut down and started again.`}</small>${v.agent ? "" : `<button class="linkbtn" data-agenton="${v.id}">Turn on the guest agent setting</button>`}</details>`;
 }
@@ -138,6 +139,13 @@ function snapshotAdvice(v) {
     return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.${move.length ? " Moving the disk to storage that can take them makes snapshots work." : ""}</div>${buttons}</div>`;
   }
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
+}
+
+/* What the guest agent says about the inside of the VM (0.3.7), with what it can do for you. */
+function insideHtml(v, inside) {
+  const disks = inside.disks.map((d) => `${esc(d.mount)}: ${d.usedGb} of ${d.totalGb} GB used`).join("<br>");
+  return `<div class="agentinside"><small>${[inside.os, inside.host ? `named ${inside.host}` : ""].filter(Boolean).map(esc).join(", ")}</small>${disks ? `<small>${disks}</small>` : ""}
+    <span class="actions"><button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></div>`;
 }
 
 /* A guest's address, asked for only while its Overview is showing */
@@ -161,7 +169,7 @@ export async function loadAddress(v) {
   }
   try {
     const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    my.addresses[v.id] = { list: r.addresses, known: r.known, at: Date.now() };
+    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside, at: Date.now() };
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
     if (my.sel === v.id) drawAgentHelp(v);
   } catch {

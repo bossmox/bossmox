@@ -3,6 +3,7 @@ import { containerForm, CreateError, discDownload, discForm, vmForm, type Create
 import { SettingsError, settingsForm } from "../guest-settings.js";
 import { checkField, fieldsOf, SchemaError, type SchemaField } from "../schema-check.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
+import { passwordForm } from "../guest-agent.js";
 import { addDeviceForm, addDiskForm, addNicForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
@@ -99,6 +100,20 @@ export function guestActions(c: ActionContext): Record<string, Action> {
         throw err;
       }
       await pve.put<null>(`${path}/snapshot/${snap}/config`, who, { description });
+      return null;
+    },
+    // Guest agent (0.3.7): VMs only. Proxmox checks VM.GuestAgent.Unrestricted / FileSystemMgmt. The password is never logged.
+    "guest-password": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only a VM's guest agent can reset a password.");
+      const { username, password } = passwordForm(body);
+      await pve.post<unknown>(`${path}/agent/set-user-password`, who, { username, password, crypted: "0" });
+      return null;
+    },
+    "guest-trim": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      await pve.post<unknown>(`${path}/agent/fstrim`, who, {});
       return null;
     },
     "snapshot-delete": (name, who, body) => {

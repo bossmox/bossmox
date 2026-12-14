@@ -813,6 +813,8 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
+      // Whose password was reset, never the password.
+      ...(action === "guest-password" ? { user: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).
       ...(action === "several-start" && Array.isArray(body.guests) ? { what: text(body.what, 16), guests: body.guests.slice(0, 200).map(Number).join(",") } : {}),
     });
