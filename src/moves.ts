@@ -540,8 +540,15 @@ export async function runMoveOff(record: MoveRecord, deps: MoveDeps, node: strin
 /**
  * Writes down where a guest moved off `node` went. A guest already away from another node keeps that node as its
  * home, and only where it is now changes. One that has just arrived back on its own home isn't away any more.
+ * An older entry counts only while the guest is still where BossMox left it: one moved by hand since lives on `node`
+ * now, so `node` is its home (0.3.7: the lab's "not home yet: db" came from a stale entry overriding where db lived).
  */
-function recordAway(record: MoveRecord, node: string, by: string, g: { id: number; name: string; type: "qemu" | "lxc" }, to: string) {
+export function recordAway(record: MoveRecord, node: string, by: string, g: { id: number; name: string; type: "qemu" | "lxc" }, to: string) {
+  for (const [other, a] of Object.entries(record.away)) {
+    if (!a.guests.some((x) => x.id === g.id && x.to !== node)) continue;
+    a.guests = a.guests.filter((x) => x.id !== g.id);
+    if (!a.guests.length) delete record.away[other];
+  }
   const home = Object.entries(record.away).find(([, a]) => a.guests.some((x) => x.id === g.id));
   if (home) {
     const [homeNode, entry] = home;
