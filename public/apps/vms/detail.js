@@ -31,9 +31,11 @@ export function renderDetail() {
       <div class="actions">${
         v.template
           ? `<button class="btn primary" data-clone="${v.id}">New from template</button>`
-          : v.running
-            ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button><button class="btn" data-power="stop">Force off</button>`
-            : `<button class="btn primary" data-power="start">Start</button>`
+          : v.paused
+            ? `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="stop">Force off</button>`
+            : v.running
+              ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
+              : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
       }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : ""}><button class="btn" ${v.running ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
     <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${my.tab === k}" class="${my.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>

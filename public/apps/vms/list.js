@@ -26,7 +26,7 @@ export const typeIcon = (v, named = true) =>
 
 export const dotClass = (v) => (v.issues.length ? "warn" : v.running ? "running" : "");
 
-export const stateWord = (v) => `${v.template ? "Template" : v.paused ? "Paused" : v.running ? "Running" : "Shut down"} on ${v.node}`;
+export const stateWord = (v) => `${v.template ? "Template" : v.paused ? "Paused" : v.running ? "Running" : v.hibernated ? "Hibernated" : "Shut down"} on ${v.node}`;
 
 export function vmsShell() {
   return `<div class="vms"><aside>

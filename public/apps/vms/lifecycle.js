@@ -57,12 +57,23 @@ const POWER_WORDS = {
   shutdown: { title: "Shut down", line: (v) => `This asks ${v.name} to shut down properly, which can take a minute. If it won't respond, use Force off.` },
   reboot: { title: "Restart", line: (v) => `This asks ${v.name} to restart properly. It's offline until it comes back.` },
   stop: { title: "Force off", line: (v) => `This cuts the power to ${v.name}, like pulling the plug. Anything it hasn't saved is lost. Use it only if Shut down doesn't work.` },
+  suspend: {
+    title: "Pause",
+    line: (v) => `${v.name} stops where it is and stays in ${v.node}'s memory. Resume picks up at once. If ${v.node} restarts while it's paused, it's lost like a power cut.`,
+  },
+  hibernate: {
+    title: "Hibernate",
+    line: (v) =>
+      `${v.name}'s memory is saved to storage and it powers off, freeing ${v.node}'s memory. Start picks up where it left off. It needs free storage about the size of its memory (${v.memTotalGb} GB).`,
+  },
+  resume: { title: "Resume", line: (v) => `${v.name} carries on from where it was paused.` },
 };
 
 export function askPower(power, id = my.sel) {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
-  const w = POWER_WORDS[power];
+  // Starting a hibernated VM resumes it, so it's offered and worded as Resume.
+  const w = power === "start" && v.hibernated ? { title: "Resume", line: (g) => `${g.name} starts from where it was hibernated, with everything it had open.` } : POWER_WORDS[power];
   const help =
     power === "shutdown" || power === "reboot"
       ? {

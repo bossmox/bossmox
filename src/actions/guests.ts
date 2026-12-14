@@ -9,7 +9,9 @@ import type { ActionContext } from "../server.js";
 import type { Action } from "./action.js";
 import { HttpError } from "../http-error.js";
 
-const POWER = new Set(["start", "shutdown", "reboot", "stop"]);
+const POWER = new Set(["start", "shutdown", "reboot", "stop", "suspend", "resume", "hibernate"]);
+/** Pause, hibernate and resume are for VMs only: Proxmox's container suspend is experimental and failed on the lab (0.3.7). */
+const VM_ONLY = new Set(["suspend", "resume", "hibernate"]);
 const UEFI_WINDOW_MS = 8000;
 const UEFI_GAP_MS = 1200;
 const BIOS_SETTLE_MS = 8000;
@@ -23,6 +25,9 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const power = text(body.power, 16);
       if (!POWER.has(power)) throw new HttpError(400, "That request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "That wasn't confirmed.");
+      if (VM_ONLY.has(power) && body.type !== "qemu") throw new HttpError(400, "Only VMs can be paused or hibernated.");
+      // Hibernate is Proxmox's suspend to disk: memory goes to storage, the VM powers off, and Start resumes it.
+      if (power === "hibernate") return pve.post<string>(`${path}/status/suspend`, who, { todisk: "1" });
       // Force off has to win over a shutdown that's stuck waiting for the guest.
       return pve.post<string>(`${path}/status/${power}`, who, power === "stop" ? { "overrule-shutdown": "1" } : {});
     },

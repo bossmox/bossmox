@@ -148,6 +148,8 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         // A paused guest is still on: Proxmox pauses one for a moment while it's being cloned, among other reasons.
         running: r.status === "running" || r.status === "paused",
         paused: r.status === "paused",
+        // Hibernated: Proxmox saved its memory to disk and powered it off; Start resumes it (checked on the lab, 0.3.7).
+        hibernated: r.status === "stopped" && r.lock === "suspended",
         cpuPct: Math.round((r.cpu ?? 0) * 100),
         cores: Number(r.maxcpu ?? 0),
         memUsedGb: gb(r.mem),
