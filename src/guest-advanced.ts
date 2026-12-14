@@ -51,7 +51,7 @@ const numbered = (name: string) => name.endsWith("[n]");
 
 /** The fields offered under Advanced for one kind of guest, in name order. */
 export function advancedFields(kind: GuestKind): [string, SchemaField][] {
-  return Object.entries(fieldsOf(PVE_SCHEMA, OPERATION[kind])).filter(([name, f]) => !numbered(name) && !LEFT_OUT[kind].has(name) && checkable(f));
+  return Object.entries(fieldsOf(PVE_SCHEMA, OPERATION[kind])).filter(([name, f]) => !numbered(name) && !LEFT_OUT[kind].has(name) && f.type !== "array" && checkable(f));
 }
 
 /** What a settings screen shows for each Advanced field: its kind of input and Proxmox's own help. */

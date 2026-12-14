@@ -22,6 +22,8 @@ export interface SchemaField {
   format_description?: string;
   /** A packed value (`virtio,bridge=vmbr0`): its parts, each a field of its own. */
   parts?: Record<string, SchemaField>;
+  /** A list: what each entry is. */
+  items?: SchemaField;
 }
 
 export interface PveSchema {
@@ -58,10 +60,18 @@ const fail = (line: string): never => {
   throw new SchemaError(line);
 };
 
+/**
+ * Proxmox writes its patterns in Perl. Three Perl forms it uses have a JavaScript twin: `(?^:` (a group with default
+ * flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
+ */
+export function perlToJs(pattern: string) {
+  return pattern.replaceAll("(?^:", "(?:").replaceAll("\\z", "$").replace(/\{,(\d+)\}/g, "{0,$1}");
+}
+
 function compiled(pattern: string) {
   try {
     // Proxmox's patterns match the whole value.
-    return new RegExp(`^(?:${pattern})$`);
+    return new RegExp(`^(?:${perlToJs(pattern)})$`);
   } catch {
     return null;
   }
@@ -70,6 +80,7 @@ function compiled(pattern: string) {
 /** True when checkField can check this field, so a screen may offer it. */
 export function checkable(field: SchemaField): boolean {
   if (field.alias) return false;
+  if (field.type === "array") return Boolean(field.items) && checkable(field.items as SchemaField);
   if (field.parts) return Object.values(field.parts).every((p) => p.alias !== undefined || (!p.parts && checkable(p)));
   if (field.format && !FORMATS[field.format]) return false;
   if (field.pattern && !compiled(field.pattern)) return false;
@@ -134,6 +145,16 @@ export function checkField(field: SchemaField, value: unknown, label: string): s
   // The part written without its key has to come first.
   out.sort((a, b) => Number(a.includes("=")) - Number(b.includes("=")));
   return out.join(",");
+}
+
+/** The most entries a list may have: a mapping names one device per node. */
+const MAX_LIST = 64;
+
+/** The entries to send for a list field (each checked as the list's item), sent as the same name repeated. */
+export function checkList(field: SchemaField, value: unknown, label: string): string[] {
+  if (field.type !== "array" || !field.items || !checkable(field)) return fail(`BossMox can't check ${label}, so it wasn't sent.`);
+  if (!Array.isArray(value) || value.length > MAX_LIST) return fail(`${label} isn't valid.`);
+  return value.map((v, i) => checkField(field.items as SchemaField, v, `${label} ${i + 1}`));
 }
 
 /** One operation's fields, or an error if the pinned schema doesn't have it (a missing entry is a build mistake). */

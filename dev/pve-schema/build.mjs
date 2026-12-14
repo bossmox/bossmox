@@ -61,6 +61,7 @@ function field(raw) {
     out.parts = {};
     for (const [name, sub] of Object.entries(raw.format)) out.parts[name] = field(sub);
   }
+  if (raw.items && typeof raw.items === "object") out.items = field(raw.items);
   return out;
 }
 

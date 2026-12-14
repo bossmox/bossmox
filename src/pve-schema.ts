@@ -3152,7 +3152,45 @@ export const PVE_SCHEMA: PveSchema = {
           "description": "A list of maps for the cluster nodes.",
           "type": "array",
           "optional": 0,
-          "typetext": "<array>"
+          "typetext": "<array>",
+          "items": {
+            "description": "",
+            "type": "string",
+            "parts": {
+              "description": {
+                "description": "Description of the node specific device.",
+                "type": "string",
+                "maxLength": 4096,
+                "optional": 1
+              },
+              "id": {
+                "description": "The vendor and device ID that is expected. Used for detecting hardware changes",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)"
+              },
+              "iommugroup": {
+                "description": "The IOMMU group in which the device is to be expected in. Used for detecting hardware changes.",
+                "type": "integer",
+                "optional": 1
+              },
+              "node": {
+                "description": "The cluster node name.",
+                "type": "string",
+                "format": "pve-node"
+              },
+              "path": {
+                "description": "The path to the device. If the function is omitted, the whole device is mapped. In that case use the attributes of the first device. You can give multiple paths as a semicolon separated list, the first available will then be chosen on guest start.",
+                "type": "string",
+                "pattern": "(?:[a-f0-9]{4,}:[a-f0-9]{2}:[a-f0-9]{2}(?:.[a-f0-9])?;)*[a-f0-9]{4,}:[a-f0-9]{2}:[a-f0-9]{2}(?:.[a-f0-9])?"
+              },
+              "subsystem-id": {
+                "description": "The subsystem vendor and device ID that is expected. Used for detecting hardware changes.",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)",
+                "optional": 1
+              }
+            }
+          }
         },
         "mdev": {
           "description": "Marks the device(s) as being capable of providing mediated devices.",
@@ -3213,7 +3251,45 @@ export const PVE_SCHEMA: PveSchema = {
           "description": "A list of maps for the cluster nodes.",
           "type": "array",
           "optional": 1,
-          "typetext": "<array>"
+          "typetext": "<array>",
+          "items": {
+            "description": "",
+            "type": "string",
+            "parts": {
+              "description": {
+                "description": "Description of the node specific device.",
+                "type": "string",
+                "maxLength": 4096,
+                "optional": 1
+              },
+              "id": {
+                "description": "The vendor and device ID that is expected. Used for detecting hardware changes",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)"
+              },
+              "iommugroup": {
+                "description": "The IOMMU group in which the device is to be expected in. Used for detecting hardware changes.",
+                "type": "integer",
+                "optional": 1
+              },
+              "node": {
+                "description": "The cluster node name.",
+                "type": "string",
+                "format": "pve-node"
+              },
+              "path": {
+                "description": "The path to the device. If the function is omitted, the whole device is mapped. In that case use the attributes of the first device. You can give multiple paths as a semicolon separated list, the first available will then be chosen on guest start.",
+                "type": "string",
+                "pattern": "(?:[a-f0-9]{4,}:[a-f0-9]{2}:[a-f0-9]{2}(?:.[a-f0-9])?;)*[a-f0-9]{4,}:[a-f0-9]{2}:[a-f0-9]{2}(?:.[a-f0-9])?"
+              },
+              "subsystem-id": {
+                "description": "The subsystem vendor and device ID that is expected. Used for detecting hardware changes.",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)",
+                "optional": 1
+              }
+            }
+          }
         },
         "mdev": {
           "description": "Marks the device(s) as being capable of providing mediated devices.",
@@ -3251,7 +3327,35 @@ export const PVE_SCHEMA: PveSchema = {
         "map": {
           "description": "A list of maps for the cluster nodes.",
           "type": "array",
-          "typetext": "<array>"
+          "typetext": "<array>",
+          "items": {
+            "description": "",
+            "type": "string",
+            "parts": {
+              "description": {
+                "description": "Description of the node specific device.",
+                "type": "string",
+                "maxLength": 4096,
+                "optional": 1
+              },
+              "id": {
+                "description": "The vendor and device ID that is expected. If a USB path is given, it is only used for detecting hardware changes",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)"
+              },
+              "node": {
+                "description": "The cluster node name.",
+                "type": "string",
+                "format": "pve-node"
+              },
+              "path": {
+                "description": "The path to the usb device.",
+                "type": "string",
+                "pattern": "(?^:^(\\d+)\\-(\\d+(\\.\\d+)*)$)",
+                "optional": 1
+              }
+            }
+          }
         }
       }
     },
@@ -3297,7 +3401,35 @@ export const PVE_SCHEMA: PveSchema = {
         "map": {
           "description": "A list of maps for the cluster nodes.",
           "type": "array",
-          "typetext": "<array>"
+          "typetext": "<array>",
+          "items": {
+            "description": "",
+            "type": "string",
+            "parts": {
+              "description": {
+                "description": "Description of the node specific device.",
+                "type": "string",
+                "maxLength": 4096,
+                "optional": 1
+              },
+              "id": {
+                "description": "The vendor and device ID that is expected. If a USB path is given, it is only used for detecting hardware changes",
+                "type": "string",
+                "pattern": "(?^:^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$)"
+              },
+              "node": {
+                "description": "The cluster node name.",
+                "type": "string",
+                "format": "pve-node"
+              },
+              "path": {
+                "description": "The path to the usb device.",
+                "type": "string",
+                "pattern": "(?^:^(\\d+)\\-(\\d+(\\.\\d+)*)$)",
+                "optional": 1
+              }
+            }
+          }
         }
       }
     },

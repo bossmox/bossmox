@@ -90,3 +90,23 @@ test("settings: hand-written and Advanced changes go in one request, deletes mer
   assert.throws(() => settingsForm("qemu", {}, {}, {}, false), /Nothing changed/);
   assert.throws(() => settingsForm("qemu", {}, {}, { args: "-x" }, false), /can't be changed here/);
 });
+
+test("Proxmox's Perl patterns: the three forms it uses are translated, nothing else is touched", async () => {
+  const { perlToJs } = await import("../src/schema-check.js");
+  assert.equal(perlToJs("(?^:^[0-9A-Fa-f]{4}$)"), "(?:^[0-9A-Fa-f]{4}$)");
+  assert.equal(perlToJs(String.raw`(?^:[^\x00-\x1F]+\z)`), String.raw`(?:[^\x00-\x1F]+$)`);
+  assert.equal(perlToJs(String.raw`[A-Za-z0-9\-_\s]{,8}`), String.raw`[A-Za-z0-9\-_\s]{0,8}`);
+  assert.equal(perlToJs("(discard|lazytime|noatime)"), "(discard|lazytime|noatime)");
+});
+
+test("a mapping's list of per-node devices: each entry checked, written in Proxmox's form", async () => {
+  const { checkList } = await import("../src/schema-check.js");
+  const map = fieldsOf(PVE_SCHEMA, "POST /cluster/mapping/usb").map as SchemaField;
+  assert.deepEqual(checkList(map, [{ node: "n1", id: "0781:5581" }, { node: "n2", id: "0781:5581", path: "1-2" }], "map"), [
+    "id=0781:5581,node=n1",
+    "id=0781:5581,node=n2,path=1-2",
+  ]);
+  assert.throws(() => checkList(map, [{ node: "n1", id: "nope" }], "map"), /isn't valid/);
+  assert.throws(() => checkList(map, [{ node: "n1" }], "map"), /needs id/);
+  assert.throws(() => checkList(map, "node=n1,id=0781:5581", "map"), /isn't valid/);
+});
