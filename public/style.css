@@ -62,7 +62,9 @@ h1,h2,h3,p{margin:0}
 [data-look="workbench"] .tile{box-shadow:0 2px 0 rgba(32,38,42,.4)}
 
 /* Health widget, the focal thing on the desktop */
-#side{width:360px;max-width:100%;max-height:100%;overflow:auto;scrollbar-width:thin;display:grid;gap:14px;align-content:start;flex:none}
+/* The widgets' shadows need room inside this scrolling box, or its edge cuts them off: padding gives the room, the
+   matching negative margin keeps the widgets where they were, and the box still ends at the desktop's edge. */
+#side{width:calc(360px + 86px);max-width:100%;max-height:calc(100% + 52px);overflow:auto;padding:26px 26px 90px 60px;margin:-26px -26px -90px -60px;scrollbar-width:thin;display:grid;gap:14px;align-content:start;flex:none}
 @media(min-width:1180px){#side{width:auto;grid-template-columns:320px 360px;align-items:start}#taskfeed{order:-1}}
 #taskfeed[hidden]{display:none}
 #taskfeed{background:var(--pane);backdrop-filter:blur(var(--blur));border:1px solid var(--line);border-radius:var(--r);padding:16px 20px 18px;box-shadow:var(--shadow)}
@@ -258,7 +260,7 @@ summary{cursor:pointer;font-weight:650}
   body{overflow:auto}
   #desk{position:relative;padding:62px 16px 70px;flex-direction:column;align-items:stretch}
   #icons{grid-template-columns:repeat(3,1fr)}
-  #side{width:100%;order:-1;max-height:none;overflow:visible}
+  #side{width:100%;order:-1;max-height:none;overflow:visible;padding:0;margin:0}
   .win{inset:46px 0 0 0!important;width:auto!important;height:auto!important;border-radius:0}
   .vms{grid-template-columns:1fr;grid-template-rows:330px 1fr}
   .vms aside{border-right:0;border-bottom:1px solid var(--line)}
