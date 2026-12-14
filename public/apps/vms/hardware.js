@@ -343,7 +343,7 @@ function askCloudInitEdit() {
       <label class="field"><span>Gateway</span><input data-cigw ${c.mode === "fixed" ? "" : "disabled"} value="${esc(c.gateway)}" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label></div>`;
   dialog(`<h3>Cloud-init setup for ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
     <div class="createrow"><label class="field"><span>Account</span><input id="ciuser" value="${esc(ci.user)}" placeholder="The image's default" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field"><span>${ci.password ? "New password (empty keeps it)" : "Password"}</span><input id="cipw" type="password" autocomplete="new-password"></label></div>
+    <label class="field"><span>Password</span><input id="cipw" type="password" autocomplete="new-password" placeholder="${ci.password ? "Set; empty keeps it" : "Not set"}"></label></div>
     <label class="field"><span>SSH public keys, one per line</span><textarea id="cikeys" rows="4" spellcheck="false" placeholder="ssh-ed25519 AAAA… you@laptop">${esc(ci.keys)}</textarea></label>
     ${ci.cards.map(card).join("") || `<p class="meta">${esc(v.name)} has no network card, so there's no address to set.</p>`}
     <div class="createrow"><label class="field"><span>DNS servers</span><input id="cidns" value="${esc(ci.dns)}" placeholder="From the node" autocomplete="off" spellcheck="false"></label>
