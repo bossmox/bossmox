@@ -319,3 +319,81 @@ function askTrim() {
 onClick("agentpw", () => askAgentPassword());
 onClick("agentpwgo", () => agentPassword());
 onClick("agenttrim", () => askTrim());
+
+/* Cloud-init (0.3.7): add the drive, change what it hands the VM, remove it. */
+async function askCloudInitAdd() {
+  const v = selected();
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  dialog(`<h3>Add a cloud-init drive to ${esc(v.name)}</h3><p>A small drive Proxmox writes the account, SSH keys and address on. Cloud images read it on each start. It doesn't change anything until you set it up.</p><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Keep it on</span><select id="cistore">${storageOptions(plan, v.node)}</select></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-ciaddgo="1">Add drive</button></div>`);
+}
+
+function askCloudInitEdit() {
+  const v = selected();
+  const ci = v.cloudinit;
+  const card = (c) => `<div class="createrow cicard" data-cicard="${esc(c.slot)}">
+      <label class="field"><span>${esc(c.slot)}</span><select data-cimode><option value="dhcp" ${c.mode === "dhcp" ? "selected" : ""}>Automatic (DHCP)</option><option value="fixed" ${c.mode === "fixed" ? "selected" : ""}>Fixed address</option><option value="none" ${c.mode === "none" ? "selected" : ""}>Not set</option></select></label>
+      <label class="field"><span>Address</span><input data-ciaddr value="${esc(c.address)}" placeholder="192.168.1.30/24" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Gateway</span><input data-cigw value="${esc(c.gateway)}" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label></div>`;
+  dialog(`<h3>Cloud-init setup for ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <div class="createrow"><label class="field"><span>Account</span><input id="ciuser" value="${esc(ci.user)}" placeholder="The image's default" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>${ci.password ? "New password (empty keeps it)" : "Password"}</span><input id="cipw" type="password" autocomplete="new-password"></label></div>
+    <label class="field"><span>SSH public keys, one per line</span><textarea id="cikeys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… you@laptop">${esc(ci.keys)}</textarea></label>
+    ${ci.cards.map(card).join("") || `<p class="meta">${esc(v.name)} has no network card, so there's no address to set.</p>`}
+    <div class="createrow"><label class="field"><span>DNS servers</span><input id="cidns" value="${esc(ci.dns)}" placeholder="From the node" autocomplete="off" spellcheck="false"></label>
+    <label class="field"><span>Search domain</span><input id="cisearch" value="${esc(ci.search)}" autocomplete="off" spellcheck="false"></label></div>
+    <label class="createcheck"><input type="checkbox" id="ciupgrade" ${ci.upgrade ? "checked" : ""}> Install updates on the first start</label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-cieditgo="1">Save setup</button></div>`);
+}
+
+function cloudInitEdit() {
+  const v = selected();
+  const ci = v.cloudinit;
+  const changes = {};
+  const user = $("#ciuser").value.trim();
+  if (user !== ci.user) changes.user = user;
+  if ($("#cipw").value) changes.password = $("#cipw").value;
+  const keys = $("#cikeys").value.trim();
+  if (keys !== ci.keys.trim()) changes.keys = keys;
+  const dns = $("#cidns").value.trim();
+  if (dns !== ci.dns) changes.dns = dns;
+  const search = $("#cisearch").value.trim();
+  if (search !== ci.search) changes.search = search;
+  if ($("#ciupgrade").checked !== ci.upgrade) changes.upgrade = $("#ciupgrade").checked;
+  const cards = {};
+  for (const row of document.querySelectorAll("[data-cicard]")) {
+    const was = ci.cards.find((c) => c.slot === row.dataset.cicard);
+    const now = { mode: row.querySelector("[data-cimode]").value, address: row.querySelector("[data-ciaddr]").value.trim(), gateway: row.querySelector("[data-cigw]").value.trim() };
+    const same = was && was.mode === now.mode && (now.mode !== "fixed" || (was.address === now.address && was.gateway === now.gateway));
+    if (!same) cards[row.dataset.cicard] = now;
+  }
+  if (Object.keys(cards).length) changes.cards = cards;
+  if (!Object.keys(changes).length) return formError("Nothing changed.");
+  runAction("cloudinit-set", v.node, `Saving the cloud-init setup for ${v.name}`, { ...guestBody(v), changes }, after);
+}
+
+function askCloudInitRemove() {
+  const v = selected();
+  confirmAction(
+    `Remove the cloud-init drive from ${v.name}?`,
+    `${v.name} keeps the account, keys and address it already has. Its cloud-init setup in Proxmox stays too, ready if a drive is added again.`,
+    "Remove drive",
+    () => runAction("cloudinit-remove", v.node, `Removing the cloud-init drive from ${v.name}`, { ...guestBody(v), confirm: v.cloudinit.drive }, after),
+    true,
+  );
+}
+
+onClick("ciadd", () => askCloudInitAdd());
+onClick("ciaddgo", () => {
+  const v = selected();
+  runAction("cloudinit-add", v.node, `Adding a cloud-init drive to ${v.name}`, { ...guestBody(v), storage: $("#cistore").value }, after);
+});
+onClick("ciedit", () => askCloudInitEdit());
+onClick("cieditgo", () => cloudInitEdit());
+onClick("ciremove", () => askCloudInitRemove());

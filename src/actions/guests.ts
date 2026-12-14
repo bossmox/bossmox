@@ -4,7 +4,7 @@ import { SettingsError, settingsForm } from "../guest-settings.js";
 import { checkField, fieldsOf, SchemaError, type SchemaField } from "../schema-check.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
 import { passwordForm } from "../guest-agent.js";
-import { addDeviceForm, addDiskForm, addNicForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
+import { addCloudInitForm, addDeviceForm, addDiskForm, addNicForm, cloudInitForm, removeCloudInitForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
@@ -305,6 +305,28 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const form = await withConfig(path, who, (c) => removeDeviceForm(c, text(body.slot, 12), body.confirm));
       await pve.put<null>(`${path}/config`, who, form);
       return null;
+    },
+    // Cloud-init (0.3.7): VMs only. After a change the drive is rebuilt, so the next start reads the new setup.
+    "cloudinit-set": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs use cloud-init.");
+      const changes = body.changes && typeof body.changes === "object" && !Array.isArray(body.changes) ? (body.changes as Record<string, unknown>) : {};
+      const form = await withConfig(path, who, (c) => cloudInitForm(c, changes));
+      await pve.put<null>(`${path}/config`, who, form);
+      await pve.put<null>(`${path}/cloudinit`, who, {});
+      return null;
+    },
+    "cloudinit-add": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs use cloud-init.");
+      const form = await withConfig(path, who, (c) => addCloudInitForm(c, text(body.storage, 64)));
+      return pve.put<string | null>(`${path}/config`, who, form);
+    },
+    "cloudinit-remove": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      const form = await withConfig(path, who, (c) => removeCloudInitForm(c, body.confirm));
+      return pve.put<string | null>(`${path}/config`, who, form);
     },
     "nic-add": async (name, who, body) => {
       const { path } = guestPath(name, body);

@@ -91,6 +91,7 @@ const TAB = {
             }`
           : ""
       }
+      ${v.type === "qemu" ? cloudInitSection(v, lock) : ""}
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (
@@ -143,6 +144,24 @@ function snapshotAdvice(v) {
     return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)}</b>The storage holding its disk can't take them. Backups still work.${move.length ? " Moving the disk to storage that can take them makes snapshots work." : ""}</div>${buttons}</div>`;
   }
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
+}
+
+/* Cloud-init (0.3.7): what the VM's cloud-init drive hands the system inside on its next start. */
+const ciAddress = (c) => (c.mode === "dhcp" ? "automatic" : c.mode === "fixed" ? `${c.address}${c.gateway ? ` via ${c.gateway}` : ""}` : "not set");
+function cloudInitSection(v, lock) {
+  const ci = v.cloudinit ?? { drive: null };
+  if (!ci.drive)
+    return `<div class="hwhead"><h3>Cloud-init</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
+  const keys = ci.keys ? ci.keys.split("\n").filter(Boolean).length : 0;
+  return `<div class="hwhead"><h3>Cloud-init</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
+    <dl class="plain cilist">
+      <dt>Account</dt><dd>${esc(ci.user || "The image's own default")}${ci.password ? ", password set" : ""}</dd>
+      <dt>SSH keys</dt><dd>${keys ? `${keys} key${keys === 1 ? "" : "s"}` : "None"}</dd>
+      ${ci.cards.map((c) => `<dt>Address, ${esc(c.slot)}</dt><dd>${esc(ciAddress(c))}</dd>`).join("")}
+      <dt>DNS</dt><dd>${esc(ci.dns || "From the node")}${ci.search ? `, search ${esc(ci.search)}` : ""}</dd>
+      <dt>Drive</dt><dd>${esc(ci.drive)}</dd>
+    </dl>
+    <p class="meta">Changes reach the system inside the next time ${esc(v.name)} starts.</p>`;
 }
 
 /* What the guest agent says about the inside of the VM (0.3.7), with what it can do for you. */

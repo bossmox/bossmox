@@ -210,6 +210,15 @@ export function sameNetwork(address: string, prefix: number, gateway: string) {
  */
 export function addressForm(config: Config, slot: string, v: { mode: string; address: string; gateway: string }): Record<string, string> {
   if (!NIC.test(slot) || !Object.hasOwn(config, slot)) throw new HardwareError("That network card doesn't exist.");
+  const { ip, gw } = addressParts(v, "container");
+  const parts = String(config[slot])
+    .split(",")
+    .filter((p) => !p.startsWith("ip=") && !p.startsWith("gw="));
+  return { [slot]: [...parts, `ip=${ip}`, ...(gw ? [`gw=${gw}`] : [])].join(",") };
+}
+
+/** An IPv4 address choice, automatic or fixed, checked the same way for a container's card and a VM's cloud-init. */
+function addressParts(v: { mode: string; address: string; gateway: string }, what: string): { ip: string; gw: string } {
   let ip: string, gw: string;
   if (v.mode === "dhcp") {
     ip = "dhcp";
@@ -221,16 +230,13 @@ export function addressForm(config: Config, slot: string, v: { mode: string; add
     const gateway = v.gateway.trim();
     if (gateway) {
       if (ipv4(gateway) === null) throw new HardwareError("The gateway is four numbers, like 192.168.1.1.");
-      if (gateway === addr) throw new HardwareError("The gateway can't be the container's own address.");
+      if (gateway === addr) throw new HardwareError(`The gateway can't be the ${what}'s own address.`);
       if (!sameNetwork(addr, prefix, gateway)) throw new HardwareError(`${gateway} isn't on the same network as ${addr}/${prefix}. Check both.`);
     }
     ip = `${addr}/${prefix}`;
     gw = gateway;
   } else throw new HardwareError("Pick automatic or fixed.");
-  const parts = String(config[slot])
-    .split(",")
-    .filter((p) => !p.startsWith("ip=") && !p.startsWith("gw="));
-  return { [slot]: [...parts, `ip=${ip}`, ...(gw ? [`gw=${gw}`] : [])].join(",") };
+  return { ip, gw };
 }
 
 export function removeNicForm(config: Config, slot: string): Record<string, string> {
@@ -303,4 +309,143 @@ export function removeDeviceForm(config: Config, slot: string, confirm: unknown)
   // The device the person saw: if the slot now holds something else, nothing is removed.
   if (confirm !== String(config[slot])) throw new HardwareError("That device has changed since BossMox looked. Check again, then remove it.");
   return { delete: slot };
+}
+
+/*
+ * Cloud-init (0.3.7): the setup a VM's cloud-init drive hands the system inside on its next start: the account,
+ * password, SSH keys, DNS and each card's address. The password is write-only: Proxmox keeps a hash and shows stars.
+ */
+const CI_DRIVE = /^(ide|sata|scsi)\d+$/;
+const CI_USER = /^[a-z_][a-z0-9_.-]{0,31}$/i;
+const SSH_KEY = /^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\p{Cc}]{0,200})?$/u;
+const DNS_LIST = /^[0-9a-fA-F:.]+( [0-9a-fA-F:.]+){0,2}$/;
+const DOMAIN_LIST = /^[A-Za-z0-9.-]{1,253}( [A-Za-z0-9.-]{1,253}){0,5}$/;
+
+export function cloudInitDrive(config: Config): string | undefined {
+  return Object.keys(config).find((k) => CI_DRIVE.test(k) && /(^|[:/-])(vm-\d+-)?cloudinit\b/.test(String(config[k]).split(",")[0] ?? ""));
+}
+
+export function readCloudInit(config: Config) {
+  const drive = cloudInitDrive(config);
+  if (!drive) return { drive: null };
+  const cards = Object.keys(config)
+    .filter((k) => NIC.test(k))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map((slot) => {
+      const ipc = String(config[`ipconfig${slot.slice(3)}`] ?? "");
+      const ip = part(ipc, "ip");
+      return { slot, mode: ip === "dhcp" ? "dhcp" : ip ? "fixed" : "none", address: ip === "dhcp" ? "" : ip, gateway: part(ipc, "gw") };
+    });
+  let keys = "";
+  try {
+    keys = decodeURIComponent(String(config.sshkeys ?? ""));
+  } catch {
+    keys = "";
+  }
+  return {
+    drive,
+    user: String(config.ciuser ?? ""),
+    password: config.cipassword !== undefined,
+    keys,
+    dns: String(config.nameserver ?? ""),
+    search: String(config.searchdomain ?? ""),
+    upgrade: config.ciupgrade === undefined ? true : String(config.ciupgrade) === "1",
+    cards,
+  };
+}
+
+export interface CloudInitChange {
+  user?: unknown;
+  password?: unknown;
+  keys?: unknown;
+  dns?: unknown;
+  search?: unknown;
+  upgrade?: unknown;
+  cards?: unknown;
+}
+
+/** The form for what changed. Empty clears it, except the password, which is only ever replaced. */
+export function cloudInitForm(config: Config, v: CloudInitChange): Record<string, string> {
+  if (!cloudInitDrive(config)) throw new HardwareError("This VM has no cloud-init drive. Add one first.");
+  const form: Record<string, string> = {};
+  const remove: string[] = [];
+  const str = (x: unknown, what: string) => {
+    if (typeof x !== "string") throw new HardwareError(`${what} isn't valid.`);
+    return x.trim();
+  };
+  const set = (key: string, value: string) => {
+    if (value === "") remove.push(key);
+    else form[key] = value;
+  };
+  if (v.user !== undefined) {
+    const user = str(v.user, "The account");
+    if (user && !CI_USER.test(user)) throw new HardwareError("An account name is letters, numbers, _ . and -, starting with a letter.");
+    set("ciuser", user);
+  }
+  if (v.password !== undefined) {
+    const pw = typeof v.password === "string" ? v.password : "";
+    if (pw.length < 5 || pw.length > 1024 || !/^\P{Cc}+$/u.test(pw)) throw new HardwareError("A password is 5 to 1024 characters, on one line.");
+    form.cipassword = pw;
+  }
+  if (v.keys !== undefined) {
+    const lines = str(v.keys, "The SSH keys")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 64) throw new HardwareError("That's more than 64 SSH keys.");
+    const bad = lines.findIndex((l) => !SSH_KEY.test(l));
+    if (bad >= 0) throw new HardwareError(`Line ${bad + 1} isn't an SSH public key. Each line is one key, like ssh-ed25519 AAAA… you@laptop.`);
+    set("sshkeys", lines.length ? encodeURIComponent(lines.join("\n")) : "");
+  }
+  if (v.dns !== undefined) {
+    const dns = str(v.dns, "DNS").replace(/[\s,]+/g, " ");
+    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => a.includes(".") && ipv4(a) === null))) throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
+    set("nameserver", dns);
+  }
+  if (v.search !== undefined) {
+    const search = str(v.search, "The search domain").replace(/[\s,]+/g, " ");
+    if (search && !DOMAIN_LIST.test(search)) throw new HardwareError("That search domain isn't valid.");
+    set("searchdomain", search);
+  }
+  if (v.upgrade !== undefined) {
+    if (typeof v.upgrade !== "boolean") throw new HardwareError("That request isn't valid.");
+    form.ciupgrade = v.upgrade ? "1" : "0";
+  }
+  if (v.cards !== undefined) {
+    if (!v.cards || typeof v.cards !== "object" || Array.isArray(v.cards)) throw new HardwareError("That request isn't valid.");
+    for (const [slot, raw] of Object.entries(v.cards as Record<string, unknown>)) {
+      if (!NIC.test(slot) || !Object.hasOwn(config, slot)) throw new HardwareError("That network card doesn't exist.");
+      const c = (raw ?? {}) as Record<string, unknown>;
+      const key = `ipconfig${slot.slice(3)}`;
+      if (c.mode === "none") {
+        remove.push(key);
+        continue;
+      }
+      const { ip, gw } = addressParts({ mode: String(c.mode ?? ""), address: String(c.address ?? ""), gateway: String(c.gateway ?? "") }, "VM");
+      // IPv6 settings made in Proxmox are kept as they were.
+      const keep = String(config[key] ?? "")
+        .split(",")
+        .filter((p) => p.startsWith("ip6=") || p.startsWith("gw6="));
+      form[key] = [`ip=${ip}`, ...(gw ? [`gw=${gw}`] : []), ...keep].join(",");
+    }
+  }
+  if (remove.length) form.delete = remove.join(",");
+  if (!Object.keys(form).length) throw new HardwareError("Nothing changed.");
+  return form;
+}
+
+const CI_SLOTS = ["ide0", "ide1", "ide3", "sata0", "sata1", "sata2", "sata3", "sata4", "sata5"];
+export function addCloudInitForm(config: Config, storage: string): Record<string, string> {
+  if (cloudInitDrive(config)) throw new HardwareError("This VM already has a cloud-init drive.");
+  if (!STORAGE.test(storage)) throw new HardwareError("Pick where the drive goes.");
+  const free = CI_SLOTS.find((s) => config[s] === undefined);
+  if (!free) throw new HardwareError("This VM has no free drive slot for cloud-init.");
+  return { [free]: `${storage}:cloudinit` };
+}
+
+export function removeCloudInitForm(config: Config, confirm: unknown): Record<string, string> {
+  const drive = cloudInitDrive(config);
+  if (!drive) throw new HardwareError("This VM has no cloud-init drive.");
+  if (confirm !== drive) throw new HardwareError("That wasn't confirmed.");
+  return { delete: drive };
 }
