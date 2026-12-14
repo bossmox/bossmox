@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { advancedChanges, advancedFields, LEFT_OUT } from "../src/guest-advanced.js";
+import { PVE_SCHEMA } from "../src/pve-schema.js";
+import { checkable, checkField, fieldsOf, SchemaError, type SchemaField } from "../src/schema-check.js";
+
+const vm = fieldsOf(PVE_SCHEMA, "PUT /nodes/{node}/qemu/{vmid}/config");
+const f = (name: string) => vm[name] as SchemaField;
+
+test("the pinned schema has every operation the extractor lists", () => {
+  assert.ok(Object.keys(PVE_SCHEMA.operations).length >= 9);
+  assert.throws(() => fieldsOf(PVE_SCHEMA, "PUT /nope"), /no PUT \/nope/);
+});
+
+test("numbers are checked against Proxmox's own range", () => {
+  assert.equal(checkField(f("cpuunits"), "200", "cpuunits"), "200");
+  assert.throws(() => checkField(f("cpuunits"), 0, "cpuunits"), SchemaError);
+  assert.throws(() => checkField(f("cpuunits"), 1.5, "cpuunits"), /whole number/);
+  assert.throws(() => checkField(f("cpuunits"), "", "cpuunits"), SchemaError);
+});
+
+test("on/off and fixed choices", () => {
+  assert.equal(checkField(f("localtime"), true, "localtime"), "1");
+  assert.equal(checkField(f("localtime"), "0", "localtime"), "0");
+  assert.throws(() => checkField(f("localtime"), "yes", "localtime"), /on or off/);
+  assert.equal(checkField(f("keyboard"), "de", "keyboard"), "de");
+  assert.throws(() => checkField(f("keyboard"), "klingon", "keyboard"), /one of/);
+});
+
+test("a value can't carry a second config line", () => {
+  assert.throws(() => checkField(f("startdate"), "now\nargs: -foo", "startdate"), /characters/);
+});
+
+test("a packed value is written from its parts, and a part can't smuggle another part in", () => {
+  const audio = f("audio0");
+  assert.ok(audio.parts);
+  assert.equal(checkField(audio, { device: "ich9-intel-hda", driver: "none" }, "audio0"), "device=ich9-intel-hda,driver=none");
+  assert.throws(() => checkField(audio, { device: "ich9-intel-hda,driver=spice" }, "audio0"), SchemaError);
+  assert.throws(() => checkField(audio, { device: "ich9-intel-hda", nope: "1" }, "audio0"), /no part called nope/);
+  assert.throws(() => checkField(audio, "device=ich9-intel-hda", "audio0"), /isn't valid/);
+  // A free-text part (Proxmox's own all carry a pattern or format today) still can't start another part.
+  const loose: SchemaField = { description: "", type: "string", parts: { label: { description: "", type: "string" }, mode: { description: "", type: "string", optional: 1 } } };
+  assert.equal(checkField(loose, { label: "a b" }, "loose"), "label=a b");
+  assert.throws(() => checkField(loose, { label: "a,mode=evil" }, "loose"), /characters/);
+  assert.throws(() => checkField(loose, { label: "a=b" }, "loose"), /characters/);
+});
+
+test("a field with a format BossMox doesn't know is refused, not passed through", () => {
+  const watchdog = f("watchdog");
+  assert.equal(checkable(watchdog), false);
+  assert.throws(() => checkField(watchdog, "model=i6300esb", "watchdog"), /can't check/);
+});
+
+test("Advanced never offers a left-out field, a numbered device, or one it can't check", () => {
+  for (const kind of ["qemu", "lxc"] as const) {
+    const names = advancedFields(kind).map(([n]) => n);
+    assert.ok(names.length > 0);
+    for (const n of names) {
+      assert.ok(!LEFT_OUT[kind].has(n), n);
+      assert.ok(!n.endsWith("[n]"), n);
+    }
+  }
+  for (const n of ["args", "hookscript", "template", "digest", "delete"]) assert.ok(LEFT_OUT.qemu.has(n), n);
+  for (const n of ["hookscript", "entrypoint", "unprivileged"]) assert.ok(LEFT_OUT.lxc.has(n), n);
+});
+
+test("Advanced changes: only offered fields get through; empty goes back to Proxmox's default", () => {
+  assert.deepEqual(advancedChanges("qemu", { cpuunits: 300, localtime: "" }), { form: { cpuunits: "300" }, remove: ["localtime"] });
+  assert.throws(() => advancedChanges("qemu", { args: "-device foo" }), /can't be changed here/);
+  assert.throws(() => advancedChanges("qemu", { hookscript: "local:snippets/x.sh" }), /can't be changed here/);
+  assert.throws(() => advancedChanges("lxc", { "mp0": "/x" }), /can't be changed here/);
+  assert.throws(() => advancedChanges("qemu", { constructor: 1 }), /can't be changed here/);
+});
