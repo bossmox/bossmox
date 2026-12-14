@@ -5,6 +5,7 @@
 import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { advancedForm } from "../guest-advanced.js";
+import { nodeDevices, objectForm, objectType, objectView } from "../objects.js";
 import { waitingChanges } from "../guest-settings.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
@@ -147,6 +148,20 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
       const list = await pve.get<{ name?: string }[]>(`/nodes/${encodeURIComponent(name)}/capabilities/qemu/cpu`, session.ticket);
       return json(res, 200, { types: list.flatMap((c) => (c.name ? [c.name] : [])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) });
+    },
+    "/api/objects": async (_route, session, params, _req, res) => {
+      // Frame 1 (ADR 0055): any described type, with the form the page draws for it.
+      const type = objectType(params.get("kind"));
+      const raw = await pve.get<Record<string, unknown>[]>(type.list, session.ticket);
+      return json(res, 200, { form: objectForm(type), noun: type.noun, items: raw.map((r) => objectView(type, r)) });
+    },
+    "/api/node-devices": async (_route, session, params, _req, res) => {
+      // What a node has plugged in, for picking a device in a mapping. Hubs and bridges aren't offered.
+      const name = params.get("server") ?? "";
+      if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      const bus = params.get("bus") === "pci" ? "pci" : "usb";
+      const raw = await pve.get<Record<string, unknown>[]>(`/nodes/${encodeURIComponent(name)}/hardware/${bus}`, session.ticket);
+      return json(res, 200, { devices: nodeDevices(bus, raw) });
     },
     "/api/several": async (_route, session, _params, _req, res) => {
       // Only the person who started it (or root) sees the names in it.
