@@ -81,7 +81,8 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
   const restarts = plan.nodes.filter((n) => n.restart);
   const pick = (v) => {
     // Its own HA rule prefers this node: Proxmox won't move it by hand, so HA moves it at the restart (0.3.6 patch 3).
-    const moveWords = v.byHa ? `HA moves it${v.to ? ` to ${esc(v.to)}` : ""} at the restart` : `Move${v.to ? ` to ${esc(v.to)}` : ""}`;
+    const haTo = v.haTo?.length ? v.haTo.join(" or ") : v.to;
+    const moveWords = v.byHa ? `HA moves it${haTo ? ` to ${esc(haTo)}` : ""} at the restart` : `Move${v.to ? ` to ${esc(v.to)}` : ""}`;
     if (v.self) return `<span class="state">BossMox itself: ${v.byHa ? moveWords : `moves${v.to ? ` to ${esc(v.to)}` : ""}`}</span>`;
     const opts = [
       v.canMove ? `<option value="move" ${v.choice === "move" ? "selected" : ""}>${moveWords}</option>` : "",

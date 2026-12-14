@@ -60,6 +60,8 @@ export interface Move {
   cpu?: number;
   /** HA moves it when its node restarts; BossMox doesn't move it itself (0.3.6 patch 3). */
   byHa?: true;
+  /** Every node HA may pick for it: on a tie in its rule HA chooses, so the page names them all (patch 3 review L3). */
+  haTo?: string[];
 }
 /** Room already promised to a node by moves in the same batch, counted as used. */
 export type Pending = Record<string, { mem: number; cpu: number }>;
@@ -271,7 +273,10 @@ export function guestNeed(f: GuestFacts): GuestNeed {
     const blocks = why["blocking-ha-resources"] ?? [];
     // Proxmox can list a usable node here with an empty entry, so only a stated reason counts.
     if (why.unavailable_storages?.length) refused[node] = `doesn't have the storage ${why.unavailable_storages.join(", ")}`;
-    else if (blocks.length && ownPreference(blocks) && f.haNext?.includes(node)) haLeft = true;
+    // HA's move at a restart doesn't copy disks on the node's own storage, so it's only left to HA on shared storage (patch 3 review M1).
+    else if (blocks.length && ownPreference(blocks) && f.haNext?.includes(node) && !localDisks.length) haLeft = true;
+    else if (blocks.length && ownPreference(blocks) && f.haNext?.includes(node))
+      refused[node] = `${f.name}'s HA rule prefers another node, and HA can't move it there at the restart: it has a disk on its node's own storage, and only shared storage moves with HA`;
     else if (blocks.length) {
       const sids = blocks
         .map((b) => b.sid)
@@ -394,7 +399,7 @@ export function planMoves(from: string, guests: GuestNeed[], nodes: NodeRoom[], 
       const s = best.storages[d.storage];
       if (s && !s.shared) s.free -= d.bytes;
     }
-    moves.push({ id: g.id, name: g.name, type: g.type, target: best.name, mem: g.mem, cpu: g.cpuLoad, ...(byHa ? { byHa: true as const } : {}) });
+    moves.push({ id: g.id, name: g.name, type: g.type, target: best.name, mem: g.mem, cpu: g.cpuLoad, ...(byHa ? { byHa: true as const, haTo: [...byHa] } : {}) });
   }
   return problems.length ? { moves: [], problems, ejectable, unplaced, tentative: moves } : { moves, problems, ejectable, unplaced, tentative: moves };
 }

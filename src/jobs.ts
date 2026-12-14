@@ -898,8 +898,9 @@ export function createJobs(ctx: JobsContext) {
     boot: boolean;
     discSlots: string[];
     choice: "move" | "shutdown";
-    /** HA moves it when the node restarts (0.3.6 patch 3). */
+    /** HA moves it when the node restarts (0.3.6 patch 3), to one of these: HA picks on a tie. */
     byHa?: true;
+    haTo?: string[];
   }
   /** What a run would do on each node, with a choice per running VM: what it can do, and the safe default. */
   /** Refusals already logged, so the same one, asked for on every refresh, is written once per 10 minutes. */
@@ -977,7 +978,7 @@ export function createJobs(ctx: JobsContext) {
               boot: config?.onboot === 1 || String(config?.onboot ?? "") === "1",
               discSlots: evac.ejectable?.find((e) => e.id === id)?.slots ?? [],
               choice: unplaced && !self ? "shutdown" : "move",
-              ...(planned?.byHa ? { byHa: true as const } : {}),
+              ...(planned?.byHa ? { byHa: true as const, haTo: planned.haTo ?? [] } : {}),
             };
           }),
         );
@@ -1141,9 +1142,11 @@ export function createJobs(ctx: JobsContext) {
         // HA's own task ends at once and the real shutdown follows (lab 2026-12-03): off means seen off (R4, G H1).
         await untilState(t(), node, vm, "stopped", 5 * 60 * 1000);
       },
-      moveOff: async (node, ids, arrived) => {
-        const plan = await planEvacuation(t(), node, ids, undefined, {}, [], keep);
-        if (plan.problems.length) throw new Error(plan.problems.join(" "));
+      moveOff: async (node, ids, arrived, haLater = []) => {
+        // Planned with the guests HA moves at the restart, so their room on HA's node is kept; only BossMox's own are moved (review M2).
+        const all = await planEvacuation(t(), node, [...ids, ...haLater], undefined, {}, [], keep, haLater.length > 0);
+        if (all.problems.length) throw new Error(all.problems.join(" "));
+        const plan = { ...all, moves: all.moves.filter((m) => ids.includes(m.id) && !m.byHa) };
         // BossMox's own VM leaves last, as in Empty this node (ADR 0045, A7): while it switches over, nothing else is
         // being followed. Settings that can't be read keep the plan's order; the run's plan already refused those (R12).
         const self = await selfGuest(t(), node, plan.moves).catch(() => null);
@@ -1251,32 +1254,42 @@ export function createJobs(ctx: JobsContext) {
           }
         }
       },
-      haWillMove: async () => {
-        const o = await pve.get<{ ha?: unknown }>("/cluster/options", t()).catch(() => null);
-        if (!o) return "BossMox couldn't read HA's shutdown policy right before the restart, so it didn't restart. Try again.";
+      haWillMove: async (node, guests) => {
+        const [o, rules, nodeList, maint] = await Promise.all([
+          pve.get<{ ha?: unknown }>("/cluster/options", t()).catch(() => null),
+          pve.get<RawHaRule[]>("/cluster/ha/rules", t()).catch(() => null),
+          pve.get<RawResource[]>("/cluster/resources?type=node", t()).catch(() => null),
+          haMaintenance(t()),
+        ]);
+        if (!o || !rules || !nodeList || !maint) return `BossMox couldn't read HA's policy, rules or nodes right before restarting ${node}, so it didn't restart. Try again.`;
         const policy = props(o.ha).shutdown_policy ?? "conditional";
-        return policy === "migrate"
-          ? null
-          : `HA's shutdown policy is ${policy} now, not Migrate, so HA wouldn't move its guests at the restart. Set it back to Migrate in Health check, then start again. Nothing was restarted.`;
+        if (policy !== "migrate")
+          return `HA's shutdown policy is ${policy} now, not Migrate, so HA wouldn't move its guests at the restart. Set it back to Migrate in Health check, then start again. Nothing was restarted.`;
+        // The node HA would send each one to has to be up and out of maintenance still (review L6).
+        const online = nodeList.filter((r) => r.status === "online" && (r.node === node || !maint.has(r.node ?? ""))).map((r) => r.node ?? "");
+        const nowhere = guests.filter((g) => !haNextNodes(rules, `${g.type === "lxc" ? "ct" : "vm"}:${g.id}`, node, online)?.length).map((g) => g.name);
+        return nowhere.length ? `HA would have nowhere to move ${nowhere.join(", ")} at ${node}'s restart: the nodes its HA rule allows aren't online now. Nothing was restarted.` : null;
       },
       // HA lets the node back before this (ADR 0051), then moves each one home itself: about 50 s on the lab (2026-12-14).
       haReturn: async (node, ids) => {
+        // Paused counts as there: it's on the node, as it was before (review L7).
+        const up = (s?: string) => s === "running" || s === "paused";
         const where = async () => new Map((await pve.get<RawResource[]>("/cluster/resources?type=vm", t()).catch((): RawResource[] => [])).map((r) => [Number(r.vmid), r]));
         let seen = await where();
         for (const until = Date.now() + 5 * 60 * 1000; Date.now() < until; ) {
-          if (ids.every((id) => seen.get(id)?.node === node && seen.get(id)?.status === "running")) break;
+          if (ids.every((id) => seen.get(id)?.node === node && up(seen.get(id)?.status))) break;
           await new Promise((r) => setTimeout(r, 5000));
           seen = await where();
         }
         const away: Record<number, { on: string; why: string }> = {};
         for (const id of ids) {
           const r = seen.get(id);
-          if (r?.node === node && r.status === "running") continue;
+          if (r?.node === node && up(r.status)) continue;
           away[id] = {
             on: r?.node ?? "",
             why: !r
               ? "BossMox can't see where it is now"
-              : r.status !== "running"
+              : !up(r.status)
                 ? `HA hasn't started it again yet (on ${r.node})`
                 : `HA hasn't brought it back from ${r.node} yet: its HA rule moves it home by itself`,
           };

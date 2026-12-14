@@ -30,8 +30,8 @@ function fake(opts: Partial<RunDeps> & { stopAfter?: string; at?: Run } = {}) {
     shutdown: async (_n, v) => {
       note(`shutdown ${v.name}`);
     },
-    moveOff: async (n, ids) => {
-      note(`moveOff ${n} ${ids.join(",")}`);
+    moveOff: async (n, ids, _arrived, haLater) => {
+      note(`moveOff ${n} ${ids.join(",")}${haLater?.length ? ` +ha ${haLater.join(",")}` : ""}`);
       return { went: Object.fromEntries(ids.map((id) => [id, "elsewhere"])), error: null };
     },
     install: async (n) => {
@@ -48,8 +48,8 @@ function fake(opts: Partial<RunDeps> & { stopAfter?: string; at?: Run } = {}) {
       note(`home ${n}`);
       return {};
     },
-    haWillMove: async () => {
-      note("ha policy");
+    haWillMove: async (_n, guests) => {
+      note(`ha policy ${guests.map((g) => g.name).join(",")}`);
       return null;
     },
     haReturn: async (n, ids) => {
@@ -613,7 +613,7 @@ test("a guest left to HA: not moved by BossMox, the policy read right before the
   const r = run([node("n1", [vm(1, "web"), { ...vm(2, "bossmox"), byHa: true }])]);
   const { deps, log } = fake({ at: r });
   await drive(r, deps);
-  assert.deepEqual(log, ["check n1", "moveOff n1 1", "install n1", "ha policy", "restart n1", "ha back n1 2", "home n1"]);
+  assert.deepEqual(log, ["check n1", "moveOff n1 1 +ha 2", "install n1", "ha policy bossmox", "restart n1", "ha back n1 2", "home n1"], "room kept for HA's guest (M2); its node checked by name (L6)");
   assert.equal(r.error, null);
   assert.equal(r.nodes[0]?.vms[1]?.state, "home");
 });
@@ -640,4 +640,12 @@ test("a guest left to HA but chosen to shut down is shut down, not left to HA", 
   const { deps, log } = fake({ at: r });
   await drive(r, deps);
   assert.deepEqual(log, ["check n1", "shutdown bossmox", "install n1", "restart n1", "start bossmox"]);
+});
+
+test("a guest HA hasn't brought back isn't sent to Move everything back (patch 3 review L5)", async () => {
+  const r = run([node("n1", [{ ...vm(2, "bossmox"), byHa: true }])]);
+  const { deps } = fake({ at: r, haReturn: async () => ({ 2: { on: "n2", why: "HA hasn't brought it back from n2 yet" } }) });
+  await drive(r, deps);
+  assert.match(r.nodes[0]?.note ?? "", /HA hasn't brought bossmox back yet/);
+  assert.doesNotMatch(r.nodes[0]?.note ?? "", /Move everything back/);
 });

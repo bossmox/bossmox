@@ -383,3 +383,14 @@ test("planMoves: a guest left to HA goes where HA sends it, only with room there
   const plain = planMoves("n1", [guest(1, "web", 2)], nodes);
   assert.equal(plain.moves[0]?.byHa, undefined);
 });
+
+test("guestNeed: a guest with a disk on its node's own storage isn't left to HA (patch 3 review M1)", () => {
+  const need = guestNeed({ ...labGuest, haNext: ["n2"], config: { scsi0: "local-lvm:vm-100-disk-0,size=8G" } });
+  assert.equal(need.haNext, undefined);
+  assert.match(need.refused.n2 ?? "", /only shared storage moves with HA/);
+});
+
+test("planMoves: on a tie HA picks, so the move names every node it may go to (patch 3 review L3)", () => {
+  const tie = planMoves("n1", [guest(100, "bossmox", 2, { haNext: ["n2", "n3"] })], [node("n1", 64, 10), node("n2", 64, 10), node("n3", 64, 20)]);
+  assert.deepEqual(tie.moves[0]?.haTo, ["n2", "n3"]);
+});
