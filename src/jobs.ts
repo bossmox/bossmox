@@ -45,6 +45,7 @@ import {
   type RawTask,
   type RawTaskStatus,
   type RawUpdate,
+  type UpdateList,
   type RollingInput,
   type Section,
 } from "./server-detail.js";
@@ -825,6 +826,7 @@ export function createJobs(ctx: JobsContext) {
               version: status.available ? (status.value.pveversion?.split("/")[1] ?? null) : null,
               updates: list ? list.total : null,
               rebootNeeded: list?.rebootNeeded ?? false,
+              list: list ? { kernel: list.kernel, proxmox: list.proxmox, other: list.other } : null,
               busy: buildRebootPlan(active, { available: false }).busy,
               cantMove,
               ejectable,
@@ -906,9 +908,20 @@ export function createJobs(ctx: JobsContext) {
     if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "Only an upgrade or an update can be run for one node.");
     const upgrades = only ? planned.filter((u) => u.name === only) : planned;
     if (only && kind === "upgrade" && !upgrades.length) throw new HttpError(400, `${only} isn't waiting for the upgrade: it's on the new version already, or it isn't in this cluster.`);
-    const nodes: { name: string; version: string | null; updates: number; restart: boolean; install: boolean; upgrade?: { to: number; finishing: boolean }; shutdown?: boolean }[] =
+    const nodes: {
+      name: string;
+      version: string | null;
+      updates: number;
+      restart: boolean;
+      install: boolean;
+      upgrade?: { to: number; finishing: boolean };
+      shutdown?: boolean;
+      list?: UpdateList | null;
+    }[] =
       kind === "update"
-        ? (rolling?.servers ?? []).filter((s) => !only || s.name === only).map((s) => ({ name: s.name, version: s.version, updates: s.updates ?? 0, restart: s.rebootNeeded, install: true }))
+        ? (rolling?.servers ?? [])
+            .filter((s) => !only || s.name === only)
+            .map((s) => ({ name: s.name, version: s.version, updates: s.updates ?? 0, restart: s.rebootNeeded, install: true, list: s.list }))
         : kind === "upgrade"
           ? upgrades.map((u) => ({ name: u.name, version: u.version, updates: 0, restart: true, install: false, upgrade: { to: u.to, finishing: u.finishing } }))
           : [{ name: server, version: null, updates: 0, restart: true, install: false, ...(kind === "shutdown" ? { shutdown: true } : {}) }];

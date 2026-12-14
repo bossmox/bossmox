@@ -380,3 +380,22 @@ test("tasks: a start is part of a move only while that move runs", () => {
   assert.equal(what.s104, "Start VM", "a move that isn't running any more pairs nothing");
   assert.equal(what.s105, "Start VM", "a start in the second the move ended is someone's own");
 });
+
+test("the update plan carries each node's waiting updates, grouped as its Updates tab shows them (0.3.6 patch 2)", () => {
+  const list = groupUpdates([
+    { Package: "proxmox-kernel-6.8", OldVersion: "6.8.4", Version: "6.8.12", Origin: "Proxmox" },
+    { Package: "pve-manager", OldVersion: "9.1.1", Version: "9.1.2", Origin: "Proxmox" },
+    { Package: "curl", OldVersion: "8.1", Version: "8.2", Origin: "Debian" },
+  ]);
+  const plan = buildRollingPlan([rolling("a", "9.1.1", 3, { rebootNeeded: true, list: { kernel: list.kernel, proxmox: list.proxmox, other: list.other } }), rolling("b", "9.1.1", 1)], healthy, voteOn);
+  const a = plan.servers.find((s) => s.name === "a")!;
+  assert.deepEqual(
+    a.list?.kernel.map((u) => u.name),
+    ["proxmox-kernel-6.8"],
+  );
+  assert.deepEqual(
+    a.list?.other.map((u) => `${u.name} ${u.from} to ${u.to}`),
+    ["curl 8.1 to 8.2"],
+  );
+  assert.equal(plan.servers.find((s) => s.name === "b")!.list, null, "a node whose list wasn't read carries none");
+});

@@ -1,5 +1,6 @@
 /* The Nodes window. */
 import { $, esc } from "../../core/dom.js";
+import { updateGroups } from "../../features/update-list.js";
 import { when } from "../../core/format.js";
 import { post, signal } from "../../core/api.js";
 import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
@@ -190,18 +191,13 @@ const SERVER_TAB = {
   },
   updates: (d) => {
     if (!d.updates) return noAccess("waiting updates", "Sys.Modify");
-    const group = (title, items, open) =>
-      items.length
-        ? `<details class="upgroup" ${open ? "open" : ""}><summary>${title} (${items.length})</summary>
-      ${items.map((u) => `<div class="snap"><div>${esc(u.name)}<small>${esc(u.title)}</small></div><code class="ver">${esc(u.from)} to ${esc(u.to)}</code></div>`).join("")}</details>`
-        : "";
     return `
     <div class="head"><div>${d.channel ? `<p class="meta" style="margin-top:0">Update channel: ${esc(d.channel.name)}. ${esc(d.channel.note)}</p>` : ""}</div>
       <div class="actions">${channelButton(d)}<button class="btn" data-check="${esc(d.name)}">Check for updates</button>${d.updates.total ? `<button class="btn primary" data-install="${esc(d.name)}">Install updates</button>` : ""}</div></div>
     ${
       d.updates.total
         ? `<p style="margin-top:10px"><b>${d.updates.total} waiting.</b> ${d.updates.rebootNeeded ? "The new kernel means a restart afterward." : "No restart should be needed."}</p>
-      ${group("Kernel", d.updates.kernel, true)}${group("Proxmox", d.updates.proxmox, true)}${group("Everything else", d.updates.other, false)}
+      ${updateGroups(d.updates)}
       <p class="meta">This list is from the node's last check for updates.</p>`
         : `<p class="empty">This node is up to date as of its last check for updates.</p>`
     }`;

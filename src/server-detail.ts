@@ -340,7 +340,10 @@ export interface RollingInput {
   checkFailed?: string | null;
   /** Its Debian or Proxmox sources name another release, so an update would be a major upgrade (ADR 0039). */
   releaseMismatch?: string | null;
+  /** What's waiting, grouped as the node's Updates tab shows it, so the Update window can list it (0.3.6 patch 2). */
+  list?: UpdateList | null;
 }
+export type UpdateList = Pick<ReturnType<typeof groupUpdates>, "kernel" | "proxmox" | "other">;
 
 /** Why the latest check for updates failed, from Proxmox's task list; null when it passed, is running, or never ran. */
 export function failedCheck(tasks: RawTask[]): string | null {
@@ -420,7 +423,7 @@ export function buildRollingPlan(servers: RollingInput[], quorate: Section<boole
     servers: [...checked]
       .sort(olderFirst)
       .filter((s) => (s.updates ?? 0) > 0)
-      .map(({ name, version, updates, rebootNeeded }) => ({ name, version, updates, rebootNeeded })),
+      .map(({ name, version, updates, rebootNeeded, list }) => ({ name, version, updates, rebootNeeded, list: list ?? null })),
   };
 }
 
