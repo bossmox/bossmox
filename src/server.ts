@@ -814,7 +814,7 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
       // Whose password was reset, never the password.
-      ...(action === "guest-password" ? { user: text(body.username, 64) } : {}),
+      ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).
       ...(action === "several-start" && Array.isArray(body.guests) ? { what: text(body.what, 16), guests: body.guests.slice(0, 200).map(Number).join(",") } : {}),
     });
