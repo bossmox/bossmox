@@ -18,6 +18,9 @@ function fake(opts: Partial<RunDeps> & { stopAfter?: string; at?: Run } = {}) {
   };
   const deps: RunDeps = {
     stopped: () => stop,
+    discsBack: async (n, v) => {
+      note(`discsBack ${n} ${v.name}`);
+    },
     save: () => {},
     wait: async () => {},
     notReady: async (n) => {
@@ -76,6 +79,20 @@ test("a node: shut down what was chosen, move the rest, install, restart, start,
     r.nodes[0]?.vms.map((v) => v.state),
     ["home", "started", "home"],
   );
+});
+
+test("discs taken out for the move go back once the VM is home; one that couldn't is named in the node's note", async () => {
+  const disc = { slot: "ide2", value: "local:iso/virtio-win.iso,media=cdrom" };
+  const r = run([node("n1", [{ ...vm(1, "web"), discs: [disc] }, { ...vm(3, "db"), discs: [disc] }])]);
+  const { deps, log } = fake({
+    at: r,
+    moveHome: async () => ({ 3: { on: "n2", why: "its home had no room" } }),
+  });
+  await drive(r, deps);
+  assert.ok(log.includes("discsBack n1 web"));
+  assert.ok(!log.some((l) => l.includes("discsBack n1 db")), "db isn't home, so its disc on n1's storage can't go in");
+  assert.equal(r.nodes[0]?.vms[0]?.discs, undefined);
+  assert.match(r.nodes[0]?.note ?? "", /discs taken out for the move are still out: db \(ide2\)/);
 });
 
 test("no kernel means no restart and nothing moves", async () => {

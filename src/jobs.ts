@@ -1317,6 +1317,16 @@ export function createJobs(ctx: JobsContext) {
         }
         return away;
       },
+      discsBack: async (node, vm) => {
+        const path = `/nodes/${enc(node)}/qemu/${vm.id}`;
+        const live = await pve.get<RawConfig>(`${path}/config?current=1`, t());
+        for (const d of vm.discs ?? []) {
+          // Only into a drive that's still there and empty: anything put in since was someone's choice.
+          if (!/^none(,|$)/.test(String(live[d.slot] ?? ""))) continue;
+          await pve.put<null>(`${path}/config`, session, { [d.slot]: d.value });
+        }
+        ctx.audit("disc-back", session.username, "run", { node, guest: vm.id });
+      },
       moveHome: async (node, ids) => {
         const notes = new Map<number, string>();
         // HA kept the node past BossMox's wait for it (ADR 0051): nothing can move onto it, so nothing is tried.
@@ -1439,6 +1449,8 @@ export function createJobs(ctx: JobsContext) {
       }
       // Every check passed. Only now do the chosen discs come out, each read back before the next (R4, ADR 0045, A3).
       const ejected: string[] = [];
+      // What each drive held, so the run can put it back once the VM is home (0.3.7).
+      const discsOf = new Map<number, { slot: string; value: string }[]>();
       for (const n of plan.nodes)
         for (const v of n.vms.filter((x) => eject.includes(x.id) && x.type === "qemu")) {
           const path = `/nodes/${enc(n.name)}/qemu/${v.id}`;
@@ -1448,7 +1460,10 @@ export function createJobs(ctx: JobsContext) {
           ]);
           const { slots } = asEjected(live);
           const waiting = pendingDiscs(pending).filter((s) => !slots.includes(s));
-          for (const slot of slots) await pve.put<null>(`${path}/config`, session, discForm("", live, slot));
+          for (const slot of slots) {
+            await pve.put<null>(`${path}/config`, session, discForm("", live, slot));
+            discsOf.set(v.id, [...(discsOf.get(v.id) ?? []), { slot, value: String(live[slot]) }]);
+          }
           // A disc only in a waiting change (a drive added while it runs) is dropped from that change.
           for (const slot of waiting) await pve.put<null>(`${path}/config`, session, { revert: slot });
           if (slots.length || waiting.length) {
@@ -1460,6 +1475,7 @@ export function createJobs(ctx: JobsContext) {
           const left = after ? discsStillIn(v.name, after) : `BossMox couldn't read ${v.name}'s drives back after ejecting, so it didn't start.`;
           if (left) throw new HttpError(400, `${left}${ejected.length ? ` Discs already taken out: ${ejected.join(", ")}.` : ""} Nothing was moved.`);
         }
+      for (const n of nodes) for (const v of n.vms) if (discsOf.has(v.id)) v.discs = discsOf.get(v.id);
       currentRun = {
         id: `run:${Date.now()}`,
         kind,

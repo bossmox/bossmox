@@ -24,6 +24,8 @@ export interface RunVm {
   elsewhere?: boolean;
   /** Its own HA rule prefers this node: HA moves it at the restart and brings it back after, not BossMox (0.3.6 patch 3). */
   byHa?: true;
+  /** Discs taken out so it could move, put back once it's home (0.3.7, ADR 0026's later item). */
+  discs?: { slot: string; value: string }[];
 }
 export interface RunNode {
   name: string;
@@ -195,6 +197,8 @@ export interface UpgradeResult {
 /** What a run needs from Proxmox and the move job, passed in so the run is tested without either. */
 export interface RunDeps {
   stopped(): string | null;
+  /** Puts a VM's ejected discs back in their drives, each only where the drive is still empty. */
+  discsBack(node: string, vm: RunVm): Promise<void>;
   save(run: Run): void;
   wait(ms: number): Promise<void>;
   /** Why the cluster or this node isn't ready right now, or null. */
@@ -503,6 +507,16 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             });
           }
         }
+        // Discs taken out for the move go back once the VM is home; one not home keeps its drive empty, and says so.
+        for (const vm of node.vms.filter((v) => v.discs?.length && (v.state === "home" || v.state === "started" || v.state === "waiting"))) {
+          try {
+            await deps.discsBack(node.name, vm);
+            delete vm.discs;
+          } catch (err) {
+            vm.note = `its disc wasn't put back: ${plain(err)}`;
+          }
+          deps.save(run);
+        }
         node.phase = "done";
         if (node.restartLater) {
           node.note = `Installed. ${node.name} needs a restart to finish, and BossMox runs on it with no other node to move to, so the restart is yours to start: BossMox goes away for about two minutes and comes back by itself.`;
@@ -514,8 +528,10 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         const stayed = node.vms.filter((v) => v.state === "stayed" && !v.elsewhere && !v.byHa).map((v) => v.name);
         // HA brings its own back; Move everything back doesn't know about them (review L5).
         const haAway = node.vms.filter((v) => v.state === "stayed" && v.byHa).map((v) => v.name);
+        const discsOut = node.vms.filter((v) => v.discs?.length).map((v) => `${v.name} (${(v.discs ?? []).map((d) => d.slot).join(", ")})`);
         const missing = [
           failed.length ? `not everything started: ${failed.join(", ")}.` : "",
+          discsOut.length ? `the discs taken out for the move are still out: ${discsOut.join(", ")}. Change disc on the VM's Hardware tab puts one back.` : "",
           stayed.length ? `not home yet: ${stayed.join(", ")}. Move everything back on ${node.name}'s Overview brings ${stayed.length === 1 ? "it" : "them"} home.` : "",
           haAway.length
             ? `HA hasn't brought ${haAway.join(", ")} back yet. Its HA rule brings ${haAway.length === 1 ? "it" : "them"} home by itself; Proxmox's HA status shows where ${haAway.length === 1 ? "it is" : "they are"}.`

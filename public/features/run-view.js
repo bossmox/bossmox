@@ -86,7 +86,7 @@ function drawRunStart(kind, server, plan, reboot, only = "", keep = undefined) {
     if (v.self) return `<span class="state">BossMox itself: ${v.byHa ? moveWords : `moves${v.to ? ` to ${esc(v.to)}` : ""}`}</span>`;
     const opts = [
       v.canMove ? `<option value="move" ${v.choice === "move" ? "selected" : ""}>${moveWords}</option>` : "",
-      v.discSlots.length ? `<option value="eject">Eject its disc, then move</option>` : "",
+      v.discSlots.length ? `<option value="eject">Eject its disc, move, put it back after</option>` : "",
       `<option value="shutdown" ${v.choice === "shutdown" ? "selected" : ""}>${kind === "shutdown" ? "Shut down, stays off with the node" : "Shut down, start again after"}</option>`,
     ].join("");
     return `<select data-vmchoice="${v.id}" aria-label="What to do with ${esc(v.name)}">${opts}</select>`;
