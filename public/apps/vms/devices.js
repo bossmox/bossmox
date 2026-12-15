@@ -13,7 +13,16 @@ import { onClick } from "../../core/events.js";
 import { show } from "../../core/windows.js";
 import { selected } from "./list.js";
 import { after } from "./hardware.js";
+import { DISPLAY_WORDS } from "./settings.js";
 import { my } from "./state.js";
+
+/** The display in words: its type, then video memory and clipboard where they're set. */
+function displayWords(vga) {
+  const p = unpackValue("display", vga);
+  const type = (DISPLAY_WORDS.find(([k]) => k === (p.type ?? "")) ?? [p.type, p.type])[1];
+  const more = [p.memory && `${p.memory} MB video memory`, p.clipboard && `clipboard ${p.clipboard === "vnc" ? "shared" : p.clipboard}`].filter(Boolean);
+  return [type || "Default", ...more].join(", ");
+}
 
 /** A SPICE display is qxl, qxl2, qxl3 or qxl4 (src/spice.ts says the same). */
 export const spiceDisplay = (v) => /^(type=)?qxl[2-4]?$/.test(String(v.raw?.vga ?? "").split(",")[0] ?? "");
@@ -289,7 +298,7 @@ export function deviceSections(v, lock) {
       : ""
   }
     <div class="hwhead"><h3>Other devices ${helpAppLink("vm-hardware")}</h3>${add}</div>
-    <div class="snap"><div>Display<small>${esc(v.raw?.vga || "Proxmox default")}</small></div>${lock ? `<div class="actions"><button class="btn" data-devopts="display" data-slot="vga">Options</button></div>` : ""}</div>
+    <div class="snap"><div>Display<small>${esc(displayWords(v.raw?.vga))}</small></div>${lock ? `<div class="actions"><button class="btn" data-devopts="display" data-slot="vga">Options</button></div>` : ""}</div>
     ${others.map((d) => otherRow(v, d, lock)).join("")}`;
 }
 

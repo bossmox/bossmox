@@ -142,7 +142,7 @@ const CONTROLLER_WORDS = [
   ["pvscsi", "VMware PVSCSI"],
 ];
 
-const DISPLAY_WORDS = [
+export const DISPLAY_WORDS = [
   ["", "Default"],
   ["std", "Standard VGA"],
   ["virtio", "VirtIO GPU"],
@@ -213,7 +213,7 @@ export function settingsPane(v) {
     <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("sockets", "Sockets", s.sockets, 'min="1" max="4"')}</div>
     <p class="meta">Sockets: leave at 1 unless software inside is licensed per socket. Cores are what make it faster.</p>
     ${setPick("cpu", "Type", cpu, s.cpu)}
-    <p class="meta"><button type="button" class="btn" data-devopts="cpu" data-slot="cpu">Processor flags</button> Nested virtualization, AES and the Spectre fixes, each on, off or as the type has it.</p>
+    <div class="setbtnrow"><button type="button" class="btn" data-devopts="cpu" data-slot="cpu">Processor flags</button><span class="meta">Nested virtualization, AES and the Spectre fixes, each on, off or as the type has it.</span></div>
     <div class="createrow">${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
     ${setCheck("numa", "NUMA: only for a big VM on a node with more than one physical processor", s.numa)}
     <h3 class="sethead">Memory</h3>
@@ -232,7 +232,7 @@ export function settingsPane(v) {
     )}
     ${setPick("machine", "Machine type", MACHINE_WORDS, s.machine)}
     ${setPick("scsihw", "Disk controller", CONTROLLER_WORDS, s.scsihw)}
-    <p class="meta"><button type="button" class="btn" data-devopts="smbios" data-slot="smbios1">System information (SMBIOS)</button> The maker, model and serial number the system inside sees.</p>
+    <div class="setbtnrow"><button type="button" class="btn" data-devopts="smbios" data-slot="smbios1">System information (SMBIOS)</button><span class="meta">The maker, model and serial number the system inside sees.</span></div>
     ${setPick("display", "Display", DISPLAY_WORDS, s.display)}
     ${setCheck("agent", "The guest agent is installed inside it", s.agent)}
     ${setCheck("tablet", "Tablet pointer, so the mouse tracks in the console", s.tablet)}
