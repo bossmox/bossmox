@@ -112,15 +112,15 @@ export async function askOptions(kind, slot) {
     p.name === "flags"
       ? `<fieldset class="advparts"><legend>${esc(p.words)}</legend>${flagsInputs(now.flags)}</fieldset>`
       : `<label class="field"><span>${esc(p.words)}</span>${partInput(p, now[p.name], kind, v, plan)}</label>`;
-  // A disk's twelve speed limits fold away, open when any is set.
+  // A disk's speed limits and its less common options fold away, open when any is set.
   const limit = (p) => /^(mbps|iops)/.test(p.name);
-  const limits = parts.filter(limit);
+  const rare = (p) => ["aio", "detect_zeroes", "werror", "rerror"].includes(p.name);
+  const fold = (title, list, cls) =>
+    list.length ? `<details class="upgroup" ${list.some((p) => now[p.name]) ? "open" : ""}><summary>${title}</summary><div class="${cls}">${list.map(field).join("")}</div></details>` : "";
   const fields = `${parts
-    .filter((p) => !limit(p))
+    .filter((p) => !limit(p) && !rare(p))
     .map(field)
-    .join("")}${
-    limits.length ? `<details class="upgroup" ${limits.some((p) => now[p.name]) ? "open" : ""}><summary>Speed limits</summary><div class="createrow">${limits.map(field).join("")}</div></details>` : ""
-  }`;
+    .join("")}${fold("Speed limits", parts.filter(limit), "createrow")}${fold("Less common", parts.filter(rare), "")}`;
   const note =
     kind === "disk"
       ? "Most changes wait until the VM is shut down and started again. Write cache and speed limits can be risky on storage without power protection."
