@@ -329,6 +329,17 @@ export function cloudInitDrive(config: Config): string | undefined {
   return Object.keys(config).find((k) => CI_DRIVE.test(k) && /[:/](vm-\d+-)?cloudinit(\.(raw|qcow2|vmdk))?$/.test(String(config[k]).split(",")[0] ?? ""));
 }
 
+/**
+ * What Proxmox hands a VM's cloud-init (0.3.8), for reading. A password line keeps its key and loses its value: even
+ * hashed, it isn't something to show on a screen anyone can look over.
+ */
+export function maskCloudInit(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => line.replace(/^(\s*-?\s*(password|passwd|hashed_passwd|plain_text_passwd)\s*:\s*)\S.*$/i, "$1(set, not shown)"))
+    .join("\n");
+}
+
 export function readCloudInit(config: Config) {
   const drive = cloudInitDrive(config);
   if (!drive) return { drive: null };

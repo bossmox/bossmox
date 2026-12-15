@@ -17,6 +17,7 @@ import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
+import { maskCloudInit } from "../hardware.js";
 import { JOB, jobsFor, replicationPlan, SCHEDULES, type RawJob, type RawStatus } from "../replication.js";
 import { KEEP_FREE_CHOICES } from "../preferences.js";
 import { moveLimitMb } from "../recommended.js";
@@ -186,6 +187,15 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       ]);
       const online = nodes.filter((n) => n.status === "online").map((n) => n.node);
       return json(res, 200, { jobs: jobsFor(guest, jobs, statuses), ...replicationPlan(name, config, storages, online), schedules: SCHEDULES });
+    },
+    "/api/cloudinit-dump": async (_route, session, params, _req, res) => {
+      // What cloud-init gets: the user, network and meta parts Proxmox builds from the VM's setup (0.3.8).
+      const name = params.get("server") ?? "";
+      const guest = params.get("guest") ?? "";
+      const part = params.get("part") ?? "";
+      if (!NODE_NAME.test(name) || !/^\d{3,9}$/.test(guest) || !["user", "network", "meta"].includes(part)) return json(res, 400, { error: "That request isn't valid." });
+      const text = await pve.get<string>(`/nodes/${encodeURIComponent(name)}/qemu/${guest}/cloudinit/dump?type=${part}`, session.ticket);
+      return json(res, 200, { text: maskCloudInit(String(text ?? "")) });
     },
     "/api/replication-log": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";

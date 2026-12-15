@@ -171,3 +171,12 @@ test("A processor type of your own: the page's id is Proxmox's cputype, both way
   assert.throws(() => objectFormFor(t, { id: "other" }, false), /can't be set/);
   assert.throws(() => objectFormFor(t, { "reported-model": "not-a-cpu" }, false), /one of/);
 });
+
+test("The cloud-init view keeps a password line's key and hides its value", async () => {
+  const { maskCloudInit } = await import("../src/hardware.js");
+  const user = ["#cloud-config", "user: rocky", "password: $5$abc$def", "chpasswd:", "  expire: False", "  - hashed_passwd: $6$x", "ssh_authorized_keys:", "  - ssh-ed25519 AAAA rocky"].join("\n");
+  const out = maskCloudInit(user);
+  assert.ok(!out.includes("$5$abc") && !out.includes("$6$x"));
+  assert.ok(out.includes("password: (set, not shown)"));
+  assert.ok(out.includes("user: rocky") && out.includes("ssh-ed25519 AAAA rocky"));
+});

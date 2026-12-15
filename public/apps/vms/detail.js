@@ -171,7 +171,7 @@ function cloudInitSection(v, lock) {
   if (!ci.drive)
     return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
   const keys = ci.keys ? ci.keys.split("\n").filter(Boolean).length : 0;
-  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
+  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-cidump="user">What it sends</button><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
     <dl class="plain cilist">
       <dt>Account</dt><dd>${esc(ci.user || "The image's own default")}${ci.password ? ", password set" : ""}</dd>
       <dt>SSH keys</dt><dd>${keys ? `${keys} key${keys === 1 ? "" : "s"}` : "None"}</dd>

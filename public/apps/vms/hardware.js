@@ -416,6 +416,28 @@ onClick("ciaddgo", (d) => {
   runAction("cloudinit-add", v.node, `Adding a cloud-init drive to ${v.name}`, { ...guestBody(v), storage: $("#cistore").value }, after);
 });
 onClick("ciedit", () => askCloudInitEdit());
+onClick("cidump", (d) => showCloudInitDump(d.cidump));
+
+/** What Proxmox hands cloud-init: the account, the network and the machine's own name, as the system inside reads it. */
+async function showCloudInitDump(part) {
+  const v = selected();
+  if (!v) return;
+  const tabs = [
+    ["user", "Account and keys"],
+    ["network", "Network"],
+    ["meta", "Name and ID"],
+  ];
+  try {
+    const { text } = await signal(`api/cloudinit-dump?server=${encodeURIComponent(v.node)}&guest=${v.id}&part=${encodeURIComponent(part)}`);
+    dialog(
+      `<h3>What cloud-init gets, ${esc(v.name)}</h3><div class="tabs" role="tablist">${tabs
+        .map(([k, l]) => `<button role="tab" class="${k === part ? "on" : ""}" aria-selected="${k === part}" data-cidump="${k}">${l}</button>`)
+        .join("")}</div><pre class="tasklog">${esc(text || "Empty.")}</pre><p class="meta">Built by Proxmox from the setup above. Passwords aren't shown.</p>${closeRow}`,
+    );
+  } catch (err) {
+    failDialog("Couldn't read what cloud-init gets", err);
+  }
+}
 onClick("cieditgo", (d) => cloudInitEdit(d));
 onClick("ciremove", () => askCloudInitRemove());
 // An address and gateway only mean something for a fixed address.
