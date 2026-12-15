@@ -79,7 +79,9 @@ function advancedInputs(v) {
  * changed only when the person changed it from what was drawn, so a value the form can't show isn't rewritten by an
  * unrelated save (review 0.3.7).
  */
-const touched = (el) => (el.tagName === "SELECT" ? [...el.options].some((o) => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+// A select drawn with no option marked shows its first one, so that is what it was drawn with.
+const drawnValue = (el) => (el.tagName === "SELECT" ? ([...el.options].find((o) => o.defaultSelected) ?? el.options[0])?.value ?? "" : el.defaultValue);
+const touched = (el) => el.value !== drawnValue(el);
 function advancedChanges() {
   const out = {};
   const parts = {};
