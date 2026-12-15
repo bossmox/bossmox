@@ -543,7 +543,12 @@ async function openSpice(res: http.ServerResponse, body: Record<string, unknown>
   const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config`, session.ticket), pve.get<{ status?: string }>(`${path}/status/current`, session.ticket)]);
   if (status.status !== "running") return json(res, 409, { error: "Start it first: a SPICE viewer connects to a running VM." });
   if (!hasSpice(config.vga)) return json(res, 409, { error: "Its display isn't SPICE. Set Display to SPICE (qxl) in Settings, then shut it down and start it." });
-  const ticket = await pve.post<Record<string, unknown>>(`${path}/spiceproxy`, session);
+  // Proxmox would name the proxy by the node's own host name, which the viewer's computer often can't resolve. Its
+  // own interface sends the address the browser used; behind BossMox that is the node's cluster address.
+  const nodes = await pve.get<{ type?: string; name?: string; ip?: string }[]>("/cluster/status", session.ticket).catch(() => []);
+  const ip = nodes.find((n) => n.type === "node" && n.name === name)?.ip ?? "";
+  const proxy = /^[\d.]{7,15}$/.test(ip) || /^[\da-f:]{2,39}$/i.test(ip) ? { proxy: ip } : {};
+  const ticket = await pve.post<Record<string, unknown>>(`${path}/spiceproxy`, session, proxy);
   return json(res, 200, { file: spiceFile(ticket) });
 }
 
