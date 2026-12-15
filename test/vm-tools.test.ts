@@ -158,3 +158,16 @@ test("SMBIOS text is written base64, plain values before are encoded too, and th
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "a\nb" }), /plain text/);
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "x".repeat(201) }), /plain text/);
 });
+
+test("A processor type of your own: the page's id is Proxmox's cputype, both ways", async () => {
+  const { objectType, objectForm, objectFormFor, objectView } = await import("../src/objects.js");
+  const t = objectType("cpu-model");
+  const form = objectForm(t);
+  assert.equal(form[0]?.name, "id");
+  assert.ok(form.find((f) => f.name === "reported-model")?.choices?.includes("kvm64"));
+  assert.deepEqual(objectFormFor(t, { id: "fleet", "reported-model": "kvm64", flags: "+aes" }, true), { cputype: "fleet", "reported-model": "kvm64", flags: "+aes" });
+  assert.equal(objectView(t, { cputype: "custom-fleet", "reported-model": "kvm64", digest: "x" }).id, "custom-fleet");
+  // A change names the model in its path; its name can't be sent as a field.
+  assert.throws(() => objectFormFor(t, { id: "other" }, false), /can't be set/);
+  assert.throws(() => objectFormFor(t, { "reported-model": "not-a-cpu" }, false), /one of/);
+});
