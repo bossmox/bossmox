@@ -167,7 +167,7 @@ const base64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(
 function smbiosBase64(now: string, changes: Record<string, unknown>): [string, Record<string, unknown>] {
   const out: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(changes)) {
-    if (typeof value !== "string" || value.length > 200 || /[\u0000-\u001f]/.test(value)) throw new HardwareError("Each SMBIOS value is plain text, up to 200 characters.");
+    if (typeof value !== "string" || value.length > 200 || [...value].some((ch) => ch.charCodeAt(0) < 32)) throw new HardwareError("Each SMBIOS value is plain text, up to 200 characters.");
     out[name] = value ? base64(value) : "";
   }
   const pieces = now.split(",").filter(Boolean);
