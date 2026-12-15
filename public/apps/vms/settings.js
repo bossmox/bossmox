@@ -20,8 +20,9 @@ import { show } from "../../core/windows.js";
  * the window that shows them is open. The first run, at sign-in, covers windows that aren't open yet.
  */
 export async function loadCpuTypes(node) {
-  // Asked again after a minute: a processor type made in Settings (0.3.8) shows up without reloading the page.
-  if (!node || (my.cpuTypes && Date.now() - (my.cpuTypesAt ?? 0) < 60_000)) return;
+  // Asked each time the Settings tab opens, so a processor type just made in Settings (0.3.8) is offered.
+  // Repeats within a few seconds (one render asking twice) aren't sent.
+  if (!node || (my.cpuTypes && Date.now() - (my.cpuTypesAt ?? 0) < 5_000)) return;
   my.cpuTypesAt = Date.now();
   try {
     my.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
