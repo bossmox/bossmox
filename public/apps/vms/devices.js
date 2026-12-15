@@ -266,8 +266,7 @@ export function deviceSections(v, lock) {
     ${others.map((d) => otherRow(v, d, lock)).join("")}`;
 }
 
-/** `why` leads the dialog when BossMox offers it, as after switching a VM to UEFI. */
-export async function askFirmware(what, why = "") {
+async function askFirmware(what) {
   const v = selected();
   let plan;
   try {
@@ -276,9 +275,9 @@ export async function askFirmware(what, why = "") {
     return failDialog("Couldn't prepare that", err);
   }
   const efi = what === "efi";
-  dialog(`<h3>Add ${efi ? "an EFI disk" : "a TPM"} to ${esc(v.name)}</h3>${why ? `<p>${esc(why)}</p>` : ""}<p>${efi ? "UEFI keeps its settings and boot entries on it, with Microsoft's Secure Boot keys enrolled, as Create does. Without one a UEFI VM forgets its settings each time it stops." : "A TPM 2.0, which Windows 11 needs, kept on a small disk of its own."} It takes effect the next time ${esc(v.name)} starts.</p>
+  dialog(`<h3>Add ${efi ? "an EFI disk" : "a TPM"} to ${esc(v.name)}</h3><p>${efi ? "UEFI keeps its settings and boot entries on it, with Microsoft's Secure Boot keys enrolled, as Create does. Without one a UEFI VM forgets its settings each time it stops." : "A TPM 2.0, which Windows 11 needs, kept on a small disk of its own."} It takes effect the next time ${esc(v.name)} starts.</p>
     <label class="field"><span>Keep it on</span><select id="fwstore">${storageOptions(plan, v.node)}</select></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">${why ? "Not now" : "Cancel"}</button><button class="btn primary" data-fwaddgo="${what}" data-forguest="${v.id}">Add</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-fwaddgo="${what}" data-forguest="${v.id}">Add</button></div>`);
 }
 
 function askFirmwareRemove(slot) {

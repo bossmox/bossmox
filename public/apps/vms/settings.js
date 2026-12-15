@@ -12,7 +12,6 @@ import { renderDetail } from "./detail.js";
 import { NEXT, onChange, onClick, onInput } from "../../core/events.js";
 import { after } from "./hardware.js";
 import { my } from "./state.js";
-import { askFirmware } from "./devices.js";
 import { show } from "../../core/windows.js";
 
 /**
@@ -286,10 +285,6 @@ export function saveSettings() {
       await refresh();
       await loadWaiting(v);
       renderDetail();
-      // UEFI without an EFI disk forgets its settings at every stop: offer the disk now (0.3.8).
-      const now = selected();
-      if (changes.bios === "ovmf" && now && !now.template && !(now.others ?? []).some((d) => d.slot === "efidisk0"))
-        askFirmware("efi", `${now.name} now starts with UEFI, and has no EFI disk to keep its settings on.`);
     });
   if (taken) return dialog(`<h3>That name's taken</h3><p>${esc(taken.name)} already exists. Pick another name.</p>${closeRow}`);
   // Proxmox saves this happily, then refuses to start the guest, so it's said here instead.
