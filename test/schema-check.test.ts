@@ -48,9 +48,9 @@ test("a packed value is written from its parts, and a part can't smuggle another
 });
 
 test("a field with a format BossMox doesn't know is refused, not passed through", () => {
-  const watchdog = f("watchdog");
-  assert.equal(checkable(watchdog), false);
-  assert.throws(() => checkField(watchdog, "model=i6300esb", "watchdog"), /can't check/);
+  const made: SchemaField = { description: "", type: "string", format: "pve-made-up" };
+  assert.equal(checkable(made), false);
+  assert.throws(() => checkField(made, "x", "made"), /can't check/);
 });
 
 test("Advanced never offers a left-out field, a numbered device, or one it can't check", () => {
@@ -126,12 +126,14 @@ test("Advanced offers exactly this list: a schema refresh that adds a field fail
   assert.deepEqual(offered("qemu"), [
     "affinity",
     "allow-ksm",
+    "amd-sev",
     "audio0",
     "autostart",
     "cpuunits",
     "freeze",
     "hotplug",
     "hugepages",
+    "intel-tdx",
     "ivshmem",
     "keephugepages",
     "keyboard",
@@ -139,12 +141,14 @@ test("Advanced offers exactly this list: a schema refresh that adds a field fail
     "migrate_downtime",
     "migrate_speed",
     "reboot",
+    "rng0",
     "shares",
     "spice_enhancements",
     "startdate",
     "tdf",
     "vcpus",
     "vmstatestorage",
+    "watchdog",
   ]);
   assert.deepEqual(offered("lxc"), ["cmode", "console", "cpuunits", "debug", "timezone", "tty"]);
   // Proxmox's old name for sockets got around the Settings screen's limit.
@@ -192,4 +196,22 @@ test("a packed field with every part empty goes back to the default; __proto__ a
   assert.deepEqual(advancedChanges("qemu", { spice_enhancements: { foldersharing: "", videostreaming: "" } }), { form: {}, remove: ["spice_enhancements"] });
   assert.throws(() => advancedChanges("qemu", JSON.parse('{"__proto__": 1}')), /can't be changed here/);
   assert.throws(() => checkField(f("spice_enhancements"), JSON.parse('{"__proto__": "1"}'), "spice_enhancements"), SchemaError);
+});
+
+test("settings the published schema only names (0.3.8): checked from the node's own definition", () => {
+  const changes = advancedChanges("qemu", {
+    rng0: { source: "/dev/urandom", max_bytes: "2048" },
+    watchdog: { model: "i6300esb", action: "reset" },
+    "amd-sev": { type: "std", "no-debug": true },
+  });
+  assert.deepEqual(changes.form, { rng0: "/dev/urandom,max_bytes=2048", watchdog: "i6300esb,action=reset", "amd-sev": "std,no-debug=1" });
+  assert.throws(() => advancedChanges("qemu", { rng0: { source: "/etc/shadow" } }), /one of/);
+  assert.throws(() => advancedChanges("qemu", { watchdog: { action: "explode" } }), /one of/);
+  assert.throws(() => advancedChanges("qemu", { smbios1: { serial: "QUJD" } }), /can't be changed here/);
+  // The CPU line's flags: a pattern written with Perl's (?^u: groups, which compiles.
+  const cpu = f("cpu");
+  assert.equal(checkField(cpu, { cputype: "host", flags: "+aes;-pcid" }, "cpu"), "host,flags=+aes;-pcid");
+  assert.throws(() => checkField(cpu, { cputype: "host", flags: "+aes;rm -rf" }, "cpu"), /isn't valid|characters/);
+  assert.equal(checkField(cpu, { cputype: "host", "phys-bits": "host" }, "cpu"), "host,phys-bits=host");
+  assert.throws(() => checkField(cpu, { cputype: "host", "phys-bits": "99" }, "cpu"), /isn't valid/);
 });

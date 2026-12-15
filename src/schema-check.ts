@@ -47,6 +47,8 @@ const FORMATS: Record<string, RegExp> = {
   "pve-hotplug-features": /^(0|1|(network|disk|cpu|memory|usb|cloudinit)(,(network|disk|cpu|memory|usb|cloudinit))*)$/,
   "pve-cpuset": /^\d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?)*$/,
   "pve-ct-timezone": /^(host|[A-Za-z][A-Za-z0-9_+/-]{0,63})$/,
+  // A VM's physical address bits: "host" or 8 to 64.
+  "pve-phys-bits": /^(host|[89]|[1-5]\d|6[0-4])$/,
 };
 
 /**
@@ -66,12 +68,13 @@ const fail = (line: string): never => {
 };
 
 /**
- * Proxmox writes its patterns in Perl. Three Perl forms it uses have a JavaScript twin: `(?^:` (a group with default
- * flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
+ * Proxmox writes its patterns in Perl. Three Perl forms it uses have a JavaScript twin: `(?^:` and `(?^u:` (a group with
+ * default flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
  */
 export function perlToJs(pattern: string) {
   return pattern
     .replaceAll("(?^:", "(?:")
+    .replaceAll("(?^u:", "(?:")
     .replaceAll("\\z", "$")
     .replace(/\{,(\d+)\}/g, "{0,$1}");
 }
