@@ -59,7 +59,7 @@ test("the boot disk can't be removed, whatever it's called", () => {
   const sata = { boot: "order=sata0", sata0: "local:1,size=1G", scsi0: "local:2,size=1G" };
   assert.equal(bootDisk("qemu", sata), "sata0");
   assert.throws(() => removeDiskForm("qemu", sata, "sata0"), /starts from/);
-  assert.deepEqual(removeDiskForm("qemu", sata, "scsi0"), { delete: "scsi0" });
+  assert.deepEqual(removeDiskForm("qemu", sata, "scsi0", sata.scsi0), { delete: "scsi0" });
 });
 
 test("a disc drive isn't a disk, and made-up slots are refused", () => {
@@ -67,7 +67,7 @@ test("a disc drive isn't a disk, and made-up slots are refused", () => {
   assert.throws(() => removeDiskForm("qemu", vm, "scsi9"), /doesn't exist/);
   assert.throws(() => removeDiskForm("qemu", vm, "name"), /doesn't exist/);
   assert.throws(() => removeDiskForm("qemu", vm, "constructor"), /doesn't exist/);
-  assert.deepEqual(removeDiskForm("lxc", ct, "mp0"), { delete: "mp0" });
+  assert.deepEqual(removeDiskForm("lxc", ct, "mp0", ct.mp0), { delete: "mp0" });
 });
 
 test("growing only adds, and only sensible amounts", () => {
@@ -173,7 +173,7 @@ test("an older VM's boot disk is protected too: legacy bootdisk, or the first di
   const legacy = { bootdisk: "virtio0", virtio0: "local-lvm:vm-1-disk-0,size=32G", virtio1: "local-lvm:vm-1-disk-1,size=8G", ide2: "none,media=cdrom" };
   assert.equal(bootDisk("qemu", legacy), "virtio0");
   assert.throws(() => removeDiskForm("qemu", legacy, "virtio0"), /starts from/);
-  assert.deepEqual(removeDiskForm("qemu", legacy, "virtio1"), { delete: "virtio1" });
+  assert.deepEqual(removeDiskForm("qemu", legacy, "virtio1", legacy.virtio1), { delete: "virtio1" });
   const bare = { scsi1: "local-lvm:vm-2-disk-1,size=8G", scsi0: "local-lvm:vm-2-disk-0,size=32G", sata0: "local-lvm:vm-2-disk-2,size=8G" };
   assert.equal(bootDisk("qemu", bare), "scsi0", "nothing says, so the first disk is the one it boots");
   assert.equal(bootDisk("qemu", { boot: "order=net0", scsi0: "local-lvm:vm-3-disk-0" }), "", "a boot order without a disk means network boot");

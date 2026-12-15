@@ -229,7 +229,10 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/bus-drops": async (_route, _session, params, _req, res) => {
       // The options of a disk's value another bus doesn't have, by name (review 0.3.8): said before a bus change.
       try {
-        return json(res, 200, { dropped: busDrops((params.get("value") ?? "").slice(0, 2000), params.get("bus") ?? "") });
+        const dropped = busDrops((params.get("value") ?? "").slice(0, 2000), params.get("bus") ?? "");
+        // In the words the Options form uses where it has them (round 1 L4), else Proxmox's name.
+        const words = Object.fromEntries(["scsi0", "virtio0", "sata0", "ide0"].flatMap((s) => deviceForm("disk", s).map((p) => [p.name, p.words])));
+        return json(res, 200, { dropped, words: dropped.map((n) => (Object.hasOwn(words, n) ? String(words[n]).toLowerCase() : n)) });
       } catch (err) {
         if (err instanceof HardwareError) return json(res, 400, { error: err.message });
         throw err;

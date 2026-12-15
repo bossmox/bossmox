@@ -108,6 +108,8 @@ export function moveDisk() {
 export function askRemoveDisk(slot) {
   const v = selected();
   const d = v.disks.find((x) => x.slot === slot);
+  // The disk as shown: if another lands in that slot before Erase is pressed, nothing is erased (review 0.3.8 round 1).
+  my.eraseShown = { slot, shown: v.raw?.[slot] ?? "" };
   dialog(`<h3>Erase this disk?</h3><p>The ${d?.sizeGb} GB disk ${esc(slot)} on ${esc(v.name)} and everything on it is erased for good.</p>
     <label class="field restartname"><span>Type erase to confirm</span><input id="rname" data-word="erase" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-diskremovego="${esc(slot)}" disabled>Erase disk</button></div>`);
@@ -116,7 +118,7 @@ export function askRemoveDisk(slot) {
 
 export function removeDisk(slot) {
   const v = selected();
-  runAction("disk-remove", v.node, `Erasing a disk on ${v.name}`, { ...guestBody(v), disk: slot, confirm: "erase" }, after);
+  runAction("disk-remove", v.node, `Erasing a disk on ${v.name}`, { ...guestBody(v), disk: slot, confirm: "erase", shown: my.eraseShown?.slot === slot ? my.eraseShown.shown : "" }, after);
 }
 
 export async function askAddNic() {

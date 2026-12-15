@@ -252,6 +252,12 @@ listen("usage-range", () => {
 });
 onSignOut(() => {
   my.sel = null;
+  // Replication read in the last 30 s and what dialogs showed belong to the person who signed out (round 1).
+  my.repl = null;
+  my.replShown = null;
+  my.busShown = null;
+  my.fwShown = null;
+  my.devShown = null;
   my.picking = false;
   my.picked = new Set();
   my.waiting = {};

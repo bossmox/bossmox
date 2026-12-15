@@ -57,6 +57,12 @@ async function openSpice(id) {
   }
 }
 
+/**
+ * A slot's value as Proxmox has it: disks, cards and the display are in `raw`, everything under Other devices in
+ * `others` (review 0.3.8 round 1: Remove and Erase there sent nothing and were always refused).
+ */
+const slotValue = (v, slot) => v.raw?.[slot] ?? (v.others ?? []).find((o) => o.slot === slot)?.value ?? "";
+
 /** The VM a dialog was drawn for, if it's still the one selected (review 0.3.7). */
 function guestFor(d) {
   const v = selected();
@@ -252,7 +258,7 @@ async function askBus(slot) {
   const buses = BUS_WORDS.filter(([b]) => b !== now);
   let drops;
   try {
-    drops = await Promise.all(buses.map(([b]) => signal(`api/bus-drops?bus=${b}&value=${encodeURIComponent(shown)}`).then((r) => r.dropped ?? [])));
+    drops = await Promise.all(buses.map(([b]) => signal(`api/bus-drops?bus=${b}&value=${encodeURIComponent(shown)}`).then((r) => r.words ?? r.dropped ?? [])));
   } catch (err) {
     return failDialog("Couldn't prepare that", err);
   }
@@ -343,7 +349,7 @@ function askFirmwareRemove(slot) {
   const efi = slot === "efidisk0";
   // On a running VM Proxmox only queues the removal and keeps the volume (review 0.3.8).
   if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>${efi ? "The EFI disk" : "The TPM"} can only be erased while the VM is off.</p>${closeRow}`);
-  my.fwShown = { slot, shown: v.raw?.[slot] ?? "" };
+  my.fwShown = { slot, shown: slotValue(v, slot) };
   dialog(`<h3>Erase ${esc(v.name)}'s ${efi ? "EFI disk" : "TPM"}?</h3><p>${
     efi
       ? "UEFI's settings and boot entries are lost. A system installed with UEFI may not start until its boot entry is made again."
@@ -437,7 +443,7 @@ onClick("serialadd", () => {
 });
 onClick("serialremove", (d) => {
   const v = selected();
-  const shown = v.raw?.[d.serialremove] ?? "";
+  const shown = slotValue(v, d.serialremove);
   confirmAction(`Remove serial port ${d.serialremove.slice(6)} from ${v.name}?`, `A system using it as its console loses that console the next time it starts.`, "Remove", () =>
     runAction("serial-remove", v.node, `Removing a serial port from ${v.name}`, { ...guestBody(v), slot: d.serialremove, confirm: d.serialremove, shown }, after),
   );
@@ -452,7 +458,7 @@ onClick("folderaddgo", (d) => {
 });
 onClick("folderremove", (d) => {
   const v = selected();
-  const shown = v.raw?.[d.folderremove] ?? "";
+  const shown = slotValue(v, d.folderremove);
   const name = shown.split(",")[0].replace(/^dirid=/, "");
   confirmAction(`Stop sharing ${name} with ${v.name}?`, "The folder and its files stay where they are on the nodes. The VM no longer sees it after its next start.", "Stop sharing", () =>
     runAction("folder-remove", v.node, `Removing a shared folder from ${v.name}`, { ...guestBody(v), slot: d.folderremove, confirm: d.folderremove, shown }, after),

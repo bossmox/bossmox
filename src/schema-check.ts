@@ -49,8 +49,9 @@ const FORMATS: Record<string, RegExp> = {
   "pve-ct-timezone": /^(host|[A-Za-z][A-Za-z0-9_+/-]{0,63})$/,
   // A VM's physical address bits: "host" or 8 to 64.
   "pve-phys-bits": /^(host|[89]|[1-5]\d|6[0-4])$/,
-  // A folder on a node (dir mappings, review 0.3.8): absolute, no ".." step. PIECE already keeps out "," and "=".
-  "pve-storage-path-in-property-string": /^\/(?!(.*\/)?\.\.(\/|$))[^\p{Cc}]{0,4095}$/u,
+  // A folder on a node (dir mappings, review 0.3.8): absolute, no ".." step, none of ; ( ) as Proxmox's pve_verify_path
+  // refuses them. PIECE already keeps out "," and "=".
+  "pve-storage-path-in-property-string": /^\/(?!(.*\/)?\.\.(\/|$))[^\p{Cc};()]{1,4095}$/u,
 };
 
 /**

@@ -203,6 +203,7 @@ export function changeDevice(kind: string, config: Config, slot: string, shown: 
   if (!changes || typeof changes !== "object" || Array.isArray(changes) || !Object.keys(changes).length) throw new HardwareError("Nothing changed.");
   let c = changes as Record<string, unknown>;
   // A card keeps its MAC: clearing it would give the card a new one and break any DHCP reservation (Rocky 2026-12-15).
+  if (kind === "nic" && Object.hasOwn(c, "macaddr") && (c.macaddr === "" || c.macaddr === null)) throw new HardwareError("A card keeps its MAC address. Type another one to change it.");
   if (kind === "nic" && Object.hasOwn(c, "macaddr") && (typeof c.macaddr !== "string" || !unicastMac(c.macaddr)))
     throw new HardwareError("That MAC address can't be used on a card: its first number has to be even, like BC:24:11:…");
   // Only one of the node's own bridges; the page never offers none (review 0.3.8).
@@ -219,7 +220,8 @@ export function changeDevice(kind: string, config: Config, slot: string, shown: 
   try {
     const value = changeParts(field, start, c, allowed, slot);
     if (value === now) throw new HardwareError("Nothing changed.");
-    return { [slot]: value };
+    // An optional line left with nothing in it is removed, not written empty (round 1).
+    return value === "" && optional ? { delete: slot } : { [slot]: value };
   } catch (err) {
     if (err instanceof SchemaError) throw new HardwareError(err.message);
     throw err;

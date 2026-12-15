@@ -179,14 +179,14 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         // Everything else a VM has (0.3.8): EFI disk, TPM, serial ports, sound, shared folders, watchdog, RNG.
         others: config && r.type !== "lxc" ? readOtherDevices(config) : [],
         // Each disk, card and the display with Proxmox's own value, for the change forms (ADR 0056).
-        raw:
-          config && r.type !== "lxc"
-            ? Object.fromEntries(
-                Object.entries(config)
-                  .filter(([k]) => /^((scsi|virtio|sata|ide|net)\d+|vga|cpu|smbios1)$/.test(k))
-                  .map(([k, v]) => [k, String(v)]),
-              )
-            : {},
+        // A container's mount points too, so erasing one binds to what was shown (round 1).
+        raw: config
+          ? Object.fromEntries(
+              Object.entries(config)
+                .filter(([k]) => (r.type === "lxc" ? /^mp\d+$/ : /^((scsi|virtio|sata|ide|net)\d+|vga|cpu|smbios1)$/).test(k))
+                .map(([k, v]) => [k, String(v)]),
+            )
+          : {},
         agent: String(config?.agent ?? "").startsWith("1") || /enabled=1/.test(String(config?.agent ?? "")),
         startsAtBoot: config?.onboot === 1,
         // HA's state when HA manages it (ADR 0036), and a lock such as a half-finished move.

@@ -37,8 +37,9 @@ async function loadReplication(v) {
     my.repl = { ...r, guest: v.id, at: Date.now() };
     drawReplication(v);
   } catch (err) {
-    // Only on the VM it was read for (review 0.3.8).
+    // Only on the VM it was read for (review 0.3.8). The next try waits its 30 s, so the rows don't flicker (round 1).
     if (selected()?.id !== v.id) return;
+    if (my.repl?.guest === v.id) my.repl.at = Date.now();
     const box = $("#vmrepl");
     if (box) box.innerHTML = `<p class="loginerr">${esc(err.message || "BossMox couldn't read replication.")}</p>`;
   }
@@ -128,6 +129,8 @@ function askJob(id) {
 function saveJob(d) {
   const v = selected();
   if (!v || String(v.id) !== d.forguest) return formError("That VM isn't selected any more. Nothing was changed.");
+  // A number the browser can't read would be sent as no limit (round 1).
+  if ($("#replrate").validity.badInput) return formError("The speed limit isn't a number. Fix it or clear it.");
   const rate = $("#replrate").value.trim();
   const comment = $("#replnote").value.trim();
   const schedule = $("#replsched").value;

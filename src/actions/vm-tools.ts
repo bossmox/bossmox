@@ -37,7 +37,7 @@ export function vmToolActions(c: ActionContext): Record<string, Action> {
   const eraseLeftover = async (path: string, who: Parameters<Action>[1], volume: string) => {
     const after = await pve.get<RawConfig>(`${path}/config`, who.ticket);
     const unused = Object.entries(after).find(([k, v]) => /^unused\d+$/.test(k) && String(v).split(",")[0] === volume)?.[0];
-    if (unused) await pve.put<null>(`${path}/config`, who, { delete: unused });
+    if (unused) await pve.put<null>(`${path}/config`, who, withDigest({ delete: unused }, after));
   };
   /** The form, built from the config as read, carrying that config's digest (review 0.3.8). */
   const formOf = (path: string, who: Parameters<Action>[1], build: (cfg: RawConfig) => Record<string, string>) => withConfig(path, who, (cfg) => withDigest(build(cfg), cfg));
@@ -78,8 +78,16 @@ export function vmToolActions(c: ActionContext): Record<string, Action> {
         await put(path, who, { [plan.to]: plan.value, ...(plan.boot ? { boot: plan.boot } : {}) });
       } catch (err) {
         // Signed out or not allowed is said as such; otherwise Proxmox's own reason (review 0.3.8).
-        if (err instanceof PveError && (err.status === 401 || err.status === 403)) throw err;
-        const why = err instanceof PveError && err.reason ? err.reason : err instanceof Error ? err.message : "Proxmox didn't answer.";
+        // Signed out is said as such. Anything else, "not allowed" included, still says the disk was detached.
+        if (err instanceof PveError && err.status === 401) throw err;
+        const why =
+          err instanceof PveError && err.status === 403
+            ? "your Proxmox account isn't allowed to"
+            : err instanceof PveError && err.reason
+              ? err.reason
+              : err instanceof Error
+                ? err.message
+                : "Proxmox didn't answer.";
         throw new HttpError(502, `${plan.from} was detached, but attaching it as ${plan.to} failed (${why}). It's kept as an unused disk: attach it again from the Hardware tab.`);
       }
       // What the new bus doesn't have was said in the dialog before the move (review 0.3.8).

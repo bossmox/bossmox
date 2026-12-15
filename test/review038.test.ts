@@ -22,9 +22,9 @@ const vm = () => ({
 test("H1: a shared folder mapping can be added; a relative path or a .. step can't", () => {
   const t = objectType("dir-mapping");
   assert.deepEqual(objectFormFor(t, { id: "media", map: [{ node: "n1", path: "/srv/media" }] }, true), { id: "media", map: ["node=n1,path=/srv/media"] });
-  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "srv/media" }] }, true), /isn't valid|doesn't|isn't/);
-  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "/srv/../etc" }] }, true), /isn't valid|doesn't|isn't/);
-  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "/srv/a,node=n2" }] }, true));
+  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "srv/media" }] }, true), /\(path\) isn't valid\./);
+  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "/srv/../etc" }] }, true), /\(path\) isn't valid\./);
+  assert.throws(() => objectFormFor(t, { id: "media", map: [{ node: "n1", path: "/srv/a,node=n2" }] }, true), /\(path\) has characters Proxmox won't take here/);
 });
 
 test("H2: the options another bus lacks are known before the move, by name only", async () => {

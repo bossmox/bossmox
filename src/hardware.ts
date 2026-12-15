@@ -175,10 +175,12 @@ export function addDiskForm(type: "qemu" | "lxc", config: Config, v: { storage: 
 }
 
 /** Only ordinary data disks can go. Losing the boot disk, or a volume with a guest's whole system on it, is never one click. */
-export function removeDiskForm(type: "qemu" | "lxc", config: Config, slot: string): Record<string, string> {
+export function removeDiskForm(type: "qemu" | "lxc", config: Config, slot: string, shown?: unknown): Record<string, string> {
   if (!Object.hasOwn(config, slot) || !(type === "qemu" ? QEMU_DISK : LXC_DISK).test(slot)) throw new HardwareError("That disk doesn't exist.");
   if (String(config[slot]).includes("media=cdrom")) throw new HardwareError("That's a disc drive, not a disk.");
   if (slot === bootDisk(type, config) || slot === "rootfs") throw new HardwareError("That's the disk it starts from, so it can't be removed.");
+  // The disk the page showed, not one put in that slot since (round 1): this one erases data.
+  if (shown !== String(config[slot])) throw new HardwareError("That disk changed since BossMox looked. Check again.");
   return { delete: slot };
 }
 
@@ -330,15 +332,29 @@ export function cloudInitDrive(config: Config): string | undefined {
 }
 
 const SECRET_KEY = "(?:password|passwd|hashed_passwd|plain_text_passwd|admin_pass|crypted_password)";
+/**
+ * A value: a double-quoted string with escapes, a single-quoted one ('' is a quote), or anything up to the end of a
+ * flow map or the line. An unquoted value takes its commas with it: hiding a neighbour is better than showing a tail.
+ */
+const SECRET_VALUE = `("(?:[^"\\\\]|\\\\.)*"|'(?:[^']|'')*'|[^\\s}\\]][^}\\]\\n]*)`;
 /** A secret key anywhere on a line, quoted or not (YAML, a JSON document, a flow map), and its value. */
-const SECRET_INLINE = new RegExp(`(["']?\\b${SECRET_KEY}["']?\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s,}\\]][^,}\\]\\n]*)`, "gi");
+const SECRET_INLINE = new RegExp(`(["']?\\b${SECRET_KEY}["']?\\s*:\\s*)${SECRET_VALUE}`, "gi");
+/** A block value's header: `|`, `>-`, `|2`, `|+` and so on, with an optional comment. */
+const BLOCK_HEAD = `([|>][-+\\d]*)?\\s*(#.*)?$`;
 /** A secret key whose value starts on the lines below it (`password: |`, `password:` alone). */
-const SECRET_BLOCK = new RegExp(`^(\\s*-?\\s*["']?${SECRET_KEY}["']?\\s*:)\\s*([|>][-+]?\\d*)?\\s*$`, "i");
-/** A key at the start of a YAML line: the whole rest of the line is its value, commas and all. */
-const SECRET_LINE = new RegExp(`^(\\s*-?\\s*${SECRET_KEY}\\s*:\\s*)\\S.*$`, "i");
+const SECRET_BLOCK = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:)\\s*${BLOCK_HEAD}`, "i");
+/** A key at the start of a YAML line, quoted or not: the whole rest of the line is its value, commas and all. */
+const SECRET_LINE = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:\\s*)\\S.*$`, "i");
+/** chpasswd's list: a block of `user:password` lines below it, or a value on its own line. */
+const LIST_BLOCK = new RegExp(`^(\\s*list\\s*:)\\s*${BLOCK_HEAD}`, "i");
+const LIST_LINE = /^(\s*list\s*:\s*)\S.*$/i;
+/** chpasswd written on one line as a flow map: its list value. */
+const LIST_FLOW = new RegExp(`(\\blist\\s*:\\s*)${SECRET_VALUE}`, "gi");
 /** OpenNebula's form (unverified that Proxmox's dump ever uses it): PASSWORD=..., CRYPTED_PASSWORD=... */
 const SECRET_SHELL = /^(\s*(?:export\s+)?(?:CRYPTED_)?PASSWORD\s*=\s*).*$/i;
 const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
+/** Where a key starts, past a list item's dash: a block's own lines are indented past this, its siblings aren't. */
+const keyIndent = (line: string) => /^\s*(?:-\s+)?/.exec(line)?.[0].length ?? 0;
 const SHOWN = "(set, not shown)";
 
 /**
@@ -352,37 +368,41 @@ export function maskCloudInit(text: string): string {
   let under = -1;
   let listOfPairs = false;
   let inChpasswd = -1;
-  for (const line of text.split("\n")) {
+  // Windows line endings too (review 0.3.8 round 1): a \r left on a line would stop the rules matching it.
+  for (const line of text.split(/\r?\n/)) {
     const indent = indentOf(line);
-    if (under >= 0 && (line.trim() === "" || indent > under)) {
+    // Inside a block: blank lines, lines indented past its key, and for a list, items at the key's own indent.
+    const inside = line.trim() === "" || indent > under || (listOfPairs && indent === under && /^\s*-/.test(line));
+    if (under >= 0 && inside) {
       if (line.trim() === "") out.push(line);
-      else if (listOfPairs) out.push(line.replace(/^(\s*-?\s*[^:\s]+:).*$/, `$1${SHOWN}`));
+      else if (listOfPairs && /^\s*-?\s*[^:\s]+:/.test(line)) out.push(line.replace(/^(\s*-?\s*[^:\s]+:).*$/, `$1${SHOWN}`));
       else out.push(`${" ".repeat(indent)}${SHOWN}`);
       continue;
     }
     under = -1;
     listOfPairs = false;
     if (inChpasswd >= 0 && line.trim() && indent <= inChpasswd) inChpasswd = -1;
-    if (/^\s*chpasswd\s*:\s*$/i.test(line)) inChpasswd = indent;
+    if (/^\s*chpasswd\s*:\s*(#.*)?$/i.test(line)) inChpasswd = indent;
     const block = SECRET_BLOCK.exec(line);
     if (block) {
       out.push(block[1] ?? line);
-      under = indent;
+      under = keyIndent(line);
       continue;
     }
-    // chpasswd's list, as a block of `user:password` lines or one string.
-    const list = inChpasswd >= 0 ? /^(\s*list\s*:)\s*([|>][-+]?)?\s*(.*)$/i.exec(line) : null;
-    if (list) {
-      if (list[3]) out.push(`${list[1]} ${SHOWN}`);
-      else {
-        out.push(line);
-        under = indent;
-        listOfPairs = true;
-      }
+    if (inChpasswd >= 0 && LIST_BLOCK.test(line)) {
+      out.push(LIST_BLOCK.exec(line)?.[1] ?? line);
+      under = keyIndent(line);
+      listOfPairs = true;
       continue;
     }
-    if (SECRET_LINE.test(line)) out.push(line.replace(SECRET_LINE, `$1${SHOWN}`));
-    else out.push(line.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
+    if (inChpasswd >= 0 && LIST_LINE.test(line)) {
+      out.push(line.replace(LIST_LINE, `$1${SHOWN}`));
+      continue;
+    }
+    // chpasswd on one line: {list: 'root:x', expire: false}.
+    const flow = /\bchpasswd\s*:\s*\{/i.test(line) ? line.replace(LIST_FLOW, `$1${SHOWN}`) : line;
+    if (SECRET_LINE.test(flow)) out.push(flow.replace(SECRET_LINE, `$1${SHOWN}`));
+    else out.push(flow.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
   }
   return out.join("\n");
 }
