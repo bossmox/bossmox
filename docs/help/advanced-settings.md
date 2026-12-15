@@ -17,6 +17,7 @@ The list comes from Proxmox's own description of its settings, which BossMox car
 
 - Each value must match what Proxmox accepts: numbers within range, choices from the list, text in the right shape. A value that doesn't is refused with the field's name.
 - Some settings aren't offered here: ones that have their own screen in BossMox (disks, network cards, boot order, cloud-init, devices), ones that run code on the node (`hookscript`, `args`), and ones that can't be changed after a guest is made.
+- Not offered yet: settings whose values BossMox can't check yet (`watchdog`, `rng0`, `smbios1`, `amd-sev`, `intel-tdx`) and numbered ones with no screen (`serial`, `parallel`, `numa`, `virtiofs`). Use Proxmox's own screens for those for now.
 - The change runs with your own Proxmox sign-in, so Proxmox's permissions apply.
 
 ## If something goes wrong

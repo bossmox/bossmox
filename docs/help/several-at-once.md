@@ -9,24 +9,25 @@ It follows each guest's start order (set in its Settings): going up, lower numbe
 ## How to use it
 
 1. In VMs and Containers, press **Select**. A tick box appears beside each guest.
-2. Tick the ones you want, or use **All** to tick every guest that's showing.
-3. The bar at the bottom offers what the ticked guests can do. Press one. BossMox asks you to confirm with the number of guests.
-4. A line under the list shows how it's going. Press it for each guest's state.
+2. Tick the ones you want, or use **All shown** to tick every guest that's showing (templates can't be ticked).
+3. Press Start, Shut down, Restart, Pause, Hibernate or Resume. BossMox names the guests it will act on and asks once. Ticked guests that don't need it (Start on one that's already running, for example) are counted as skipped.
+4. A line above the list shows how it's going. Press **Show** on it for each guest's state.
 
 On a node's page, **All its guests** does the same for every guest on that node.
 
 ## What BossMox checks first
 
 - Templates are left out, and so are guests that are already in the state asked for (Start skips running ones, for example).
-- Containers are left out of Pause and Hibernate.
-- The number you confirm must be the number of guests the server would act on, so nothing changes under you.
+- Containers are left out of Pause, Hibernate and Resume.
+- The number in the confirm is the number BossMox will act on. If a guest changes state between your look and your press, so that number is no longer right, nothing is done and BossMox asks you to look again.
 - Only one group runs at a time, and not while an update run, a set of moves, Add or Remove a node or Shut down everything is going.
 - Each action runs with your own Proxmox sign-in, so a guest you can't control is reported, not touched.
 
 ## If something goes wrong
 
 - A guest that fails is marked with Proxmox's reason; the others carry on.
-- If a guest takes longer than BossMox's wait for it, it's marked as still going. Check it on its page.
+- If Proxmox takes longer than BossMox's wait for a guest, that guest is marked "Didn't work: Proxmox is taking a long time". Proxmox may still finish it, so check it on its page.
+- If you sign out part way, the guests not yet started are skipped and marked "you signed out".
 - The group is only shown to the person who started it and to root.
 
 ## Proxmox's own page

@@ -15,7 +15,7 @@ Because the VM asks for the name and not a port on one node, it can still move t
 
 To name a device:
 
-1. Open Settings and find USB devices for VMs or PCI devices for VMs. Press **Add**.
+1. Open Settings and find USB devices for VMs or PCI devices for VMs. Press **Add a USB device mapping** (or **Add a PCI device mapping**).
 2. Give it a name VMs will ask for, such as `backup-disk` or `gpu`.
 3. Under Where it is on each node, pick a node. BossMox lists the devices that node has; pick one and it fills in the IDs. Press **Add another node** for each other node with the same device.
 4. Press **Add**.
@@ -37,7 +37,8 @@ To give it to a VM:
 
 ## If something goes wrong
 
-- A PCI device needs IOMMU turned on in the node's firmware and boot settings. Without it, the node lists no PCI devices to pick, or the VM won't start.
+- A PCI device needs IOMMU turned on in the node's firmware and boot settings. Without it, the devices are listed with no IOMMU group, and a VM given one won't start.
+- To take one node out of a mapping, press **Change**, empty every field in that node's row, and save. A mapping needs at least one node.
 - A VM with a PCI device can't be moved while it runs, and can't hibernate.
 - A USB device usually appears in a running VM at once. A PCI device appears after the VM is shut down and started.
 - USB hubs and PCI bridges aren't offered, since they aren't devices a VM can use.

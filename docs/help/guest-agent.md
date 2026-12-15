@@ -26,9 +26,9 @@ Then, on the VM's Overview:
 
 ## What BossMox checks first
 
-- The account name is checked for its shape, and the confirm has to name it. The password is 5 to 1024 characters on one line.
+- The account name is checked for its shape, and the reset is tied to the VM the dialog was opened for. The password is 5 to 1024 characters on one line.
 - The password goes to Proxmox and on to the agent. It's never written to BossMox's log, which records only whose password was reset.
-- Each runs with your own Proxmox sign-in. Proxmox needs VM.GuestAgent.Unrestricted for the password and VM.GuestAgent.FileSystemMgmt for freeing space.
+- Each runs with your own Proxmox sign-in, so Proxmox checks your rights for that VM's guest agent. The permission names differ between Proxmox versions; if one is refused, Proxmox's message names what's missing.
 
 ## If something goes wrong
 

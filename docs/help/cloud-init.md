@@ -25,8 +25,8 @@ To set it up or change it:
 
 - The account name, every SSH key line, the DNS servers and each address are checked for their shape before anything is sent. A gateway has to be on the same network as the address.
 - Only what you changed is sent. An empty field clears it, except the password: an empty password field keeps the one that's set.
-- IPv6 settings made in Proxmox's own screens are kept when you change an IPv4 address.
-- The password is never shown back and never written to BossMox's log. Proxmox keeps only a hash of it.
+- IPv6 settings made in Proxmox's own screens are kept when you change the IPv4 address or set it to Not set.
+- The password is never shown back and never written to BossMox's log. Proxmox's own screens show it only as stars.
 - Removing the drive needs the confirm to name it.
 
 ## If something goes wrong
