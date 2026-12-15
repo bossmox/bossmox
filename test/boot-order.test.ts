@@ -33,3 +33,12 @@ test("a new order: only the VM's own devices, once each, at least one", () => {
   assert.throws(() => bootOrderForm(vm, ["scsi0;net0"]), /isn't on this VM/);
   assert.throws(() => bootOrderForm(vm, "scsi0"), /at least one/);
 });
+
+test("a disk on a storage named cloudinit is still a disk the VM can start from", () => {
+  const disk = { boot: "order=scsi0", scsi0: "cloudinit:vm-102-disk-0,size=8G", net0: "virtio=BC:24:11:00:00:01" };
+  assert.deepEqual(readBootOrder(disk).devices, [
+    { slot: "net0", kind: "network" },
+    { slot: "scsi0", kind: "disk" },
+  ]);
+  assert.deepEqual(bootOrderForm(disk, ["scsi0", "net0"]), { boot: "order=scsi0;net0" });
+});

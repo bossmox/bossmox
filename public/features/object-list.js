@@ -2,6 +2,7 @@
 import { helpAppLink } from "./help-link.js";
 import { $, esc } from "../core/dom.js";
 import { post, signal } from "../core/api.js";
+import { onSignOut } from "../core/bus.js";
 import { closeRow, confirmAction, dialog, formError } from "../core/dialog.js";
 import { NEXT, onChange, onClick } from "../core/events.js";
 import { cluster } from "../core/live.js";
@@ -11,6 +12,10 @@ const loadedAt = {};
 const devices = {};
 /** Drawn again on every Settings refresh; read from Proxmox at most this often. */
 const FRESH_MS = 30 * 1000;
+// The next person on this browser may see less than the last one: nothing read for them stays.
+onSignOut(() => {
+  for (const o of [loaded, loadedAt, devices]) for (const k of Object.keys(o)) delete o[k];
+});
 
 /** A section for one type: its items, Add, and Change / Delete on each. Draws into #obj-<kind> once loaded. */
 export function objectSection(kind, title, intro) {
@@ -65,6 +70,7 @@ function fieldHtml(f, value, adding) {
 
 function entryHtml(f, r) {
   const nodes = (cluster()?.nodes ?? []).map((n) => n.name);
+  if (r.node && !nodes.includes(r.node)) nodes.push(r.node);
   const others = f.parts.filter((p) => p.name !== "node");
   return `<div class="objrow createrow" data-objentry="1">
     <label class="field"><span>Node</span><select data-part="node" data-pickfrom="${esc(f.pickFrom ?? "")}"><option value="">Pick a node</option>${nodes.map((n) => `<option ${n === r.node ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
@@ -95,13 +101,15 @@ async function loadDevices(select) {
     return;
   }
   const key = `${bus}:${node}`;
+  // A failed read isn't remembered: the next pick of that node asks again.
+  let failed = false;
   try {
     devices[key] ??= (await signal(`api/node-devices?server=${encodeURIComponent(node)}&bus=${bus}`)).devices;
   } catch {
-    devices[key] = [];
+    failed = true;
   }
-  const list = devices[key];
-  pick.innerHTML = `<option value="">${list.length ? "Pick a device, or type it below" : `None found on ${esc(node)}: type it below`}</option>${list
+  const list = devices[key] ?? [];
+  pick.innerHTML = `<option value="">${failed ? `Couldn't read ${esc(node)}'s devices: type it below` : list.length ? "Pick a device, or type it below" : `None found on ${esc(node)}: type it below`}</option>${list
     .map((d, i) => `<option value="${i}">${esc(d.label)} (${esc(d.path ?? d.id)})</option>`)
     .join("")}`;
 }
@@ -126,7 +134,16 @@ function readForm() {
   return values;
 }
 
+// The same value as Proxmox keeps it: a box ticked is 1, an entry's parts in any order.
+const same = (now, was) => {
+  if (typeof now === "boolean") return now === (was === 1 || was === "1" || was === true);
+  const norm = (v) => (Array.isArray(v) ? v.map((e) => JSON.stringify(Object.keys(e).sort().map((k) => [k, String(e[k])]))) : String(v ?? ""));
+  return JSON.stringify(norm(now)) === JSON.stringify(norm(was ?? (Array.isArray(now) ? [] : "")));
+};
+let saving = false;
+
 async function save() {
+  if (saving) return;
   const form = $("#objform");
   const kind = form.dataset.kind;
   const id = form.dataset.id;
@@ -134,10 +151,19 @@ async function save() {
   // A change sends only what's different; an emptied field goes back to Proxmox's default.
   if (id) {
     const was = loaded[kind].items.find((i) => i.id === id) ?? {};
-    for (const k of Object.keys(values)) if (JSON.stringify(values[k]) === JSON.stringify(was[k] ?? (Array.isArray(values[k]) ? [] : ""))) delete values[k];
+    for (const k of Object.keys(values)) if (same(values[k], was[k])) delete values[k];
   }
-  const res = await post(`api/action/${id ? "object-edit" : "object-add"}`, { server: cluster()?.nodes[0]?.name, kind, ...(id ? { id } : {}), values });
-  const body = await res.json();
+  // One save at a time: a second press while the first is out would add the same thing twice.
+  saving = true;
+  let res, body;
+  try {
+    res = await post(`api/action/${id ? "object-edit" : "object-add"}`, { server: cluster()?.nodes[0]?.name, kind, ...(id ? { id } : {}), values });
+    body = await res.json().catch(() => ({ error: "BossMox didn't answer properly. Try again." }));
+  } catch (err) {
+    return formError(err.message);
+  } finally {
+    saving = false;
+  }
   if (!res.ok) return formError(body.error);
   dialog(`<h3>${id ? "Saved" : "Added"}</h3><p>${esc(id || values.id)} is ${id ? "changed" : "ready to use"}.</p>${closeRow}`);
   loadObjects(kind);
@@ -182,8 +208,11 @@ onChange((e) => {
     // Picking a device fills in what Proxmox needs to find it again.
     const row = e.target.closest("[data-objentry]");
     const node = row.querySelector("[data-part=node]");
+    // The blank line picks nothing (it used to fill in the node's first device).
+    if (e.target.value === "") return;
     const d = devices[`${node.dataset.pickfrom}:${node.value}`]?.[Number(e.target.value)];
-    if (d) for (const k of ["id", "path", "iommugroup"]) if (row.querySelector(`[data-part="${k}"]`) && d[k] !== undefined) row.querySelector(`[data-part="${k}"]`).value = d[k];
+    // Every field is set from the device picked, so one device's path doesn't stay beside another's ID.
+    if (d) for (const k of ["id", "path", "iommugroup"]) if (row.querySelector(`[data-part="${k}"]`)) row.querySelector(`[data-part="${k}"]`).value = d[k] ?? "";
     return;
   }
   return NEXT;

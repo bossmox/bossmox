@@ -49,10 +49,15 @@ const FORMATS: Record<string, RegExp> = {
   "pve-ct-timezone": /^(host|[A-Za-z][A-Za-z0-9_+/-]{0,63})$/,
 };
 
-/** No control characters anywhere: Proxmox's config files are one setting per line. */
-const PLAIN = /^\P{Cc}*$/u;
+/**
+ * No control characters anywhere: Proxmox's config files are one setting per line. Invisible format characters (a
+ * right-to-left switch, zero-width spaces) and Unicode line breaks are refused too, so a note shows what it is.
+ */
+const PLAIN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u;
 /** A piece of a packed value can't carry the separators that would start another piece. */
-const PIECE = /^[^\p{Cc},=]*$/u;
+const PIECE = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp},=]*$/u;
+/** A number as a person types it: no hex, no exponent, no spaces. */
+const NUMBER = /^-?\d+(\.\d+)?$/;
 /** A string field with no length of its own is still capped. */
 const MAX_TEXT = 1024;
 
@@ -68,7 +73,14 @@ export function perlToJs(pattern: string) {
   return pattern.replaceAll("(?^:", "(?:").replaceAll("\\z", "$").replace(/\{,(\d+)\}/g, "{0,$1}");
 }
 
+/**
+ * Perl forms JavaScript compiles without complaint but reads as something else (`\A`, `\Z`, `\h`, `\R`, `\K`, `\G`,
+ * `\x{..}`, POSIX classes, inline flags like `(?i)`): a pattern with one is refused, not misread.
+ */
+const PERL_ONLY = /\\[AZhRKG]|\\x\{|\[\[:|\(\?(?![:=!<])/;
+
 function compiled(pattern: string) {
+  if (PERL_ONLY.test(perlToJs(pattern))) return null;
   try {
     // Proxmox's patterns match the whole value.
     return new RegExp(`^(?:${perlToJs(pattern)})$`);
@@ -82,7 +94,7 @@ export function checkable(field: SchemaField): boolean {
   if (field.alias) return false;
   if (field.type === "array") return Boolean(field.items) && checkable(field.items as SchemaField);
   if (field.parts) return Object.values(field.parts).every((p) => p.alias !== undefined || (!p.parts && checkable(p)));
-  if (field.format && !FORMATS[field.format]) return false;
+  if (field.format && !Object.hasOwn(FORMATS, field.format)) return false;
   if (field.pattern && !compiled(field.pattern)) return false;
   return ["boolean", "integer", "number", "string"].includes(field.type ?? "");
 }
@@ -96,8 +108,9 @@ function checkPlain(field: SchemaField, value: unknown, label: string, piece: bo
       return fail(`${label} is on or off.`);
     case "integer":
     case "number": {
-      const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
-      if (!Number.isFinite(n) || (field.type === "integer" && !Number.isInteger(n))) return fail(`${label} is a ${field.type === "integer" ? "whole number" : "number"}.`);
+      const n = typeof value === "number" ? value : typeof value === "string" && NUMBER.test(value.trim()) ? Number(value) : Number.NaN;
+      // Whole numbers stay where JavaScript writes them as digits (1e21 would go to Proxmox as "1e+21").
+      if (!Number.isFinite(n) || (field.type === "integer" && !Number.isSafeInteger(n))) return fail(`${label} is a ${field.type === "integer" ? "whole number" : "number"}.`);
       if (field.minimum !== undefined && n < field.minimum) return fail(`${label} is at least ${field.minimum}.`);
       if (field.maximum !== undefined && n > field.maximum) return fail(`${label} is at most ${field.maximum}.`);
       return String(n);

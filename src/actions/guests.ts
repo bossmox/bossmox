@@ -104,9 +104,9 @@ export function guestActions(c: ActionContext): Record<string, Action> {
     },
     // Guest agent (0.3.7): VMs only. Proxmox checks VM.GuestAgent.Unrestricted / FileSystemMgmt. The password is never logged.
     "guest-password": async (name, who, body) => {
-      const { path } = guestPath(name, body);
+      const { id, path } = guestPath(name, body);
       if (kindOf(body) !== "qemu") throw new HttpError(400, "Only a VM's guest agent can reset a password.");
-      const { username, password } = passwordForm(body);
+      const { username, password } = passwordForm(body, id);
       await pve.post<unknown>(`${path}/agent/set-user-password`, who, { username, password, crypted: "0" });
       return null;
     },
@@ -172,6 +172,8 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const { id, path } = guestPath(name, { ...body, type: "qemu" });
       if (body.confirm !== id) throw new HttpError(400, "That wasn't confirmed.");
       const [current, config] = await Promise.all([pve.get<{ status?: string }>(`${path}/status/current`, who.ticket), pve.get<RawConfig>(`${path}/config`, who.ticket)]);
+      // A hibernated VM resumes when started: there's no firmware to reach, and the keys would go to its system.
+      if ((config as Record<string, unknown>).lock === "suspended") throw new HttpError(409, "This VM is hibernated: starting it resumes it, so there's no boot menu. Force it off first.");
       const uefi = config.bios === "ovmf";
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
       const reset = () => pve.post<string | null>(`${path}/status/reset`, who);

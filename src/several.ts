@@ -34,6 +34,13 @@ const ACTIONS: Record<SeveralAction, { vmOnly?: true; seconds: number; skip(g: G
 };
 export const SEVERAL_ACTIONS = Object.keys(ACTIONS) as SeveralAction[];
 
+/** Why the action would skip this guest, or null if it would act on it. The page keeps the same rules (several-rules.js). */
+export function severalSkip(what: SeveralAction, g: Omit<GuestNow, "id" | "node" | "name">): string | null {
+  if (g.template) return "a template";
+  if (ACTIONS[what].vmOnly && g.type !== "qemu") return "VMs only";
+  return ACTIONS[what].skip(g as GuestNow);
+}
+
 /** How many guests are worked on at the same time, and the most one request may name. */
 const AT_ONCE = 3;
 const MOST = 200;
@@ -66,6 +73,9 @@ export interface SeveralDeps {
 
 export function createSeveral(deps: SeveralDeps) {
   let job: SeveralJob | null = null;
+  // Claimed before the first wait, so two requests at the same moment can't both start (review 0.3.7).
+  let starting = false;
+  let jobSession: Session | null = null;
 
   async function one(session: Session, g: SeveralGuest, type: "qemu" | "lxc", action: SeveralAction, hibernated: boolean) {
     g.state = "doing";
@@ -87,6 +97,15 @@ export function createSeveral(deps: SeveralDeps) {
   }
 
   return {
+    /** In words while a job is going or starting, for every other action that changes the cluster; else null. */
+    running(): string | null {
+      return starting || (job && job.finished === null) ? "BossMox is working on several guests." : null;
+    },
+    /** The person whose job is going: their Proxmox login is kept fresh until it ends. */
+    session(): Session | null {
+      return job && job.finished === null ? jobSession : null;
+    },
+
     current(session: Session): SeveralJob | null {
       if (!job) return null;
       return job.by === session.username || session.username === "root@pam" ? job : null;
@@ -97,48 +116,67 @@ export function createSeveral(deps: SeveralDeps) {
       const what = action as SeveralAction;
       if (!Array.isArray(ids) || !ids.length || ids.length > MOST || !ids.every((i) => Number.isInteger(i) && i > 0) || new Set(ids).size !== ids.length)
         throw new HttpError(400, "That request isn't valid.");
-      // The dialog named how many; a request for a different count wasn't the one confirmed.
-      if (confirm !== ids.length) throw new HttpError(400, "That wasn't confirmed.");
-      if (job && job.finished === null) throw new HttpError(409, "Several guests are already being worked on. Wait for that to finish.");
+      if (!Number.isInteger(confirm)) throw new HttpError(400, "That wasn't confirmed.");
+      if (starting || (job && job.finished === null)) throw new HttpError(409, "Several guests are already being worked on. Wait for that to finish.");
       const busy = deps.busy();
       if (busy) throw new HttpError(409, busy);
-      const seen = new Map((await deps.guests(session)).map((g) => [g.id, g]));
-      const types = new Map<number, "qemu" | "lxc">();
-      const hibernated = new Set<number>();
-      const guests: SeveralGuest[] = (ids as number[]).map((id) => {
-        const g = seen.get(id);
-        if (!g) return { id, name: String(id), node: "", state: "skipped", why: "not found, or you can't see it" };
-        types.set(id, g.type);
-        const base = { id, name: g.name, node: g.node };
-        if (g.template) return { ...base, state: "skipped", why: "a template" };
-        if (ACTIONS[what].vmOnly && g.type !== "qemu") return { ...base, state: "skipped", why: "VMs only" };
-        const skip = ACTIONS[what].skip(g);
-        if (skip) return { ...base, state: "skipped", why: skip };
-        if (g.hibernated && !g.paused) hibernated.add(id);
-        return { ...base, state: "waiting" };
-      });
-      const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
-      job = mine;
-      // Start order as Proxmox keeps it: a guest without one counts as last. Lowest first going up, highest first going
-      // down (so unordered guests go down first). One order at a time, a few guests of the same order at once.
-      const down = what === "shutdown" || what === "suspend" || what === "hibernate";
-      const groups = new Map<number, SeveralGuest[]>();
-      for (const g of guests.filter((x) => x.state === "waiting")) {
-        const key = seen.get(g.id)?.startOrder ?? Number.POSITIVE_INFINITY;
-        groups.set(key, [...(groups.get(key) ?? []), g]);
+      starting = true;
+      try {
+        return await begin(session, what, ids as number[], confirm as number);
+      } finally {
+        starting = false;
       }
-      const order = [...groups.keys()].sort((a, b) => (down ? b - a : a - b));
-      void (async () => {
-        for (const key of order) {
-          const queue = [...(groups.get(key) ?? [])];
-          const worker = async () => {
-            for (let g = queue.shift(); g; g = queue.shift()) await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
-          };
-          await Promise.all(Array.from({ length: AT_ONCE }, worker));
-        }
-        mine.finished = deps.now();
-      })();
-      return mine;
     },
   };
+
+  async function begin(session: Session, what: SeveralAction, ids: number[], confirm: number): Promise<SeveralJob> {
+    const seen = new Map((await deps.guests(session)).map((g) => [g.id, g]));
+    const types = new Map<number, "qemu" | "lxc">();
+    const hibernated = new Set<number>();
+    const guests: SeveralGuest[] = ids.map((id) => {
+      const g = seen.get(id);
+      if (!g) return { id, name: String(id), node: "", state: "skipped", why: "not found, or you can't see it" };
+      types.set(id, g.type);
+      const base = { id, name: g.name, node: g.node };
+      const skip = severalSkip(what, g);
+      if (skip) return { ...base, state: "skipped", why: skip };
+      if (g.hibernated && !g.paused) hibernated.add(id);
+      return { ...base, state: "waiting" };
+    });
+    // The dialog said how many it would act on, from what the page knew. If the server would act on a different
+    // number now, the guests changed under the person: nothing is done, and they look again.
+    const acting = guests.filter((g) => g.state === "waiting").length;
+    if (acting !== confirm) throw new HttpError(409, "The guests changed since you looked. Look again, then try once more.");
+    const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
+    job = mine;
+    jobSession = session;
+    // Start order as Proxmox keeps it: a guest without one counts as last. Lowest first going up, highest first going
+    // down (so unordered guests go down first). One order at a time, a few guests of the same order at once.
+    const down = what === "shutdown" || what === "suspend" || what === "hibernate";
+    const groups = new Map<number, SeveralGuest[]>();
+    for (const g of guests.filter((x) => x.state === "waiting")) {
+      const key = seen.get(g.id)?.startOrder ?? Number.POSITIVE_INFINITY;
+      groups.set(key, [...(groups.get(key) ?? []), g]);
+    }
+    const order = [...groups.keys()].sort((a, b) => (down ? b - a : a - b));
+    void (async () => {
+      for (const key of order) {
+        const queue = [...(groups.get(key) ?? [])];
+        const worker = async () => {
+          for (let g = queue.shift(); g; g = queue.shift()) {
+            // Someone who signed out isn't acting any more (#59): what's left is skipped, not sent on their old login.
+            if (session.ended) {
+              g.state = "skipped";
+              g.why = "you signed out";
+              continue;
+            }
+            await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
+          }
+        };
+        await Promise.all(Array.from({ length: AT_ONCE }, worker));
+      }
+      mine.finished = deps.now();
+    })();
+    return mine;
+  }
 }

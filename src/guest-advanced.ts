@@ -23,6 +23,8 @@ export const LEFT_OUT: Record<GuestKind, ReadonlySet<string>> = {
   qemu: new Set([
     // BossMox's own screens
     "name", "description", "tags", "onboot", "protection", "startup", "cores", "cpulimit", "memory", "sockets", "cpu", "numa",
+    // Proxmox's old name for sockets: offered here it got around the Settings screen's limit (review 0.3.7)
+    "smp",
     "balloon", "ostype", "machine", "bios", "scsihw", "vga", "agent", "tablet", "acpi", "kvm",
     // boot order screen (0.3.7); bootdisk and cdrom are Proxmox's old names for parts of it
     "boot", "bootdisk", "cdrom",
@@ -68,7 +70,15 @@ export function advancedForm(kind: GuestKind) {
       ? {
           parts: Object.entries(f.parts)
             .filter(([, p]) => p.alias === undefined)
-            .map(([pn, p]) => ({ name: pn, type: p.type ?? "string", help: p.description, ...(p.enum ? { choices: p.enum } : {}), ...(p.default !== undefined ? { default: p.default } : {}) })),
+            .map(([pn, p]) => ({
+              name: pn,
+              type: p.type ?? "string",
+              help: p.description,
+              ...(p.enum ? { choices: p.enum } : {}),
+              ...(p.minimum !== undefined ? { min: p.minimum } : {}),
+              ...(p.maximum !== undefined ? { max: p.maximum } : {}),
+              ...(p.default !== undefined ? { default: p.default } : {}),
+            })),
         }
       : {}),
   }));
@@ -86,7 +96,12 @@ export function advancedChanges(kind: GuestKind, changes: Record<string, unknown
     const field = offered.get(name);
     if (!field) throw new SchemaError(`${name} can't be changed here.`);
     if (value === "" || value === null) remove.push(name);
-    else form[name] = checkField(field, value, name);
+    else {
+      // A packed field with every part empty is no value at all: it goes back to Proxmox's default.
+      const checked = checkField(field, value, name);
+      if (checked === "") remove.push(name);
+      else form[name] = checked;
+    }
   }
   return { form, remove };
 }

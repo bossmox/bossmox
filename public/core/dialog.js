@@ -6,6 +6,15 @@ import { isTaskRunning, takeAfterTask } from "./tasks.js";
 import { onSignOut } from "./bus.js";
 
 /* Confirmations and following a task */
+/*
+ * While the dialog is up, everything behind it is inert: the keyboard can't reach the guest list or a window and change
+ * what the dialog is about (review 0.3.7). Watching the scrim covers every way it opens and closes.
+ */
+new MutationObserver(() => {
+  const on = $("#scrim").classList.contains("on");
+  for (const el of document.body.children) if (el.id !== "scrim" && el.tagName !== "SCRIPT") el.inert = on;
+}).observe($("#scrim"), { attributes: true, attributeFilter: ["class"] });
+
 export const dialog = (html) => {
   $("#dialog").innerHTML = html;
   $("#scrim").classList.add("on");

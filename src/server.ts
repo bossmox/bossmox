@@ -137,13 +137,16 @@ sessions.isBusy = (session) =>
   // Add, Remove and Shut down everything keep working with the page closed (review 0.3.4 G M3).
   session === addNode.session() ||
   session === removeNode.session() ||
-  session === shutdownAll.session();
+  session === shutdownAll.session() ||
+  // Several at once keeps going with the page closed too (review 0.3.7).
+  session === several.session();
 /**
  * Add, Remove or Shut down everything going, in words, or null. Every other action that changes the cluster refuses
  * while one is (R5 both ways, review 0.3.4 S M2); those three check the others themselves.
  */
 function clusterChanging(): string | null {
-  return addNode.running() ?? removeNode.running() ?? shutdownAll.running();
+  // Several at once is in here too, so a run or Shut down everything can't start part way through it (review 0.3.7).
+  return addNode.running() ?? removeNode.running() ?? shutdownAll.running() ?? several.running();
 }
 setInterval(() => void sessions.tick().catch((err: Error) => console.error("Session check failed:", err.message)), 60 * 1000).unref();
 const secureCookie = Boolean(config.tls) || config.behindProxy;
@@ -813,6 +816,10 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
+      // Which mapping, and which device on a VM (review 0.3.7): the request's own values, already checked by the action.
+      ...(action.startsWith("object-") ? { kind: text(body.kind, 24), id: text(body.id, 64) } : {}),
+      ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
+      ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),
       // Whose password was reset, never the password.
       ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).

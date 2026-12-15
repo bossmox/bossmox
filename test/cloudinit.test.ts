@@ -42,7 +42,10 @@ test("changes: an address keeps its IPv6 part, empties clear, keys are encoded, 
     cipassword: "hunter22",
     ciupgrade: "0",
   });
-  assert.deepEqual(cloudInitForm(vm, { cards: { net0: { mode: "none" } } }), { delete: "ipconfig0" });
+  // Not set takes the IPv4 address away and keeps the IPv6 part; with no IPv6 part the whole setting goes.
+  assert.deepEqual(cloudInitForm(vm, { cards: { net0: { mode: "none" } } }), { ipconfig0: "ip6=auto" });
+  assert.deepEqual(cloudInitForm({ ...vm, ipconfig0: "ip=dhcp" }, { cards: { net0: { mode: "none" } } }), { delete: "ipconfig0" });
+  assert.deepEqual(cloudInitForm(vm, { dns: "1.1.1.1 2606:4700:4700::1111" }), { nameserver: "1.1.1.1 2606:4700:4700::1111" });
 });
 
 test("refused: no drive, a bad key, a bad address, a smuggled option, an unknown card, nothing changed", () => {
@@ -53,6 +56,7 @@ test("refused: no drive, a bad key, a bad address, a smuggled option, an unknown
   assert.throws(() => cloudInitForm(vm, { cards: { net0: { mode: "fixed", address: "10.0.0.9/24", gateway: "10.0.1.1" } } }), /same network/);
   assert.throws(() => cloudInitForm(vm, { user: "root,cipassword=x" }), /account name/);
   assert.throws(() => cloudInitForm(vm, { dns: "1.1.1.1;reboot" }), /DNS/);
+  assert.throws(() => cloudInitForm(vm, { dns: ":::" }), /DNS/);
   assert.throws(() => cloudInitForm(vm, { cards: { net7: { mode: "dhcp" } } }), /doesn't exist/);
   assert.throws(() => cloudInitForm(vm, { password: "a\nb12345" }), /one line/);
   assert.throws(() => cloudInitForm(vm, {}), /Nothing changed/);
@@ -65,4 +69,13 @@ test("the drive goes in a free slot and is removed only when named", () => {
   assert.throws(() => addCloudInitForm({}, "local:x"), /Pick where/);
   assert.deepEqual(removeCloudInitForm(vm, "ide0"), { delete: "ide0" });
   assert.throws(() => removeCloudInitForm(vm, "ide2"), /confirmed/);
+});
+
+test("only Proxmox's own cloud-init volume counts as the drive: a storage or an ISO with the word in its name doesn't", () => {
+  const disks = { scsi0: "cloudinit:vm-100-disk-0,size=8G", sata0: "nfs-cloudinit:100/vm-100-disk-1.qcow2", ide2: "local:iso/ubuntu-cloudinit-seed.iso,media=cdrom", ide1: "local:iso/cloudinit.iso,media=cdrom", net0: "virtio=BC:24:11:00:00:01" };
+  assert.deepEqual(readCloudInit(disks), { drive: null });
+  assert.throws(() => removeCloudInitForm(disks, "scsi0"), /confirmed|no cloud-init/);
+  assert.deepEqual(addCloudInitForm(disks, "local"), { ide0: "local:cloudinit" });
+  assert.equal(readCloudInit({ ide0: "local-lvm:vm-100-cloudinit,media=cdrom" }).drive, "ide0");
+  assert.equal(readCloudInit({ ide0: "local:cloudinit" }).drive, "ide0");
 });

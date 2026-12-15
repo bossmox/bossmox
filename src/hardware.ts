@@ -1,3 +1,5 @@
+import { isIPv6 } from "node:net";
+
 type Config = Record<string, string | number | undefined>;
 
 export class HardwareError extends Error {}
@@ -322,7 +324,9 @@ const DNS_LIST = /^[0-9a-fA-F:.]+( [0-9a-fA-F:.]+){0,2}$/;
 const DOMAIN_LIST = /^[A-Za-z0-9.-]{1,253}( [A-Za-z0-9.-]{1,253}){0,5}$/;
 
 export function cloudInitDrive(config: Config): string | undefined {
-  return Object.keys(config).find((k) => CI_DRIVE.test(k) && /(^|[:/-])(vm-\d+-)?cloudinit\b/.test(String(config[k]).split(",")[0] ?? ""));
+  // Proxmox's own rule (drive_is_cloudinit): the volume's name is cloudinit, at the end. A storage or an ISO with the
+  // word in its name is an ordinary disk or disc.
+  return Object.keys(config).find((k) => CI_DRIVE.test(k) && /[:/](vm-\d+-)?cloudinit(\.(raw|qcow2|vmdk))?$/.test(String(config[k]).split(",")[0] ?? ""));
 }
 
 export function readCloudInit(config: Config) {
@@ -399,7 +403,7 @@ export function cloudInitForm(config: Config, v: CloudInitChange): Record<string
   }
   if (v.dns !== undefined) {
     const dns = str(v.dns, "DNS").replace(/[\s,]+/g, " ");
-    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => a.includes(".") && ipv4(a) === null))) throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
+    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => (a.includes(":") ? !isIPv6(a) : ipv4(a) === null)))) throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
     set("nameserver", dns);
   }
   if (v.search !== undefined) {
@@ -417,15 +421,16 @@ export function cloudInitForm(config: Config, v: CloudInitChange): Record<string
       if (!NIC.test(slot) || !Object.hasOwn(config, slot)) throw new HardwareError("That network card doesn't exist.");
       const c = (raw ?? {}) as Record<string, unknown>;
       const key = `ipconfig${slot.slice(3)}`;
-      if (c.mode === "none") {
-        remove.push(key);
-        continue;
-      }
-      const { ip, gw } = addressParts({ mode: String(c.mode ?? ""), address: String(c.address ?? ""), gateway: String(c.gateway ?? "") }, "VM");
-      // IPv6 settings made in Proxmox are kept as they were.
+      // IPv6 settings made in Proxmox are kept as they were, whatever happens to the IPv4 address.
       const keep = String(config[key] ?? "")
         .split(",")
         .filter((p) => p.startsWith("ip6=") || p.startsWith("gw6="));
+      if (c.mode === "none") {
+        if (keep.length) form[key] = keep.join(",");
+        else remove.push(key);
+        continue;
+      }
+      const { ip, gw } = addressParts({ mode: String(c.mode ?? ""), address: String(c.address ?? ""), gateway: String(c.gateway ?? "") }, "VM");
       form[key] = [`ip=${ip}`, ...(gw ? [`gw=${gw}`] : []), ...keep].join(",");
     }
   }

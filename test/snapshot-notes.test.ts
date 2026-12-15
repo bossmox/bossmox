@@ -21,8 +21,8 @@ test("a snapshot note is set, cleared when empty, and a bad one is refused rathe
     ["/nodes/n1/qemu/101/snapshot/before/config", { description: "Before the update" }],
     ["/nodes/n1/lxc/102/snapshot/before/config", { description: "" }],
   ]);
-  await assert.rejects(async () => notes("n1", who, { type: "qemu", guest: "101", snapshot: "before", description: "x".repeat(9000) }), /./);
-  await assert.rejects(async () => notes("n1", who, { type: "qemu", guest: "101", snapshot: "before", description: "a\u0000b" }), /./);
+  await assert.rejects(async () => notes("n1", who, { type: "qemu", guest: "101", snapshot: "before", description: "x".repeat(9000) }), /too long/);
+  await assert.rejects(async () => notes("n1", who, { type: "qemu", guest: "101", snapshot: "before", description: "a\u0000b" }), /characters/);
   await assert.rejects(async () => notes("n1", who, { type: "qemu", guest: "101", snapshot: "before", description: 5 }), /isn't valid/);
   assert.equal(puts.length, 2);
 });

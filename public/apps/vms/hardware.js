@@ -188,7 +188,7 @@ export async function askDevice(bus) {
       .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}${m.description ? `: ${esc(m.description)}` : ""}${usable.includes(m) ? "" : ` (not on ${esc(v.node)})`}</option>`)
       .join("")}</select></label>
     <p class="meta">${v.running ? `${esc(v.name)} is running: ${bus === "usb" ? "a USB device usually appears at once" : "a PCI device appears after it's shut down and started"}. ` : ""}A VM with a device only moves to nodes that have the same device mapped.${bus === "pci" ? " PCI devices also stop live moves." : ""}</p>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-devaddgo="${bus}">Add device</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-devaddgo="${bus}" data-forguest="${v.id}">Add device</button></div>`);
 }
 
 export function askRemoveDevice(slot) {
@@ -278,8 +278,20 @@ onClick("templatego", (d, t) => {
   }
 });
 onClick("devadd", (d) => askDevice(d.devadd));
-onClick("devaddgo", (d) => {
+/**
+ * The VM a dialog was drawn for, if it's still the one selected. A dialog's button carries its VM's ID, so a change of
+ * selection behind it can't send the dialog's values to another VM (review 0.3.7).
+ */
+function guestFor(d) {
   const v = selected();
+  if (v && String(v.id) === d.forguest) return v;
+  dialog(`<h3>That VM isn't selected any more</h3><p>Nothing was changed. Select it again, then try once more.</p>${closeRow}`);
+  return null;
+}
+
+onClick("devaddgo", (d) => {
+  const v = guestFor(d);
+  if (!v) return;
   const mapping = $("#devmap")?.value;
   if (mapping) runAction("device-add", v.node, `Adding ${mapping} to ${v.name}`, { ...guestBody(v), bus: d.devaddgo, mapping }, after);
 });
@@ -292,18 +304,19 @@ function askAgentPassword() {
     <label class="field"><span>Account</span><input id="agentuser" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <label class="field"><span>New password</span><input id="agentpw1" type="password" autocomplete="new-password"></label>
     <label class="field"><span>The same password again</span><input id="agentpw2" type="password" autocomplete="new-password"></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-agentpwgo="1">Reset password</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-agentpwgo="1" data-forguest="${v.id}">Reset password</button></div>`);
   $("#agentuser").focus();
 }
 
-function agentPassword() {
-  const v = selected();
+function agentPassword(d) {
+  const v = guestFor(d);
+  if (!v) return;
   const username = $("#agentuser").value.trim();
   const password = $("#agentpw1").value;
   if (!username) return formError("Type the account's name.");
   if (password !== $("#agentpw2").value) return formError("The two passwords don't match.");
   if (password.length < 5) return formError("Use at least 5 characters.");
-  runAction("guest-password", v.node, `Resetting ${username}'s password in ${v.name}`, { ...guestBody(v), username, password, confirm: username }, after);
+  runAction("guest-password", v.node, `Resetting ${username}'s password in ${v.name}`, { ...guestBody(v), username, password, confirm: String(v.id) }, after);
 }
 
 function askTrim() {
@@ -317,7 +330,7 @@ function askTrim() {
 }
 
 onClick("agentpw", () => askAgentPassword());
-onClick("agentpwgo", () => agentPassword());
+onClick("agentpwgo", (d) => agentPassword(d));
 onClick("agenttrim", () => askTrim());
 
 /* Cloud-init (0.3.7): add the drive, change what it hands the VM, remove it. */
@@ -331,11 +344,12 @@ async function askCloudInitAdd() {
   }
   dialog(`<h3>Add a cloud-init drive to ${esc(v.name)}</h3><p>A small drive Proxmox writes the account, SSH keys and address on. Cloud images read it on each start. It doesn't change anything until you set it up.</p><p class="loginerr" id="formerr" hidden></p>
     <label class="field"><span>Keep it on</span><select id="cistore">${storageOptions(plan, v.node)}</select></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-ciaddgo="1">Add drive</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-ciaddgo="1" data-forguest="${v.id}">Add drive</button></div>`);
 }
 
 function askCloudInitEdit() {
   const v = selected();
+  ciShown = structuredClone(v.cloudinit);
   const ci = v.cloudinit;
   const card = (c) => `<div class="createrow cicard" data-cicard="${esc(c.slot)}">
       <label class="field"><span>${esc(c.slot)}</span><select data-cimode><option value="dhcp" ${c.mode === "dhcp" ? "selected" : ""}>Automatic (DHCP)</option><option value="fixed" ${c.mode === "fixed" ? "selected" : ""}>Fixed address</option><option value="none" ${c.mode === "none" ? "selected" : ""}>Not set</option></select></label>
@@ -349,18 +363,24 @@ function askCloudInitEdit() {
     <div class="createrow"><label class="field"><span>DNS servers</span><input id="cidns" value="${esc(ci.dns)}" placeholder="From the node" autocomplete="off" spellcheck="false"></label>
     <label class="field"><span>Search domain</span><input id="cisearch" value="${esc(ci.search)}" autocomplete="off" spellcheck="false"></label></div>
     <label class="createcheck"><input type="checkbox" id="ciupgrade" ${ci.upgrade ? "checked" : ""}> Install updates on the first start</label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-cieditgo="1">Save setup</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-cieditgo="1" data-forguest="${v.id}">Save setup</button></div>`);
 }
 
-function cloudInitEdit() {
-  const v = selected();
-  const ci = v.cloudinit;
+// The setup the edit dialog was drawn from: changes are what differs from what the person saw, so a change made
+// elsewhere meanwhile isn't sent back as theirs (review 0.3.7).
+let ciShown = null;
+
+function cloudInitEdit(d) {
+  const v = guestFor(d);
+  if (!v) return;
+  const ci = ciShown ?? v.cloudinit;
   const changes = {};
   const user = $("#ciuser").value.trim();
   if (user !== ci.user) changes.user = user;
   if ($("#cipw").value) changes.password = $("#cipw").value;
   const keys = $("#cikeys").value.trim();
-  if (keys !== ci.keys.trim()) changes.keys = keys;
+  // Keys stored with Windows line ends aren't a change just because the box shows them with plain ones.
+  if (keys !== ci.keys.replace(/\r\n?/g, "\n").trim()) changes.keys = keys;
   const dns = $("#cidns").value.trim();
   if (dns !== ci.dns) changes.dns = dns;
   const search = $("#cisearch").value.trim();
@@ -390,12 +410,13 @@ function askCloudInitRemove() {
 }
 
 onClick("ciadd", () => askCloudInitAdd());
-onClick("ciaddgo", () => {
-  const v = selected();
+onClick("ciaddgo", (d) => {
+  const v = guestFor(d);
+  if (!v) return;
   runAction("cloudinit-add", v.node, `Adding a cloud-init drive to ${v.name}`, { ...guestBody(v), storage: $("#cistore").value }, after);
 });
 onClick("ciedit", () => askCloudInitEdit());
-onClick("cieditgo", () => cloudInitEdit());
+onClick("cieditgo", (d) => cloudInitEdit(d));
 onClick("ciremove", () => askCloudInitRemove());
 // An address and gateway only mean something for a fixed address.
 onChange((e) => {
@@ -412,7 +433,7 @@ function askBootOrder() {
   const rows = [...ticked, ...b.devices.map((d) => d.slot).filter((s) => !ticked.includes(s))];
   dialog(`<h3>What ${esc(v.name)} starts from</h3><p>It tries the ticked ones from the top down and starts from the first that works.</p><p class="loginerr" id="formerr" hidden></p>
     <div class="bootlist" id="bootlist">${rows.map((s) => bootRow(v, s, ticked.includes(s))).join("")}</div>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-bootgo="1">Save order</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-bootgo="1" data-forguest="${v.id}">Save order</button></div>`);
 }
 const bootRow = (v, slot, on) =>
   `<div class="bootrow" data-bootslot="${esc(slot)}"><label class="createcheck"><input type="checkbox" ${on ? "checked" : ""}> ${esc(bootWords(v, slot))}</label>
@@ -427,8 +448,9 @@ function moveBoot(slot, by) {
   row.querySelector(`[data-boot${by < 0 ? "up" : "down"}]`)?.focus();
 }
 
-function saveBootOrder() {
-  const v = selected();
+function saveBootOrder(d) {
+  const v = guestFor(d);
+  if (!v) return;
   const order = [...document.querySelectorAll("#bootlist [data-bootslot]")].filter((r) => r.querySelector("input").checked).map((r) => r.dataset.bootslot);
   if (!order.length) return formError("Tick at least one thing to start from.");
   runAction("boot-order", v.node, `Saving what ${v.name} starts from`, { ...guestBody(v), order }, after);
@@ -437,4 +459,4 @@ function saveBootOrder() {
 onClick("bootedit", () => askBootOrder());
 onClick("bootup", (d) => moveBoot(d.bootup, -1));
 onClick("bootdown", (d) => moveBoot(d.bootdown, 1));
-onClick("bootgo", () => saveBootOrder());
+onClick("bootgo", (d) => saveBootOrder(d));

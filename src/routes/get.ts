@@ -271,7 +271,8 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const { path } = guestPath(name, { guest: params.get("guest"), type });
       try {
         const raw = await pve.get<unknown>(type === "lxc" ? `${path}/interfaces` : `${path}/agent/network-get-interfaces`, session.ticket);
-        if (type === "lxc") return json(res, 200, { addresses: pickAddresses(type, raw), known: true });
+        // The inside is asked for only when the page says its Overview is open: three more agent calls per VM otherwise.
+        if (type === "lxc" || params.get("inside") !== "1") return json(res, 200, { addresses: pickAddresses(type, raw), known: true });
         // The agent answered, so the inside of the VM is asked for too; each piece may be missing.
         const [os, host, fs] = await Promise.allSettled(["get-osinfo", "get-host-name", "get-fsinfo"].map((q) => pve.get<unknown>(`${path}/agent/${q}`, session.ticket)));
         return json(res, 200, { addresses: pickAddresses(type, raw), known: true, inside: agentInside(os as PromiseSettledResult<unknown>, host as PromiseSettledResult<unknown>, fs as PromiseSettledResult<unknown>) });

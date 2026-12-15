@@ -37,12 +37,13 @@ export function agentInside(os: PromiseSettledResult<unknown>, host: PromiseSett
 const USER = /^[A-Za-z0-9_.][A-Za-z0-9_. @-]{0,63}$/;
 const NO_CONTROL = /^\P{Cc}+$/u;
 
-export function passwordForm(body: Record<string, unknown>): { username: string; password: string } {
+export function passwordForm(body: Record<string, unknown>, id: string): { username: string; password: string } {
   const username = typeof body.username === "string" ? body.username.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
   if (!USER.test(username)) throw new HttpError(400, "That user name isn't valid.");
-  // The person typed the name twice: once for the account, once as the confirm (rule 3).
-  if (body.confirm !== username) throw new HttpError(400, "That wasn't confirmed.");
+  // The confirm names the VM, as every other action on a guest does (rule 3, review 0.3.7): a dialog drawn for one VM
+  // can't set a password in another.
+  if (body.confirm !== id) throw new HttpError(400, "That wasn't confirmed.");
   if (password.length < 5 || password.length > 1024 || !NO_CONTROL.test(password)) throw new HttpError(400, "A password is 5 to 1024 characters, on one line.");
   return { username, password };
 }

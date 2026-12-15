@@ -25,11 +25,13 @@ test("the inside of a VM: system, name, real disks only; missing answers leave p
 });
 
 test("a password reset needs a valid account, the account named in the confirm, and a one-line password", () => {
-  assert.deepEqual(passwordForm({ username: "root", password: "hunter22", confirm: "root" }), { username: "root", password: "hunter22" });
-  assert.throws(() => passwordForm({ username: "root", password: "hunter22", confirm: "admin" }), /confirmed/);
-  assert.throws(() => passwordForm({ username: "root;reboot", password: "hunter22", confirm: "root;reboot" }), /user name/);
-  assert.throws(() => passwordForm({ username: "root", password: "a\nb12345", confirm: "root" }), /one line/);
-  assert.throws(() => passwordForm({ username: "root", password: "abc", confirm: "root" }), /5 to 1024/);
+  assert.deepEqual(passwordForm({ username: "root", password: "hunter22", confirm: "101" }, "101"), { username: "root", password: "hunter22" });
+  // The confirm is the VM's ID: the account's name, or another VM's ID, isn't.
+  assert.throws(() => passwordForm({ username: "root", password: "hunter22", confirm: "root" }, "101"), /confirmed/);
+  assert.throws(() => passwordForm({ username: "root", password: "hunter22", confirm: "102" }, "101"), /confirmed/);
+  assert.throws(() => passwordForm({ username: "root;reboot", password: "hunter22", confirm: "101" }, "101"), /user name/);
+  assert.throws(() => passwordForm({ username: "root", password: "a\nb12345", confirm: "101" }, "101"), /one line/);
+  assert.throws(() => passwordForm({ username: "root", password: "abc", confirm: "101" }, "101"), /5 to 1024/);
 });
 
 test("the reset and the trim go to the guest agent, VMs only", async () => {
@@ -40,7 +42,7 @@ test("the reset and the trim go to the guest agent, VMs only", async () => {
     kindOf: (b: Record<string, unknown>) => (b.type === "lxc" ? "lxc" : "qemu"),
   } as never);
   const who = { username: "admin@pve" } as Session;
-  await actions["guest-password"]?.("n1", who, { type: "qemu", guest: "100", username: "root", password: "hunter22", confirm: "root" });
+  await actions["guest-password"]?.("n1", who, { type: "qemu", guest: "100", username: "root", password: "hunter22", confirm: "100" });
   await actions["guest-trim"]?.("n1", who, { type: "qemu", guest: "100" });
   await assert.rejects(async () => actions["guest-trim"]?.("n1", who, { type: "lxc", guest: "103" }), /isn't valid/);
   assert.deepEqual(posts, [

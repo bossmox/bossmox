@@ -110,3 +110,51 @@ test("a mapping's list of per-node devices: each entry checked, written in Proxm
   assert.throws(() => checkList(map, [{ node: "n1" }], "map"), /needs id/);
   assert.throws(() => checkList(map, "node=n1,id=0781:5581", "map"), /isn't valid/);
 });
+
+test("Advanced offers exactly this list: a schema refresh that adds a field fails here until someone decides", () => {
+  const offered = (kind: "qemu" | "lxc") => advancedFields(kind).map(([n]) => n).sort();
+  assert.deepEqual(offered("qemu"), [
+    "affinity", "allow-ksm", "audio0", "autostart", "cpuunits", "freeze", "hotplug", "hugepages", "ivshmem", "keephugepages", "keyboard",
+    "localtime", "migrate_downtime", "migrate_speed", "reboot", "shares", "spice_enhancements", "startdate", "tdf", "vcpus", "vmstatestorage",
+  ]);
+  assert.deepEqual(offered("lxc"), ["cmode", "console", "cpuunits", "debug", "timezone", "tty"]);
+  // Proxmox's old name for sockets got around the Settings screen's limit.
+  assert.ok(LEFT_OUT.qemu.has("smp"));
+});
+
+test("numbers as typed: no hex, no exponent, nothing JavaScript would write as 1e+21", () => {
+  const speed = f("migrate_speed");
+  assert.equal(checkField(speed, "100", "migrate_speed"), "100");
+  assert.throws(() => checkField(f("cpuunits"), "0x10", "cpuunits"), /whole number/);
+  assert.throws(() => checkField(f("cpuunits"), "1e3", "cpuunits"), /whole number/);
+  assert.throws(() => checkField(f("vcpus"), 1e21, "vcpus"), /whole number/);
+});
+
+test("invisible and direction-changing characters are refused in free text", () => {
+  const plain: SchemaField = { description: "", type: "string" };
+  assert.equal(checkField(plain, "a normal note", "note"), "a normal note");
+  for (const bad of ["evil\u202Etxt.exe", "zero\u200Bwidth", "line\u2028break"]) assert.throws(() => checkField(plain, bad, "note"), /characters/);
+});
+
+test("Perl forms JavaScript would misread are refused; every pattern in the pinned schema still compiles", () => {
+  for (const p of ["\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
+  assert.equal(checkable({ description: "", type: "string", pattern: "(?:a|b)(?=c)" }), true);
+  assert.equal(checkable({ description: "", type: "string", format: "constructor" }), false);
+  const patterns: string[] = [];
+  const walk = (x: unknown) => {
+    if (!x || typeof x !== "object") return;
+    const o = x as Record<string, unknown>;
+    if (typeof o.pattern === "string") patterns.push(o.pattern);
+    for (const v of Object.values(o)) walk(v);
+  };
+  walk(PVE_SCHEMA);
+  assert.ok(patterns.length > 10);
+  for (const p of patterns) assert.equal(checkable({ description: "", type: "string", pattern: p }), true, p);
+});
+
+test("a packed field with every part empty goes back to the default; __proto__ as JSON gives it is refused", () => {
+  assert.deepEqual(advancedChanges("qemu", { spice_enhancements: {} }), { form: {}, remove: ["spice_enhancements"] });
+  assert.deepEqual(advancedChanges("qemu", { spice_enhancements: { foldersharing: "", videostreaming: "" } }), { form: {}, remove: ["spice_enhancements"] });
+  assert.throws(() => advancedChanges("qemu", JSON.parse('{"__proto__": 1}')), /can't be changed here/);
+  assert.throws(() => checkField(f("spice_enhancements"), JSON.parse('{"__proto__": "1"}'), "spice_enhancements"), SchemaError);
+});

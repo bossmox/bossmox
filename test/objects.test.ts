@@ -18,6 +18,9 @@ test("adding a USB mapping: each node's entry is written in Proxmox's form", () 
 test("a change names the mapping in the path, empties go in delete, and the name can't change", () => {
   assert.deepEqual(objectFormFor(usb, { description: "" }, false), { delete: "description" });
   assert.throws(() => objectFormFor(usb, { id: "other" }, false), /can't be set here/);
+  // A PCI mapping's device list is optional on a change in Proxmox's schema, but adding needs it: emptying it is refused.
+  assert.throws(() => objectFormFor(objectType("pci-mapping"), { map: [] }, false), /can't be left empty/);
+  assert.throws(() => objectFormFor(usb, { map: [] }, false), /can't be left empty/);
   assert.throws(() => objectFormFor(usb, {}, false), /Nothing changed/);
 });
 

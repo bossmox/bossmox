@@ -117,7 +117,8 @@ export function objectFormFor(type: ObjectType, values: unknown, adding: boolean
       if (!f || !s || (!adding && name === "id")) throw new SchemaError(`${name} can't be set here.`);
       if (value === "" || value === null || (Array.isArray(value) && !value.length)) {
         if (adding) continue;
-        if (!s.optional) throw new SchemaError(`${f.label} can't be left empty.`);
+        // What adding needs can't be emptied by a change either (a PCI mapping with no devices; review 0.3.7).
+        if (!s.optional || !fieldsOf(PVE_SCHEMA, type.add)[name]?.optional) throw new SchemaError(`${f.label} can't be left empty.`);
         remove.push(name);
       } else form[name] = s.type === "array" ? checkList(s, value, f.label) : checkField(s, value, f.label);
     }
@@ -143,7 +144,7 @@ export function nodeDevices(bus: "usb" | "pci", raw: Record<string, unknown>[]) 
     .map((d) => ({
       path: String(d.id),
       id: `${hex(d.vendor)}:${hex(d.device)}`,
-      ...(Number(d.iommugroup) >= 0 ? { iommugroup: Number(d.iommugroup) } : {}),
+      ...(d.iommugroup !== null && d.iommugroup !== "" && Number(d.iommugroup) >= 0 ? { iommugroup: Number(d.iommugroup) } : {}),
       label: [d.vendor_name, d.device_name].filter(Boolean).join(" ") || String(d.id),
     }));
 }

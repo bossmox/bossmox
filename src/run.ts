@@ -513,7 +513,8 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             await deps.discsBack(node.name, vm);
             delete vm.discs;
           } catch (err) {
-            vm.note = `its disc wasn't put back: ${plain(err)}`;
+            // Added to what the VM's line already says, not in place of it.
+            vm.note = [vm.note, `its disc wasn't put back: ${plain(err)}`].filter(Boolean).join("; ");
           }
           deps.save(run);
         }
@@ -583,6 +584,27 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         deps.save(run);
         break;
       }
+    }
+    // A run that stopped or failed: discs taken out on nodes it didn't finish go back into the VMs still on their own
+    // node, and the run's message lists any still out (review 0.3.7). A finished node already did this above.
+    if (run.error) {
+      const stillOut: string[] = [];
+      for (const node of run.nodes)
+        for (const vm of node.vms.filter((v) => v.discs?.length)) {
+          if (vm.state === "waiting" || vm.state === "home" || vm.state === "started" || vm.state === "off") {
+            try {
+              await deps.discsBack(node.name, vm);
+              delete vm.discs;
+              deps.save(run);
+              continue;
+            } catch (err) {
+              vm.note = [vm.note, `its disc wasn't put back: ${plain(err)}`].filter(Boolean).join("; ");
+            }
+          }
+          stillOut.push(`${vm.name} (${(vm.discs ?? []).map((d) => d.slot).join(", ")})`);
+        }
+      if (stillOut.length) run.error += ` The discs taken out for the move are still out: ${stillOut.join(", ")}. Change disc on the VM's Hardware tab puts one back.`;
+      deps.save(run);
     }
   } finally {
     run.running = false;

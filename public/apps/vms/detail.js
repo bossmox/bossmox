@@ -37,7 +37,7 @@ export function renderDetail() {
             : v.running
               ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
               : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
-      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : ""}><button class="btn" ${v.running ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
+      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : v.hibernated ? 'title="Starting a hibernated VM resumes it, so there is no menu: Force off first"' : ""}><button class="btn" ${v.running || v.hibernated ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
     <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${my.tab === k}" class="${my.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
     <div class="tabpane">${TAB[my.tab](v)}</div>`;
@@ -196,7 +196,10 @@ function addressWords(v) {
 
 export async function loadAddress(v) {
   const got = my.addresses?.[v.id];
-  if (got && Date.now() - got.at < 20000) return;
+  // What the agent says about the inside is asked for only for the VM whose Overview is open (review 0.3.7): the
+  // look-ahead over every running VM asks for addresses alone.
+  const inside = my.sel === v.id;
+  if (got && Date.now() - got.at < 20000 && (!inside || got.inside || !got.known)) return;
   my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, at: Date.now() } };
   if (v.type === "qemu" && !v.agent) {
     my.addresses[v.id].known = false;
@@ -205,8 +208,8 @@ export async function loadAddress(v) {
     return;
   }
   try {
-    const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside, at: Date.now() };
+    const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}${inside ? "&inside=1" : ""}`);
+    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside ?? got?.inside, at: Date.now() };
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
     if (my.sel === v.id) drawAgentHelp(v);
   } catch {

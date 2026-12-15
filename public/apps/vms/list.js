@@ -105,7 +105,9 @@ function drawPickBar(list) {
     return;
   }
   const n = pickedGuests().length;
-  const allShown = list.length > 0 && list.every((v) => my.picked?.has(v.id));
+  // Templates can't be ticked, so they don't count towards "all shown".
+  const tickable = list.filter((v) => !v.template);
+  const allShown = tickable.length > 0 && tickable.every((v) => my.picked?.has(v.id));
   bar.innerHTML = `<div class="pickbar"><span>${n ? `${n} selected` : "Tick the guests to act on"} ${helpAppLink("several-at-once")}</span><button class="btn small" data-pickall="${allShown ? "none" : "all"}">${allShown ? "Clear" : "All shown"}</button>
     <div class="pickacts">${Object.entries(SEVERAL_WORDS)
       .map(([k, w]) => `<button class="btn small" data-several="${k}" ${n ? "" : "disabled"}>${w.verb}</button>`)

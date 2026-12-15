@@ -158,7 +158,7 @@ export function askSnapNote(name) {
   if (!s) return;
   dialog(`<h3>Note on ${esc(name)}</h3><p class="loginerr" id="formerr" hidden></p>
     <label class="field"><span>Note</span><input id="snapnoteedit" maxlength="200" value="${esc(s.description ?? "")}" autocomplete="off"><small class="meta">Leave it empty to clear the note.</small></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-snapnotego="${esc(name)}">Save note</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-snapnotego="${esc(name)}" data-forguest="${v.id}">Save note</button></div>`);
 }
 
 export function askDeleteSnapshot(name) {
@@ -239,7 +239,9 @@ onClick("snapback", (d, t) => {
 onClick("snapdelete", (d) => askDeleteSnapshot(d.snapdelete));
 onClick("snapnote", (d) => askSnapNote(d.snapnote));
 onClick("snapnotego", (d) => {
+  // The dialog's VM, if it's still the one selected (review 0.3.7).
   const v = selected();
+  if (!v || String(v.id) !== d.forguest) return dialog(`<h3>That VM isn't selected any more</h3><p>Nothing was changed. Select it again, then try once more.</p>${closeRow}`);
   runAction("snapshot-notes", v.node, `Saving the note on ${d.snapnotego}`, { ...guestBody(v), snapshot: d.snapnotego, description: $("#snapnoteedit").value.trim() }, () => refresh());
 });
 onClick("move", (d) => startMove(+d.move));

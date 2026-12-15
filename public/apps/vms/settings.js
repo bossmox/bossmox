@@ -42,13 +42,18 @@ export async function loadAdvanced(type) {
   if (box && v?.type === type) box.innerHTML = advancedInputs(v);
 }
 
-const advDefault = (f) => (f.default === undefined ? "Proxmox default" : `Proxmox default (${f.type === "boolean" ? (f.default ? "on" : "off") : f.default})`);
+// Proxmox writes a boolean's default as 0/1, "0"/"1" or true/false, and some fields list a default of null (none).
+const advDefault = (f) =>
+  f.default === undefined || f.default === null || f.default === ""
+    ? "Proxmox default"
+    : `Proxmox default (${f.type === "boolean" ? ([1, "1", true].includes(f.default) ? "on" : "off") : f.default})`;
 function advInput(f, now, attrs) {
   const value = now ?? "";
   if (f.type === "boolean")
     return `<select ${attrs}><option value="">${esc(advDefault(f))}</option><option value="1" ${value === "1" ? "selected" : ""}>On</option><option value="0" ${value === "0" ? "selected" : ""}>Off</option></select>`;
   if (f.choices)
-    return `<select ${attrs}><option value="">${esc(advDefault(f))}</option>${f.choices.map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    // A value Proxmox has that the pinned list doesn't is shown as it is, so the form doesn't blank it.
+    return `<select ${attrs}><option value="">${esc(advDefault(f))}</option>${[...f.choices, ...(value && !f.choices.includes(value) ? [value] : [])].map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
   const num = f.type === "integer" || f.type === "number";
   return `<input ${attrs} ${num ? `type="number" ${f.min !== undefined ? `min="${f.min}"` : ""} ${f.max !== undefined ? `max="${f.max}"` : ""} ${f.type === "number" ? 'step="any"' : ""}` : 'autocomplete="off" spellcheck="false"'} value="${esc(value)}" placeholder="${esc(advDefault(f))}">`;
 }
@@ -69,23 +74,25 @@ function advancedInputs(v) {
     .join("");
 }
 
-/** What changed under Advanced: a value, an object of parts, or "" to go back to Proxmox's default. */
-function advancedChanges(v) {
+/**
+ * What changed under Advanced: a value, an object of parts, or "" to go back to Proxmox's default. A control counts as
+ * changed only when the person changed it from what was drawn, so a value the form can't show isn't rewritten by an
+ * unrelated save (review 0.3.7).
+ */
+const touched = (el) => (el.tagName === "SELECT" ? [...el.options].some((o) => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+function advancedChanges() {
   const out = {};
-  const base = my.setBase?.id === v.id ? my.setBase.advanced : (v.advanced ?? {});
   const parts = {};
+  const changedParts = new Set();
   document.querySelectorAll("#setform [data-adv]").forEach((el) => {
     const name = el.dataset.adv;
     if (el.dataset.part) {
       parts[name] ??= {};
       if (el.value !== "") parts[name][el.dataset.part] = el.value;
-    } else if (el.value !== (base[name] ?? "")) out[name] = el.value;
+      if (touched(el)) changedParts.add(name);
+    } else if (touched(el)) out[name] = el.value;
   });
-  for (const [name, given] of Object.entries(parts)) {
-    const was = base[name] ?? {};
-    const same = Object.keys(given).length === Object.keys(was).length && Object.entries(given).every(([k, val]) => was[k] === val);
-    if (!same) out[name] = Object.keys(given).length ? given : "";
-  }
+  for (const name of changedParts) out[name] = Object.keys(parts[name]).length ? parts[name] : "";
   return out;
 }
 

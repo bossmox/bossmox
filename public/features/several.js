@@ -4,7 +4,8 @@ import { post, signal } from "../core/api.js";
 import { closeRow, confirmAction, dialog, failDialog } from "../core/dialog.js";
 import { onClick } from "../core/events.js";
 import { refresh } from "../core/live.js";
-import { emit } from "../core/bus.js";
+import { emit, onSignOut } from "../core/bus.js";
+import { severalSkip } from "./several-rules.js";
 
 export const SEVERAL_WORDS = {
   start: { verb: "Start", doing: "Starting" },
@@ -26,22 +27,42 @@ const STATE = { waiting: "Waiting", doing: "Working", done: "Done", failed: "Did
 
 let job = null;
 let following = false;
+// Bumped on sign-out: a look that was already out when someone signed out doesn't put their job back on the page.
+let gen = 0;
+onSignOut(() => {
+  job = null;
+  gen++;
+  emit("several-changed");
+});
 
 /** The last job this person started, as the server last said. */
 export const severalJob = () => job;
 
-/** Asks once, naming the guests and how many, then starts. `guests` are {id, name}; `server` is any online node. */
+/**
+ * Asks once, naming the guests it will act on and how many, then starts. `guests` are the guests as the page has them
+ * (running, paused, type...); `server` is any online node. The ones the action would skip are counted, not named.
+ */
 export function askSeveral(what, guests, server) {
   const w = SEVERAL_WORDS[what];
   if (!w || !guests.length) return;
-  const names = guests.slice(0, 8).map((g) => g.name).join(", ") + (guests.length > 8 ? ` and ${guests.length - 8} more` : "");
-  const count = `${guests.length} ${guests.length === 1 ? "guest" : "guests"}`;
-  confirmAction(`${w.verb} ${count}?`, `${names}. ${LINES[what]}`, `${w.verb} ${count}`, () => startSeveral(what, guests, server), what === "hibernate" || what === "shutdown");
+  const acting = guests.filter((g) => !severalSkip(what, g));
+  const skipped = guests.length - acting.length;
+  const noun = (n) => `${n} ${n === 1 ? "guest" : "guests"}`;
+  if (!acting.length) {
+    const why = severalSkip(what, guests[0]);
+    dialog(`<h3>Nothing to ${esc(w.verb.toLowerCase())}</h3><p>${skipped === 1 ? `That guest doesn't need it now: ${esc(why ?? "")}.` : "None of those guests need it now."}</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`);
+    return;
+  }
+  const names = acting.slice(0, 8).map((g) => g.name).join(", ") + (acting.length > 8 ? ` and ${acting.length - 8} more` : "");
+  const skip = skipped ? ` ${skipped === 1 ? "1 guest is skipped: it doesn't need it now" : `${skipped} guests are skipped: they don't need it now`}.` : "";
+  const count = noun(acting.length);
+  confirmAction(`${w.verb} ${count}?`, `${names}. ${LINES[what]}${skip}`, `${w.verb} ${count}`, () => startSeveral(what, guests, acting.length, server), what === "hibernate" || what === "shutdown");
 }
 
-async function startSeveral(what, guests, server) {
+async function startSeveral(what, guests, acting, server) {
   try {
-    const res = await post("api/action/several-start", { server, what, guests: guests.map((g) => g.id), confirm: guests.length });
+    // The number the dialog said it would act on: the server refuses if it would act on a different number now.
+    const res = await post("api/action/several-start", { server, what, guests: guests.map((g) => g.id), confirm: acting });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
     job = body.task;
@@ -55,10 +76,13 @@ async function startSeveral(what, guests, server) {
 async function follow() {
   if (following) return;
   following = true;
+  const mine = gen;
   try {
     while (job && job.finished === null) {
       await new Promise((r) => setTimeout(r, 2000));
-      job = (await signal("api/several")).job;
+      const seen = (await signal("api/several")).job;
+      if (mine !== gen) return;
+      job = seen;
       if ($open()) showSeveral();
       emit("several-changed");
     }
@@ -93,7 +117,10 @@ export function severalLine() {
 /** After a page reload, picks up a job the server still has. */
 export async function loadSeveral() {
   try {
-    job = (await signal("api/several")).job;
+    const mine = gen;
+    const seen = (await signal("api/several")).job;
+    if (mine !== gen) return;
+    job = seen;
     if (job && job.finished === null) follow();
   } catch {
     /* nothing to show */
