@@ -47,6 +47,7 @@ import { clusterActions } from "./actions/cluster.js";
 import { guestActions } from "./actions/guests.js";
 import { objectActions } from "./actions/objects.js";
 import { vmToolActions } from "./actions/vm-tools.js";
+import { replicationActions } from "./actions/replication.js";
 import { storageActions } from "./actions/storage.js";
 import { backupActions } from "./actions/backups.js";
 import { createAlerts } from "./alerts.js";
@@ -748,6 +749,7 @@ const ACTIONS: Record<string, Action> = {
   ...backupActions(actionContext),
   ...objectActions(actionContext),
   ...vmToolActions(actionContext),
+  ...replicationActions(actionContext),
 };
 
 async function openNodeTerminal(res: http.ServerResponse, name: string, session: Session, form: Record<string, string>) {
@@ -857,6 +859,7 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
             ...(text(body.what, 8) ? { what: text(body.what, 8) } : {}),
           }
         : {}),
+      ...(action.startsWith("replication-") ? { job: text(body.job, 24), ...(text(body.target, 64) ? { target: text(body.target, 64) } : {}) } : {}),
       // Whose password was reset, never the password.
       ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).

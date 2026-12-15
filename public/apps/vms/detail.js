@@ -8,6 +8,7 @@ import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
 import { deviceSections } from "./devices.js";
+import { replicationSection } from "./replication.js";
 import { checkSnapshots } from "./lifecycle.js";
 import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
@@ -114,7 +115,8 @@ const TAB = {
         : my.snapSupport?.[v.id] === false
           ? ""
           : `<p class="empty">This ${v.type === "lxc" ? "container" : "VM"} has no snapshots yet.</p>`
-    }`,
+    }
+    ${replicationSection(v)}`,
   settings: (v) => settingsPane(v),
 };
 

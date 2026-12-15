@@ -17,6 +17,7 @@ import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
+import { JOB, jobsFor, replicationPlan, SCHEDULES, type RawJob, type RawStatus } from "../replication.js";
 import { KEEP_FREE_CHOICES } from "../preferences.js";
 import { moveLimitMb } from "../recommended.js";
 import { buildMovePlan, buildRebootPlan, buildTaskLog, section, taskView, type RawBackupStorage, type RawMovePrecondition, type RawTask, type RawTaskStatus } from "../server-detail.js";
@@ -168,6 +169,30 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/several": async (_route, session, _params, _req, res) => {
       // Only the person who started it (or root) sees the names in it.
       return json(res, 200, { job: c.several.current(session) });
+    },
+    "/api/replication": async (_route, session, params, _req, res) => {
+      // A VM's replication jobs with how each last went, whether its disks can be replicated, and where to (0.3.8).
+      const name = params.get("server") ?? "";
+      const guest = params.get("guest") ?? "";
+      if (!NODE_NAME.test(name) || !/^\d{3,9}$/.test(guest)) return json(res, 400, { error: "That request isn't valid." });
+      const t = session.ticket;
+      const node = encodeURIComponent(name);
+      const [config, storages, nodes, jobs, statuses] = await Promise.all([
+        pve.get<Record<string, string | number>>(`/nodes/${node}/qemu/${guest}/config`, t),
+        pve.get<RawStorage[]>("/storage", t),
+        pve.get<{ node: string; status?: string }[]>("/nodes", t),
+        pve.get<RawJob[]>("/cluster/replication", t),
+        pve.get<RawStatus[]>(`/nodes/${node}/replication?guest=${guest}`, t),
+      ]);
+      const online = nodes.filter((n) => n.status === "online").map((n) => n.node);
+      return json(res, 200, { jobs: jobsFor(guest, jobs, statuses), ...replicationPlan(name, config, storages, online), schedules: SCHEDULES });
+    },
+    "/api/replication-log": async (_route, session, params, _req, res) => {
+      const name = params.get("server") ?? "";
+      const id = params.get("job") ?? "";
+      if (!NODE_NAME.test(name) || !JOB.test(id)) return json(res, 400, { error: "That request isn't valid." });
+      const lines = await pve.get<{ n: number; t: string }[]>(`/nodes/${encodeURIComponent(name)}/replication/${encodeURIComponent(id)}/log?limit=500`, session.ticket);
+      return json(res, 200, { lines: lines.map((l) => l.t) });
     },
     "/api/device-form": async (_route, _session, params, _req, res) => {
       // The parts of one VM device a person may change (ADR 0056), from the pinned schema. The same for everyone.
