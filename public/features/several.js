@@ -31,6 +31,7 @@ let following = false;
 let gen = 0;
 onSignOut(() => {
   job = null;
+  following = false;
   gen++;
   emit("several-changed");
 });
@@ -56,14 +57,17 @@ export function askSeveral(what, guests, server) {
   const names = acting.slice(0, 8).map((g) => g.name).join(", ") + (acting.length > 8 ? ` and ${acting.length - 8} more` : "");
   const skip = skipped ? ` ${skipped === 1 ? "1 guest is skipped: it doesn't need it now" : `${skipped} guests are skipped: they don't need it now`}.` : "";
   const count = noun(acting.length);
-  confirmAction(`${w.verb} ${count}?`, `${names}. ${LINES[what]}${skip}`, `${w.verb} ${count}`, () => startSeveral(what, guests, acting.length, server), what === "hibernate" || what === "shutdown");
+  confirmAction(`${w.verb} ${count}?`, `${names}. ${LINES[what]}${skip}`, `${w.verb} ${count}`, () => startSeveral(what, guests, acting.map((g) => g.id), server), what === "hibernate" || what === "shutdown");
 }
 
 async function startSeveral(what, guests, acting, server) {
+  const mine = gen;
   try {
-    // The number the dialog said it would act on: the server refuses if it would act on a different number now.
+    // The guests the dialog said it would act on: the server refuses if it would act on any other set now.
     const res = await post("api/action/several-start", { server, what, guests: guests.map((g) => g.id), confirm: acting });
     const body = await res.json();
+    // Signed out while it was being sent: the answer belongs to someone who isn't here any more.
+    if (mine !== gen) return;
     if (!res.ok) throw new Error(body.error);
     job = body.task;
     showSeveral();
@@ -80,6 +84,8 @@ async function follow() {
   try {
     while (job && job.finished === null) {
       await new Promise((r) => setTimeout(r, 2000));
+      // Checked before asking too: asking after a sign-out would get a 401 and reset the sign-in box.
+      if (mine !== gen) return;
       const seen = (await signal("api/several")).job;
       if (mine !== gen) return;
       job = seen;
@@ -90,7 +96,8 @@ async function follow() {
   } catch {
     /* the next look picks it up again */
   } finally {
-    following = false;
+    // A look left over from before a sign-out doesn't free the next person's.
+    if (mine === gen) following = false;
   }
 }
 const $open = () => Boolean(document.querySelector("#severallist"));

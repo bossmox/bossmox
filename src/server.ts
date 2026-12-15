@@ -324,7 +324,14 @@ const several = createSeveral({
   guests: async (session) => (await loadOverview(session.ticket)).vms.map((v) => ({ ...v, type: v.type === "lxc" ? ("lxc" as const) : ("qemu" as const), startOrder: v.settings?.startOrder ?? null })),
   post: (path, who, form) => pve.post<string>(path, who, form),
   finishTask: (node, upid, who, seconds) => finishTask(node, upid, who, seconds),
-  busy: () => jobs.busy() ?? clusterChanging(),
+  // Not while a node is being upgraded either: it is about to restart under the guests (review 0.3.7 fixes).
+  busy: () => {
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return jobs.busy() ?? clusterChanging();
+  },
   now: () => Date.now(),
 });
 
@@ -589,7 +596,7 @@ const addNode = createAddNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return removeNode.running() ?? shutdownAll.running();
+    return removeNode.running() ?? shutdownAll.running() ?? several.running();
   },
   nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
   addToList: (url) => {
@@ -624,7 +631,7 @@ const removeNode = createRemoveNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running() ?? shutdownAll.running();
+    return addNode.running() ?? shutdownAll.running() ?? several.running();
   },
   nodeList: () => ({ urls: config.pveUrls }),
   dropFromList: (host) => {
@@ -656,7 +663,7 @@ const shutdownAll = createShutdownAll({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running() ?? removeNode.running();
+    return addNode.running() ?? removeNode.running() ?? several.running();
   },
   restoreHeld: () => removeNode.holdsHa(),
   macs: ownMacs,
@@ -817,7 +824,9 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
       // Which mapping, and which device on a VM (review 0.3.7): the request's own values, already checked by the action.
-      ...(action.startsWith("object-") ? { kind: text(body.kind, 24), id: text(body.id, 64) } : {}),
+      ...(action.startsWith("object-")
+        ? { kind: text(body.kind, 24), id: text(body.id, 64) || (body.values && typeof body.values === "object" ? text((body.values as Record<string, unknown>).id, 64) : "") }
+        : {}),
       ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
       ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),
       // Whose password was reset, never the password.

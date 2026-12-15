@@ -127,17 +127,22 @@ test("numbers as typed: no hex, no exponent, nothing JavaScript would write as 1
   assert.equal(checkField(speed, "100", "migrate_speed"), "100");
   assert.throws(() => checkField(f("cpuunits"), "0x10", "cpuunits"), /whole number/);
   assert.throws(() => checkField(f("cpuunits"), "1e3", "cpuunits"), /whole number/);
-  assert.throws(() => checkField(f("vcpus"), 1e21, "vcpus"), /whole number/);
+  assert.throws(() => checkField(f("vcpus"), 1e21, "vcpus"), /out of range|whole number/);
+  // A fraction field given a number JavaScript writes with an exponent is refused, not sent as "1e+21".
+  assert.throws(() => checkField(f("migrate_downtime"), 1e21, "migrate_downtime"), /out of range/);
+  assert.throws(() => checkField(f("migrate_downtime"), 1e-7, "migrate_downtime"), /out of range/);
 });
 
 test("invisible and direction-changing characters are refused in free text", () => {
   const plain: SchemaField = { description: "", type: "string" };
   assert.equal(checkField(plain, "a normal note", "note"), "a normal note");
+  // The joiners family emoji and some scripts need are kept.
+  assert.equal(checkField(plain, "family \u{1F468}\u200D\u{1F467}", "note"), "family \u{1F468}\u200D\u{1F467}");
   for (const bad of ["evil\u202Etxt.exe", "zero\u200Bwidth", "line\u2028break"]) assert.throws(() => checkField(plain, bad, "note"), /characters/);
 });
 
 test("Perl forms JavaScript would misread are refused; every pattern in the pinned schema still compiles", () => {
-  for (const p of ["\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
+  for (const p of ["\\p{L}+", "\\Qa.b\\E", "\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
   assert.equal(checkable({ description: "", type: "string", pattern: "(?:a|b)(?=c)" }), true);
   assert.equal(checkable({ description: "", type: "string", format: "constructor" }), false);
   const patterns: string[] = [];

@@ -116,20 +116,21 @@ export function createSeveral(deps: SeveralDeps) {
       const what = action as SeveralAction;
       if (!Array.isArray(ids) || !ids.length || ids.length > MOST || !ids.every((i) => Number.isInteger(i) && i > 0) || new Set(ids).size !== ids.length)
         throw new HttpError(400, "That request isn't valid.");
-      if (!Number.isInteger(confirm)) throw new HttpError(400, "That wasn't confirmed.");
+      // The confirm is the guests the dialog said it would act on, by ID.
+      if (!Array.isArray(confirm) || !confirm.every((i) => Number.isInteger(i) && ids.includes(i))) throw new HttpError(400, "That wasn't confirmed.");
       if (starting || (job && job.finished === null)) throw new HttpError(409, "Several guests are already being worked on. Wait for that to finish.");
       const busy = deps.busy();
       if (busy) throw new HttpError(409, busy);
       starting = true;
       try {
-        return await begin(session, what, ids as number[], confirm as number);
+        return await begin(session, what, ids as number[], confirm as number[]);
       } finally {
         starting = false;
       }
     },
   };
 
-  async function begin(session: Session, what: SeveralAction, ids: number[], confirm: number): Promise<SeveralJob> {
+  async function begin(session: Session, what: SeveralAction, ids: number[], confirm: number[]): Promise<SeveralJob> {
     const seen = new Map((await deps.guests(session)).map((g) => [g.id, g]));
     const types = new Map<number, "qemu" | "lxc">();
     const hibernated = new Set<number>();
@@ -143,10 +144,12 @@ export function createSeveral(deps: SeveralDeps) {
       if (g.hibernated && !g.paused) hibernated.add(id);
       return { ...base, state: "waiting" };
     });
-    // The dialog said how many it would act on, from what the page knew. If the server would act on a different
-    // number now, the guests changed under the person: nothing is done, and they look again.
-    const acting = guests.filter((g) => g.state === "waiting").length;
-    if (acting !== confirm) throw new HttpError(409, "The guests changed since you looked. Look again, then try once more.");
+    // The dialog named the guests it would act on, from what the page knew. If the server would act on any other set
+    // now, the guests changed under the person: nothing is done, and they look again.
+    const acting = guests.filter((g) => g.state === "waiting").map((g) => g.id);
+    const named = new Set(confirm);
+    if (acting.length !== named.size || !acting.every((id) => named.has(id)))
+      throw new HttpError(409, "The guests changed since you looked. Look again, then try once more.");
     const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
     job = mine;
     jobSession = session;
@@ -160,22 +163,25 @@ export function createSeveral(deps: SeveralDeps) {
     }
     const order = [...groups.keys()].sort((a, b) => (down ? b - a : a - b));
     void (async () => {
-      for (const key of order) {
-        const queue = [...(groups.get(key) ?? [])];
-        const worker = async () => {
-          for (let g = queue.shift(); g; g = queue.shift()) {
-            // Someone who signed out isn't acting any more (#59): what's left is skipped, not sent on their old login.
-            if (session.ended) {
-              g.state = "skipped";
-              g.why = "you signed out";
-              continue;
+      try {
+        for (const key of order) {
+          const queue = [...(groups.get(key) ?? [])];
+          const worker = async () => {
+            for (let g = queue.shift(); g; g = queue.shift()) {
+              // Someone who signed out isn't acting any more (#59): what's left is skipped, not sent on their old login.
+              if (session.ended) {
+                g.state = "skipped";
+                g.why = "you signed out";
+                continue;
+              }
+              await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
             }
-            await one(session, g, types.get(g.id) ?? "qemu", what, hibernated.has(g.id));
-          }
-        };
-        await Promise.all(Array.from({ length: AT_ONCE }, worker));
+          };
+          await Promise.all(Array.from({ length: AT_ONCE }, worker));
+        }
+      } finally {
+        mine.finished = deps.now();
       }
-      mine.finished = deps.now();
     })();
     return mine;
   }

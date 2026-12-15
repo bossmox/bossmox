@@ -41,6 +41,8 @@ export async function showLogin(message) {
   $("#login").hidden = false;
   $("#lpass").value = "";
   $("#lcode").value = "";
+  // The dialog's inert lock lifts a moment later; the sign-in box needs the cursor now.
+  $("#login").inert = false;
   setStep(false);
   showError(message);
   $("#lgo").disabled = true;

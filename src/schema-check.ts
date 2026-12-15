@@ -50,12 +50,12 @@ const FORMATS: Record<string, RegExp> = {
 };
 
 /**
- * No control characters anywhere: Proxmox's config files are one setting per line. Invisible format characters (a
- * right-to-left switch, zero-width spaces) and Unicode line breaks are refused too, so a note shows what it is.
+ * No control characters anywhere: Proxmox's config files are one setting per line. Direction switches, the zero-width
+ * space and Unicode line breaks are refused too, so a note shows what it is. The joiners emoji and some scripts need stay.
  */
-const PLAIN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u;
+const PLAIN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF]*$/u;
 /** A piece of a packed value can't carry the separators that would start another piece. */
-const PIECE = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp},=]*$/u;
+const PIECE = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF,=]*$/u;
 /** A number as a person types it: no hex, no exponent, no spaces. */
 const NUMBER = /^-?\d+(\.\d+)?$/;
 /** A string field with no length of its own is still capped. */
@@ -77,7 +77,7 @@ export function perlToJs(pattern: string) {
  * Perl forms JavaScript compiles without complaint but reads as something else (`\A`, `\Z`, `\h`, `\R`, `\K`, `\G`,
  * `\x{..}`, POSIX classes, inline flags like `(?i)`): a pattern with one is refused, not misread.
  */
-const PERL_ONLY = /\\[AZhRKG]|\\x\{|\[\[:|\(\?(?![:=!<])/;
+const PERL_ONLY = /\\[AZhRKGHVNXQEevpP]|\\x\{|\[\[:|\(\?(?![:=!<])/;
 
 function compiled(pattern: string) {
   if (PERL_ONLY.test(perlToJs(pattern))) return null;
@@ -109,6 +109,8 @@ function checkPlain(field: SchemaField, value: unknown, label: string, piece: bo
     case "integer":
     case "number": {
       const n = typeof value === "number" ? value : typeof value === "string" && NUMBER.test(value.trim()) ? Number(value) : Number.NaN;
+      // A number JavaScript would write with an exponent isn't one Proxmox reads the same way.
+      if (Number.isFinite(n) && /e/i.test(String(n))) return fail(`${label} is out of range.`);
       // Whole numbers stay where JavaScript writes them as digits (1e21 would go to Proxmox as "1e+21").
       if (!Number.isFinite(n) || (field.type === "integer" && !Number.isSafeInteger(n))) return fail(`${label} is a ${field.type === "integer" ? "whole number" : "number"}.`);
       if (field.minimum !== undefined && n < field.minimum) return fail(`${label} is at least ${field.minimum}.`);
@@ -120,7 +122,7 @@ function checkPlain(field: SchemaField, value: unknown, label: string, piece: bo
       if (!(piece ? PIECE : PLAIN).test(value)) return fail(`${label} has characters Proxmox won't take here.`);
       if (value.length > (field.maxLength ?? MAX_TEXT)) return fail(`${label} is too long.`);
       if (field.enum && !field.enum.includes(value)) return fail(`${label} has to be one of: ${field.enum.join(", ")}.`);
-      if (field.format && !(FORMATS[field.format] as RegExp).test(value)) return fail(`${label} isn't valid.`);
+      if (field.format && !(Object.hasOwn(FORMATS, field.format) && (FORMATS[field.format] as RegExp).test(value))) return fail(`${label} isn't valid.`);
       if (field.pattern && !(compiled(field.pattern) as RegExp).test(value)) return fail(`${label} isn't valid.`);
       return value;
     }

@@ -151,7 +151,10 @@ async function save() {
   // A change sends only what's different; an emptied field goes back to Proxmox's default.
   if (id) {
     const was = loaded[kind].items.find((i) => i.id === id) ?? {};
+    const kept = values.map;
     for (const k of Object.keys(values)) if (same(values[k], was[k])) delete values[k];
+    // Proxmox's change of a USB mapping needs its device list every time, so it goes with any other change.
+    if (Object.keys(values).length && kept !== undefined && values.map === undefined) values.map = kept;
   }
   // One save at a time: a second press while the first is out would add the same thing twice.
   saving = true;
@@ -185,7 +188,7 @@ onClick("objdel", (d) => {
     `Delete ${id}`,
     async () => {
       const res = await post("api/action/object-delete", { server: cluster()?.nodes[0]?.name, kind, id, confirm: id });
-      const body = await res.json();
+      const body = await res.json().catch(() => ({ error: "BossMox didn't answer properly. Try again." }));
       if (!res.ok) return dialog(`<h3>Couldn't delete ${esc(id)}</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
       loadObjects(kind);
     },

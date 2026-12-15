@@ -102,7 +102,7 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       await pve.put<null>(`${path}/snapshot/${snap}/config`, who, { description });
       return null;
     },
-    // Guest agent (0.3.7): VMs only. Proxmox checks VM.GuestAgent.Unrestricted / FileSystemMgmt. The password is never logged.
+    // Guest agent (0.3.7): VMs only. Proxmox checks the person's own rights for the agent. The password is never logged.
     "guest-password": async (name, who, body) => {
       const { id, path } = guestPath(name, body);
       if (kindOf(body) !== "qemu") throw new HttpError(400, "Only a VM's guest agent can reset a password.");

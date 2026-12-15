@@ -24,7 +24,7 @@ test("the inside of a VM: system, name, real disks only; missing answers leave p
   assert.deepEqual(agentInside(ok({ result: { name: "Microsoft Windows", version: "11" } }), no, ok({ result: "junk" })), { os: "Microsoft Windows 11", disks: [] });
 });
 
-test("a password reset needs a valid account, the account named in the confirm, and a one-line password", () => {
+test("a password reset needs a valid account, the VM named in the confirm, and a one-line password", () => {
   assert.deepEqual(passwordForm({ username: "root", password: "hunter22", confirm: "101" }, "101"), { username: "root", password: "hunter22" });
   // The confirm is the VM's ID: the account's name, or another VM's ID, isn't.
   assert.throws(() => passwordForm({ username: "root", password: "hunter22", confirm: "root" }, "101"), /confirmed/);

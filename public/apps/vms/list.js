@@ -83,7 +83,7 @@ export function renderList() {
     ? list
         .map((v) =>
           my.picking
-            ? `<button class="row guest pickrow ${picked.has(v.id) ? "picked" : ""}" data-pickone="${v.id}" aria-pressed="${picked.has(v.id)}">
+            ? `<button class="row guest pickrow ${picked.has(v.id) ? "picked" : ""}" ${v.template ? 'disabled title="Templates are left out"' : `data-pickone="${v.id}"`} aria-pressed="${picked.has(v.id)}">
       <span class="tick" aria-hidden="true"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`
             : `<button class="row guest ${v.id === my.sel ? "on" : ""}" data-pick="${v.id}">
       <span class="dot ${dotClass(v)}"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`,

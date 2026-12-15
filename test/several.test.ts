@@ -41,7 +41,7 @@ async function done(job: SeveralJob) {
 
 test("start: only the guests that are off are started; the rest say why", async () => {
   const { several, posted } = setup();
-  const job = await done(await several.start(who, "start", [101, 102, 104, 105, 999], 2));
+  const job = await done(await several.start(who, "start", [101, 102, 104, 105, 999], [102, 104]));
   assert.deepEqual(posted.sort(), ["/nodes/n2/qemu/102/status/start", "/nodes/n2/qemu/104/status/start"]);
   assert.deepEqual(
     job.guests.map((g) => [g.id, g.state, g.why ?? ""]),
@@ -57,41 +57,44 @@ test("start: only the guests that are off are started; the rest say why", async 
 
 test("pause and hibernate are for VMs only; resume starts a hibernated VM", async () => {
   const { several, posted, forms } = setup();
-  const paused = await done(await several.start(who, "suspend", [101, 103], 1));
+  const paused = await done(await several.start(who, "suspend", [101, 103], [101]));
   assert.deepEqual(paused.guests.map((g) => g.state), ["done", "skipped"]);
   assert.equal(paused.guests[1]?.why, "VMs only");
-  await done(await several.start(who, "resume", [104], 1));
-  await done(await several.start(who, "hibernate", [101], 1));
+  await done(await several.start(who, "resume", [104], [104]));
+  await done(await several.start(who, "hibernate", [101], [101]));
   assert.equal(forms.at(-1), '/nodes/n1/qemu/101/status/suspend {"todisk":"1"}');
   assert.deepEqual(posted, ["/nodes/n1/qemu/101/status/suspend", "/nodes/n2/qemu/104/status/start", "/nodes/n1/qemu/101/status/suspend"]);
 });
 
 test("a failure is that guest's line, not the whole job's", async () => {
   const { several } = setup({ failOn: 101 });
-  const job = await done(await several.start(who, "shutdown", [101, 103], 2));
+  const job = await done(await several.start(who, "shutdown", [101, 103], [101, 103]));
   assert.deepEqual(job.guests.map((g) => [g.id, g.state]), [[101, "failed"], [103, "done"]]);
   assert.match(job.guests[0]?.why ?? "", /guest refused/);
 });
 
 test("refused: a count that wasn't confirmed, a bad list, an unknown action, a busy cluster, a second job", async () => {
   const { several, posted } = setup();
-  // The dialog said 1 would be acted on; the server would act on 2: the guests changed, nothing is sent.
-  await assert.rejects(several.start(who, "start", [102, 104], 1), /changed since you looked/);
-  await assert.rejects(several.start(who, "start", [102, 104], "2"), /confirmed/);
-  await assert.rejects(several.start(who, "start", [102, 102], 2), /isn't valid/);
-  await assert.rejects(several.start(who, "start", ["102"], 1), /isn't valid/);
-  await assert.rejects(several.start(who, "stop", [102], 1), /isn't valid/);
-  await assert.rejects(several.start(who, "migrate", [102], 1), /isn't valid/);
-  await assert.rejects(setup({ busy: "A run is going." }).several.start(who, "start", [102], 1), /A run is going/);
-  const first = await several.start(who, "start", [102], 1);
-  await assert.rejects(several.start(who, "start", [104], 1), /already being worked on/);
+  // The dialog named one guest; the server would act on two: the guests changed, nothing is sent.
+  await assert.rejects(several.start(who, "start", [102, 104], [102]), /changed since you looked/);
+  // Same count, other guest: the dialog said web, the server would start db. Refused too.
+  await assert.rejects(several.start(who, "start", [101, 102], [101]), /changed since you looked/);
+  await assert.rejects(several.start(who, "start", [102, 104], 2), /confirmed/);
+  await assert.rejects(several.start(who, "start", [102], [102, 999]), /confirmed/);
+  await assert.rejects(several.start(who, "start", [102, 102], [102]), /isn't valid/);
+  await assert.rejects(several.start(who, "start", ["102"], [102]), /isn't valid/);
+  await assert.rejects(several.start(who, "stop", [102], [102]), /isn't valid/);
+  await assert.rejects(several.start(who, "migrate", [102], [102]), /isn't valid/);
+  await assert.rejects(setup({ busy: "A run is going." }).several.start(who, "start", [102], [102]), /A run is going/);
+  const first = await several.start(who, "start", [102], [102]);
+  await assert.rejects(several.start(who, "start", [104], [104]), /already being worked on/);
   await done(first);
   assert.deepEqual(posted, ["/nodes/n2/qemu/102/status/start"]);
 });
 
 test("the job is shown to whoever started it and to root only", async () => {
   const { several } = setup();
-  await done(await several.start(who, "start", [102], 1));
+  await done(await several.start(who, "start", [102], [102]));
   assert.ok(several.current(who));
   assert.equal(several.current({ username: "other@pve" } as Session), null);
   assert.ok(several.current({ username: "root@pam" } as Session));
@@ -115,7 +118,7 @@ test("start order is kept: lowest first going up, unordered guests last; reverse
       busy: () => null,
       now: () => 1,
     });
-    await done(await several.start(who, what, [201, 202, 203], 3));
+    await done(await several.start(who, what, [201, 202, 203], [201, 202, 203]));
     return posted;
   };
   assert.deepEqual(await run("start", false), ["202", "201", "203"]);
@@ -136,7 +139,7 @@ test("someone who signs out part way: the guests not yet started are skipped, no
     busy: () => null,
     now: () => 1,
   });
-  const job = await done(await several.start(session, "shutdown", [101, 102, 103, 104, 105], 5));
+  const job = await done(await several.start(session, "shutdown", [101, 102, 103, 104, 105], [101, 102, 103, 104, 105]));
   // The sign-out landed with the first one sent: the other four never are.
   assert.equal(posted.length, 1);
   assert.deepEqual(job.guests.filter((g) => g.state === "skipped").map((g) => g.why), Array(4).fill("you signed out"));
@@ -144,9 +147,9 @@ test("someone who signs out part way: the guests not yet started are skipped, no
 
 test("two starts at the same moment: one runs, the other is refused; other cluster actions see it going", async () => {
   const { several } = setup({ slowGuests: true });
-  const a = several.start(who, "start", [102], 1);
+  const a = several.start(who, "start", [102], [102]);
   assert.match(several.running() ?? "", /several guests/);
-  await assert.rejects(several.start(who, "start", [104], 1), /already being worked on/);
+  await assert.rejects(several.start(who, "start", [104], [104]), /already being worked on/);
   const job = await a;
   assert.equal(several.session(), who);
   await done(job);

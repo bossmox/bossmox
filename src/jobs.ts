@@ -1497,7 +1497,8 @@ export function createJobs(ctx: JobsContext) {
         }
         const words = `${back.length ? ` The discs taken out were put back (${back.join(", ")}).` : ""}${out.length ? ` These still have their disc out: ${out.join(", ")}; Change disc on the VM's Hardware tab puts it back.` : ""}`;
         if (err instanceof HttpError) throw new HttpError(err.status, `${err.message}${words}`);
-        throw err;
+        if (!words) throw err;
+        throw new HttpError(502, `${err instanceof Error ? err.message : "Proxmox didn't answer."} Nothing was moved.${words}`);
       }
       for (const n of nodes) for (const v of n.vms) if (discsOf.has(v.id)) v.discs = discsOf.get(v.id);
       currentRun = {

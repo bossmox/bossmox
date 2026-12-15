@@ -589,9 +589,9 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
     // node, and the run's message lists any still out (review 0.3.7). A finished node already did this above.
     if (run.error) {
       const stillOut: string[] = [];
-      for (const node of run.nodes)
+      for (const node of run.nodes.filter((n) => n.phase !== "done"))
         for (const vm of node.vms.filter((v) => v.discs?.length)) {
-          if (vm.state === "waiting" || vm.state === "home" || vm.state === "started" || vm.state === "off") {
+          if (vm.state === "waiting" || vm.state === "home" || vm.state === "started" || vm.state === "off" || (vm.state === "failed" && !vm.on)) {
             try {
               await deps.discsBack(node.name, vm);
               delete vm.discs;
