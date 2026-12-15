@@ -54,7 +54,9 @@ export function saveIconSpots(spots) {
 function iconRoom() {
   const desk = $("#desk").getBoundingClientRect();
   const side = $("#side").getBoundingClientRect();
-  const right = side.width ? side.left - desk.left - 12 : desk.width - EDGE;
+  // #side has room for its widgets' shadows on the left; the icons may use it.
+  const pad = parseFloat(getComputedStyle($("#side")).paddingLeft) || 0;
+  const right = side.width ? side.left + pad - desk.left - 12 : desk.width - EDGE;
   return { cols: Math.max(1, Math.floor((right - EDGE + 6) / CELL_W)), rows: Math.max(1, Math.floor((desk.height - EDGE * 2 + 10) / CELL_H)) };
 }
 
@@ -196,7 +198,7 @@ export function closeDeskMenu() {
 }
 
 $("#desk").addEventListener("contextmenu", (e) => {
-  if (!$("#icons").classList.contains("free") || e.target.closest("#side")) return;
+  if (!$("#icons").classList.contains("free") || e.target.closest("#health, #taskfeed")) return;
   e.preventDefault();
   closeDeskMenu();
   const m = document.createElement("div");

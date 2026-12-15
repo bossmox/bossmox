@@ -458,10 +458,11 @@ test("a disc that's still in after the eject stops the run before anything moves
   try {
     await assert.rejects(createJobs(c.ctx).startRun(person, "restart", "n1", true, { 101: "eject" }), (err: Error) => {
       assert.match(err.message, /db's disc didn't come out: local:iso\/setup\.iso is still in its drive while it runs/);
-      assert.match(err.message, /Discs already taken out: db\. Nothing was moved\./);
+      // The run never started, so the disc taken out goes back in, and the message says so (review 0.3.7).
+      assert.match(err.message, /Nothing was moved\. The discs taken out were put back \(db\)\./);
       return true;
     });
-    assert.deepEqual(c.writes, ["PUT /nodes/n1/qemu/101/config"], "the eject, and no move");
+    assert.deepEqual(c.writes, ["PUT /nodes/n1/qemu/101/config", "PUT /nodes/n1/qemu/101/config"], "the eject, the disc back, and no move");
   } finally {
     c.done();
   }

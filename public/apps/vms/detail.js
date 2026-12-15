@@ -1,4 +1,5 @@
 /* VMs and Containers: one guest's page. */
+import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
 import { signal } from "../../core/api.js";
@@ -7,7 +8,7 @@ import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
 import { checkSnapshots } from "./lifecycle.js";
-import { discSection, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
+import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
 import { cluster, refresh } from "../../core/live.js";
 import { onClick } from "../../core/events.js";
@@ -31,10 +32,12 @@ export function renderDetail() {
       <div class="actions">${
         v.template
           ? `<button class="btn primary" data-clone="${v.id}">New from template</button>`
-          : v.running
-            ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button><button class="btn" data-power="stop">Force off</button>`
-            : `<button class="btn primary" data-power="start">Start</button>`
-      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : ""}><button class="btn" ${v.running ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
+          : v.paused
+            ? `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="stop">Force off</button>`
+            : v.running
+              ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
+              : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
+      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : v.hibernated ? 'title="Starting a hibernated VM resumes it, so there is no menu: Force off first"' : ""}><button class="btn" ${v.running || v.hibernated ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
     <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${my.tab === k}" class="${my.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
     <div class="tabpane">${TAB[my.tab](v)}</div>`;
@@ -43,6 +46,7 @@ export function renderDetail() {
   if (my.tab === "overview") loadUsage();
   if (my.tab === "settings") {
     if (!my.cpuTypes) loadCpuTypes(v.node);
+    loadAdvanced(v.type);
     loadWaiting(v);
   }
 }
@@ -60,7 +64,7 @@ const TAB = {
       <dt>Operating system</dt><dd>${esc(v.os)}</dd>
       <dt>Processor cores</dt><dd>${v.cores}</dd>
       ${v.running ? `<dt>Address</dt><dd id="vmaddr">${esc(addressWords(v))}</dd>` : ""}
-      ${v.running && v.type === "qemu" ? `<dd class="agenthelp" id="vmagent">${agentHelp(v)}</dd>` : ""}
+      ${v.running && v.type === "qemu" ? `<div class="agentrows" id="vmagent">${agentHelp(v)}</div>` : ""}
       <dt>Starts at boot</dt><dd>${v.startsAtBoot ? "Yes" : "No"}</dd>
       <dt>Snapshots</dt><dd>${v.snapshots.length || "None"}</dd>
     </dl>
@@ -76,6 +80,20 @@ const TAB = {
       <div class="hwhead"><h3>Disks</h3>${lock ? `<button class="btn" data-diskadd="1">Add a disk</button>` : ""}</div>${v.disks.map(disk).join("") || `<p class="empty">No disks.</p>`}
       ${v.type === "qemu" ? discSection(v) : ""}
       <div class="hwhead"><h3>Network</h3>${lock ? `<button class="btn" data-nicadd="1">Add a network card</button>` : ""}</div>${v.nics.map(nic).join("") || `<p class="empty">Not connected to a network.</p>`}
+      ${
+        v.type === "qemu"
+          ? `<div class="hwhead"><h3>Passed-through devices ${helpAppLink("usb-and-pci-devices")}</h3>${lock ? `<span class="actions"><button class="btn" data-devadd="usb">Add a USB device</button><button class="btn" data-devadd="pci">Add a PCI device</button></span>` : ""}</div>${
+              (v.passthrough ?? [])
+                .map(
+                  (d) =>
+                    `<div class="snap"><div>${esc(d.mapping ?? (d.bus === "usb" ? "USB device" : "PCI device"))}<small>${d.mapping ? `${d.bus === "usb" ? "USB" : "PCI"}, named in Settings` : `${esc(d.raw)}: set straight on the node, so this VM can't move`}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-devremove="${esc(d.slot)}">Remove</button></div>` : ""}</div>`,
+                )
+                .join("") || `<p class="empty">None.</p>`
+            }`
+          : ""
+      }
+      ${v.type === "qemu" ? cloudInitSection(v, lock) : ""}
+      ${v.type === "qemu" && v.bootOrder ? bootSection(v, lock) : ""}
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (
@@ -88,7 +106,7 @@ const TAB = {
         ? v.snapshots
             .map(
               (s) =>
-                `<div class="snap"><div>${esc(s.name)}<small>${esc(s.description ? `${s.description}, ${when(s.takenAt)}` : when(s.takenAt))}</small></div><div class="actions"><button class="btn" data-snaprestore="${esc(s.name)}">Go back to this</button><button class="btn" data-snapdelete="${esc(s.name)}">Delete</button></div></div>`,
+                `<div class="snap"><div>${esc(s.name)}<small>${esc(s.description ? `${s.description}, ${when(s.takenAt)}` : when(s.takenAt))}</small></div><div class="actions"><button class="btn" data-snaprestore="${esc(s.name)}">Go back to this</button><button class="btn" data-snapnote="${esc(s.name)}">Note</button><button class="btn" data-snapdelete="${esc(s.name)}">Delete</button></div></div>`,
             )
             .join("")
         : my.snapSupport?.[v.id] === false
@@ -110,7 +128,12 @@ function drawAgentHelp(v) {
 
 function agentHelp(v) {
   const a = my.addresses?.[v.id];
+  if (a?.known && a.inside) return insideHtml(v, a.inside);
   if (!a || a.known) return "";
+  return `<dd class="agenthelp">${agentSetup(v)}</dd>`;
+}
+
+function agentSetup(v) {
   return `<details class="agentmore"><summary>How to set that up</summary><small>The guest agent is a small program inside the VM that tells Proxmox its address and lets it shut down cleanly. To install it: on Debian or Ubuntu, <code>apt install qemu-guest-agent</code>; on Windows, the guest tools on the virtio-win disc. ${v.agent ? "Its setting is already on here, so once it's installed it should show up within a minute." : `Its setting is off here too. Turning it on takes effect after ${esc(v.name)} is shut down and started again.`}</small>${v.agent ? "" : `<button class="linkbtn" data-agenton="${v.id}">Turn on the guest agent setting</button>`}</details>`;
 }
 
@@ -125,6 +148,43 @@ function snapshotAdvice(v) {
   return `<div class="advice"><div><b>Snapshots aren't available for ${esc(v.name)} yet</b>Its disks are kept in a format that can't be snapshotted. BossMox can convert them where they are, which takes about a minute for every few GB. ${v.running ? "Shut it down first." : ""}</div><button class="btn" data-snapfix="${v.id}" ${v.running ? "disabled" : ""}>Make snapshots work</button></div>`;
 }
 
+/* Boot order (0.3.7): what the VM tries to start from, in order. */
+export const bootWords = (v, slot) => {
+  const d = v.bootOrder.devices.find((x) => x.slot === slot);
+  const what = { disk: "disk", disc: "disc drive", network: "network card (PXE)", device: "passed-through device" }[d?.kind] ?? "device";
+  return `${slot}, ${what}`;
+};
+function bootSection(v, lock) {
+  const b = v.bootOrder;
+  const list = b.order === null ? "Proxmox's old default: the first disk, then a disc, then the network" : b.order.length ? b.order.map((s) => bootWords(v, s)).join(", then ") : "Nothing is ticked";
+  return `<div class="hwhead"><h3>Starts from ${helpAppLink("boot-order")}</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, use Boot menu.</small></div></div>`;
+}
+
+/* Cloud-init (0.3.7): what the VM's cloud-init drive hands the system inside on its next start. */
+const ciAddress = (c) => (c.mode === "dhcp" ? "automatic" : c.mode === "fixed" ? `${c.address}${c.gateway ? ` via ${c.gateway}` : ""}` : "not set");
+function cloudInitSection(v, lock) {
+  const ci = v.cloudinit ?? { drive: null };
+  if (!ci.drive)
+    return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
+  const keys = ci.keys ? ci.keys.split("\n").filter(Boolean).length : 0;
+  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
+    <dl class="plain cilist">
+      <dt>Account</dt><dd>${esc(ci.user || "The image's own default")}${ci.password ? ", password set" : ""}</dd>
+      <dt>SSH keys</dt><dd>${keys ? `${keys} key${keys === 1 ? "" : "s"}` : "None"}</dd>
+      ${ci.cards.map((c) => `<dt>Address, ${esc(c.slot)}</dt><dd>${esc(ciAddress(c))}</dd>`).join("")}
+      <dt>DNS</dt><dd>${esc(ci.dns || "From the node")}${ci.search ? `, search ${esc(ci.search)}` : ""}</dd>
+      <dt>Drive</dt><dd>${esc(ci.drive)}</dd>
+    </dl>
+    <p class="meta">Changes reach the system inside the next time ${esc(v.name)} starts.</p>`;
+}
+
+/* What the guest agent says about the inside of the VM (0.3.7), with what it can do for you. */
+function insideHtml(v, inside) {
+  const disks = inside.disks.map((d) => `${esc(d.mount)}: ${d.usedGb} of ${d.totalGb} GB used`).join("<br>");
+  return `${inside.os ? `<dt>System inside</dt><dd>${esc(inside.os)}</dd>` : ""}${inside.host ? `<dt>Its own name</dt><dd>${esc(inside.host)}</dd>` : ""}${disks ? `<dt>Space inside</dt><dd>${disks}</dd>` : ""}
+    <dt>Guest agent</dt><dd><span class="agentacts">${helpAppLink("guest-agent")}<button class="btn small" data-agentpw="1">Reset a password</button><button class="btn small" data-agenttrim="1">Free unused space</button></span></dd>`;
+}
+
 /* A guest's address, asked for only while its Overview is showing */
 function addressWords(v) {
   const a = my.addresses?.[v.id];
@@ -136,8 +196,11 @@ function addressWords(v) {
 
 export async function loadAddress(v) {
   const got = my.addresses?.[v.id];
-  if (got && Date.now() - got.at < 20000) return;
-  my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, at: Date.now() } };
+  // What the agent says about the inside is asked for only for the VM whose Overview is open (review 0.3.7): the
+  // look-ahead over every running VM asks for addresses alone.
+  const inside = my.sel === v.id && v.type === "qemu" && my.tab === "overview";
+  if (got && Date.now() - got.at < 20000 && (!inside || got.asked || !got.known)) return;
+  my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, inside: got?.inside, asked: inside, at: Date.now() } };
   if (v.type === "qemu" && !v.agent) {
     my.addresses[v.id].known = false;
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
@@ -145,8 +208,10 @@ export async function loadAddress(v) {
     return;
   }
   try {
-    const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}`);
-    my.addresses[v.id] = { list: r.addresses, known: r.known, at: Date.now() };
+    const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}${inside ? "&inside=1" : ""}`);
+    // Read again: another answer may have landed meanwhile.
+    const cur = my.addresses[v.id];
+    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside ?? cur?.inside, asked: inside, at: Date.now() };
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
     if (my.sel === v.id) drawAgentHelp(v);
   } catch {

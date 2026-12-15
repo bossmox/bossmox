@@ -134,6 +134,7 @@ test("run: guests that couldn't come home are named in the node's note, not a pl
   const seen: (Wait | undefined)[] = [];
   const d: RunDeps = {
     stopped: () => null,
+    discsBack: async () => {},
     save: () => seen.push(r.nodes[0]?.wait),
     wait: async () => {},
     notReady: async () => null,

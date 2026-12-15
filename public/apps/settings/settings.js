@@ -1,4 +1,5 @@
 /* The Settings window. */
+import { objectSection } from "../../features/object-list.js";
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { speedField, speedValid } from "../../features/speed-field.js";
@@ -50,6 +51,8 @@ export function drawSettings() {
       .join("")}</div>
     ${alertsSection()}
     ${redundancySection()}
+    ${objectSection("usb-mapping", "USB devices for VMs", "Name a USB device once, with where it's plugged in on each node. Then add it to a VM from the VM's Hardware tab, and the VM can still move between those nodes.")}
+    ${objectSection("pci-mapping", "PCI devices for VMs", "The same for graphics cards and other PCI devices. The node needs IOMMU turned on in its firmware and boot settings.")}
     ${supportSection()}`;
 }
 

@@ -1,14 +1,35 @@
 import { clonesOf, type RawConfig } from "../model.js";
 import { containerForm, CreateError, discDownload, discForm, vmForm, type CreateInput } from "../create.js";
-import { changesForm, SettingsError } from "../guest-settings.js";
-import { addDiskForm, addNicForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
+import { SettingsError, settingsForm } from "../guest-settings.js";
+import { checkField, fieldsOf, SchemaError, type SchemaField } from "../schema-check.js";
+import { PVE_SCHEMA } from "../pve-schema.js";
+import { passwordForm } from "../guest-agent.js";
+import {
+  addCloudInitForm,
+  addDeviceForm,
+  bootOrderForm,
+  addDiskForm,
+  addNicForm,
+  cloudInitForm,
+  removeCloudInitForm,
+  removeDeviceForm,
+  addressForm,
+  growForm,
+  HardwareError,
+  type MoveTarget,
+  moveDiskForm,
+  removeDiskForm,
+  removeNicForm,
+} from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
 import type { Action } from "./action.js";
 import { HttpError } from "../http-error.js";
 
-const POWER = new Set(["start", "shutdown", "reboot", "stop"]);
+const POWER = new Set(["start", "shutdown", "reboot", "stop", "suspend", "resume", "hibernate"]);
+/** Pause, hibernate and resume are for VMs only: Proxmox's container suspend is experimental and failed on the lab (0.3.7). */
+const VM_ONLY = new Set(["suspend", "resume", "hibernate"]);
 const UEFI_WINDOW_MS = 8000;
 const UEFI_GAP_MS = 1200;
 const BIOS_SETTLE_MS = 8000;
@@ -17,11 +38,16 @@ const BIOS_ESC_AFTER_MS = 1500;
 export function guestActions(c: ActionContext): Record<string, Action> {
   const { finishTask, guestPath, keepsFiles, kindOf, loadOverview, ownAddresses, part, snapshotFixFor, snapshotName, withConfig, pve } = c;
   return {
+    // Frame 3 (ADR 0055): the same power action on several guests; the job is followed at /api/several.
+    "several-start": async (_name, who, body) => (await c.several.start(who, body.what, body.guests, body.confirm)) as unknown as Record<string, unknown>,
     "guest-power": (name, who, body) => {
       const { id, path } = guestPath(name, body);
       const power = text(body.power, 16);
       if (!POWER.has(power)) throw new HttpError(400, "That request isn't valid.");
       if (body.confirm !== id) throw new HttpError(400, "That wasn't confirmed.");
+      if (VM_ONLY.has(power) && body.type !== "qemu") throw new HttpError(400, "Only VMs can be paused or hibernated.");
+      // Hibernate is Proxmox's suspend to disk: memory goes to storage, the VM powers off, and Start resumes it.
+      if (power === "hibernate") return pve.post<string>(`${path}/status/suspend`, who, { todisk: "1" });
       // Force off has to win over a shutdown that's stuck waiting for the guest.
       return pve.post<string>(`${path}/status/${power}`, who, power === "stop" ? { "overrule-shutdown": "1" } : {});
     },
@@ -75,6 +101,37 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       if (body.confirm !== "restore") throw new HttpError(400, "That wasn't confirmed.");
       return pve.post<string>(`${path}/snapshot/${snap}/rollback`, who, body.start === true ? { start: "1" } : {});
     },
+    // Snapshot notes (0.3.7). An empty note clears it. Checked against Proxmox's schema, so an over-long note is refused, not dropped.
+    "snapshot-notes": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      const type = kindOf(body);
+      const snap = snapshotName(body);
+      const raw = body.description ?? "";
+      if (typeof raw !== "string") throw new HttpError(400, "That request isn't valid.");
+      let description = "";
+      try {
+        if (raw.trim()) description = checkField(fieldsOf(PVE_SCHEMA, `PUT /nodes/{node}/${type}/{vmid}/snapshot/{snapname}/config`).description as SchemaField, raw.trim(), "The note");
+      } catch (err) {
+        if (err instanceof SchemaError) throw new HttpError(400, err.message);
+        throw err;
+      }
+      await pve.put<null>(`${path}/snapshot/${snap}/config`, who, { description });
+      return null;
+    },
+    // Guest agent (0.3.7): VMs only. Proxmox checks the person's own rights for the agent. The password is never logged.
+    "guest-password": async (name, who, body) => {
+      const { id, path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only a VM's guest agent can reset a password.");
+      const { username, password } = passwordForm(body, id);
+      await pve.post<unknown>(`${path}/agent/set-user-password`, who, { username, password, crypted: "0" });
+      return null;
+    },
+    "guest-trim": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      await pve.post<unknown>(`${path}/agent/fstrim`, who, {});
+      return null;
+    },
     "snapshot-delete": (name, who, body) => {
       const { path } = guestPath(name, body);
       const snap = snapshotName(body);
@@ -108,13 +165,17 @@ export function guestActions(c: ActionContext): Record<string, Action> {
     },
     "guest-settings": async (name, who, body) => {
       const { path } = guestPath(name, body);
-      if (typeof body.changes !== "object" || body.changes === null || Array.isArray(body.changes)) throw new HttpError(400, "That request isn't valid.");
+      const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+      const changes = body.changes ?? {};
+      const advanced = body.advanced ?? {};
+      if (!isObject(changes) || !isObject(advanced)) throw new HttpError(400, "That request isn't valid.");
+      const kind = kindOf(body);
       const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config`, who.ticket), pve.get<{ status?: string }>(`${path}/status/current`, who.ticket)]);
       try {
-        await pve.put<null>(`${path}/config`, who, changesForm(kindOf(body), config, body.changes as Record<string, unknown>, status.status === "running"));
+        await pve.put<null>(`${path}/config`, who, settingsForm(kind, config, changes, advanced, status.status === "running"));
         return null;
       } catch (err) {
-        if (err instanceof SettingsError) throw new HttpError(400, err.message);
+        if (err instanceof SettingsError || err instanceof SchemaError) throw new HttpError(400, err.message);
         throw err;
       }
     },
@@ -127,6 +188,8 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       const { id, path } = guestPath(name, { ...body, type: "qemu" });
       if (body.confirm !== id) throw new HttpError(400, "That wasn't confirmed.");
       const [current, config] = await Promise.all([pve.get<{ status?: string }>(`${path}/status/current`, who.ticket), pve.get<RawConfig>(`${path}/config`, who.ticket)]);
+      // A hibernated VM resumes when started: there's no firmware to reach, and the keys would go to its system.
+      if ((config as Record<string, unknown>).lock === "suspended") throw new HttpError(409, "This VM is hibernated: starting it resumes it, so there's no boot menu. Force it off first.");
       const uefi = config.bios === "ovmf";
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
       const reset = () => pve.post<string | null>(`${path}/status/reset`, who);
@@ -245,6 +308,50 @@ export function guestActions(c: ActionContext): Record<string, Action> {
         throw err;
       }
       return pve.post<string>(`${path}/${type === "qemu" ? "move_disk" : "move_volume"}`, who, form);
+    },
+    // Passthrough by cluster mapping (0.3.7): VMs only; Proxmox checks Mapping.Use on the mapping.
+    "device-add": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs take passed-through devices here.");
+      const form = await withConfig(path, who, (c) => addDeviceForm(c, text(body.bus, 4), text(body.mapping, 40)));
+      await pve.put<null>(`${path}/config`, who, form);
+      return null;
+    },
+    "device-remove": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      const form = await withConfig(path, who, (c) => removeDeviceForm(c, text(body.slot, 12), body.confirm));
+      await pve.put<null>(`${path}/config`, who, form);
+      return null;
+    },
+    // Cloud-init (0.3.7): VMs only. After a change the drive is rebuilt, so the next start reads the new setup.
+    "cloudinit-set": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs use cloud-init.");
+      const changes = body.changes && typeof body.changes === "object" && !Array.isArray(body.changes) ? (body.changes as Record<string, unknown>) : {};
+      const form = await withConfig(path, who, (c) => cloudInitForm(c, changes));
+      await pve.put<null>(`${path}/config`, who, form);
+      await pve.put<null>(`${path}/cloudinit`, who, {});
+      return null;
+    },
+    "cloudinit-add": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Only VMs use cloud-init.");
+      const form = await withConfig(path, who, (c) => addCloudInitForm(c, text(body.storage, 64)));
+      return pve.put<string | null>(`${path}/config`, who, form);
+    },
+    "cloudinit-remove": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "That request isn't valid.");
+      const form = await withConfig(path, who, (c) => removeCloudInitForm(c, body.confirm));
+      return pve.put<string | null>(`${path}/config`, who, form);
+    },
+    "boot-order": async (name, who, body) => {
+      const { path } = guestPath(name, body);
+      if (kindOf(body) !== "qemu") throw new HttpError(400, "Containers don't have a boot order.");
+      const form = await withConfig(path, who, (c) => bootOrderForm(c, body.order));
+      await pve.put<null>(`${path}/config`, who, form);
+      return null;
     },
     "nic-add": async (name, who, body) => {
       const { path } = guestPath(name, body);

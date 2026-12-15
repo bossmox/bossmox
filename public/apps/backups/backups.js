@@ -150,6 +150,7 @@ export async function askBackupRestore(volid) {
     if (!plan.storages.length) return noPlaceFor("Nowhere to restore to", x.node, x.type === "lxc" ? "rootdir" : "images");
     my.bkPlan = { x, plan };
     dialog(`<h3>Restore ${esc(x.group.name)}?</h3><p>From ${esc(when(x.takenAt))}, on ${esc(x.node)}. A copy sits alongside the original, switched off, and nothing is lost.</p>
+      ${x.group.exists ? `<p class="meta">The copy gets new network cards but the same IP settings. If ${esc(x.group.name)} has a fixed address, give the copy its own before starting both: ${x.type === "lxc" ? "Change address" : "its cloud-init setup, or inside the system"}, on its Hardware tab.</p>` : ""}
       <label class="field restartname"><span>Put its disks on</span><select id="bkdisk">${plan.storages.map((s) => poolOption(x.node, s)).join("")}</select></label>
       <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button>${x.group.exists ? `<button class="btn" data-bkreplace="1">Replace the original</button>` : ""}<button class="btn primary" data-bkcopy="1">${x.group.exists ? "Restore as a copy" : "Restore"}</button></div>`);
   } catch (err) {

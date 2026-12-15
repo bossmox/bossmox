@@ -53,6 +53,7 @@ function deps(r: Run, over: Partial<RunDeps> = {}) {
   const log: string[] = [];
   const d: RunDeps = {
     stopped: () => null,
+    discsBack: async () => {},
     save: () => {},
     wait: async () => {},
     notReady: async () => null,

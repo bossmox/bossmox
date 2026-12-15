@@ -18,6 +18,9 @@ function fake(opts: Partial<RunDeps> & { stopAfter?: string; at?: Run } = {}) {
   };
   const deps: RunDeps = {
     stopped: () => stop,
+    discsBack: async (n, v) => {
+      note(`discsBack ${n} ${v.name}`);
+    },
     save: () => {},
     wait: async () => {},
     notReady: async (n) => {
@@ -76,6 +79,59 @@ test("a node: shut down what was chosen, move the rest, install, restart, start,
     r.nodes[0]?.vms.map((v) => v.state),
     ["home", "started", "home"],
   );
+});
+
+test("discs taken out for the move go back once the VM is home; one that couldn't is named in the node's note", async () => {
+  const disc = { slot: "ide2", value: "local:iso/virtio-win.iso,media=cdrom" };
+  const r = run([
+    node("n1", [
+      { ...vm(1, "web"), discs: [disc] },
+      { ...vm(3, "db"), discs: [disc] },
+    ]),
+  ]);
+  const { deps, log } = fake({
+    at: r,
+    moveHome: async () => ({ 3: { on: "n2", why: "its home had no room" } }),
+  });
+  await drive(r, deps);
+  assert.ok(log.includes("discsBack n1 web"));
+  assert.ok(!log.some((l) => l.includes("discsBack n1 db")), "db isn't home, so its disc on n1's storage can't go in");
+  assert.equal(r.nodes[0]?.vms[0]?.discs, undefined);
+  assert.match(r.nodes[0]?.note ?? "", /discs taken out for the move are still out: db \(ide2\)/);
+});
+
+test("a run that fails part way puts back the discs of VMs still on their node, and names the ones still out", async () => {
+  const disc = { slot: "ide2", value: "local:iso/virtio-win.iso,media=cdrom" };
+  const r = run([node("n1", [{ ...vm(1, "web"), discs: [disc] }]), node("n2", [{ ...vm(4, "files"), discs: [disc] }])]);
+  const { deps, log } = fake({
+    at: r,
+    install: async () => {
+      throw new Error("apt failed");
+    },
+  });
+  await drive(r, deps);
+  // files never left n2: its disc goes back. web was moved off n1 before the install failed: its drive stays empty.
+  assert.ok(log.includes("discsBack n2 files"));
+  assert.ok(!log.includes("discsBack n1 web"));
+  assert.equal(r.nodes[1]?.vms[0]?.discs, undefined);
+  assert.match(r.error ?? "", /apt failed.*discs taken out for the move are still out: web \(ide2\)/);
+});
+
+test("a node that finished isn't gone over again when a later node fails; a VM whose move failed gets its disc back", async () => {
+  const disc = { slot: "ide2", value: "local:iso/virtio-win.iso,media=cdrom" };
+  const r = run([node("n1", [{ ...vm(3, "db"), discs: [disc] }]), node("n2", [{ ...vm(4, "files"), discs: [disc] }])]);
+  const { deps, log } = fake({
+    at: r,
+    // db can't come home to n1: its disc stays out and n1's note says so.
+    moveHome: async (n): Promise<Record<number, { on: string; why: string }>> => (n === "n1" ? { 3: { on: "n3", why: "no room" } } : {}),
+    // files can't leave n2: the run fails there with files still at home.
+    moveOff: async (n, ids) => (n === "n2" ? { went: {}, error: "no node has room" } : { went: Object.fromEntries(ids.map((id) => [id, "n3"])), error: null }),
+  });
+  await drive(r, deps);
+  assert.equal(log.filter((l) => l === "discsBack n1 db").length, 0, "db isn't home; n1 is finished and isn't gone over again");
+  assert.ok(log.includes("discsBack n2 files"), "files never left n2");
+  assert.doesNotMatch(r.error ?? "", /db/);
+  assert.match(r.nodes[0]?.note ?? "", /still out: db/);
 });
 
 test("no kernel means no restart and nothing moves", async () => {

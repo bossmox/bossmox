@@ -20,6 +20,7 @@ import { canChangeCluster, preferencesPath, readPreferences, type Preferences } 
 import { listOwnedBySettings, settingsPath, updateSettings } from "./settings.js";
 import { createAddNode } from "./add-node.js";
 import { createRemoveNode, keepLostIn, readRemoveRecord } from "./remove-node.js";
+import { createSeveral } from "./several.js";
 import { createShutdownAll, readShutdownRecord } from "./shutdown-all.js";
 import { writeJsonAtomic } from "./json-file.js";
 import { call as pinnedCall, probe, tlsTarget } from "./pinned.js";
@@ -44,6 +45,7 @@ import { NODE_NAME, STORAGE, SNAPSHOT_NAME, text } from "./checks.js";
 import type { Action } from "./actions/action.js";
 import { clusterActions } from "./actions/cluster.js";
 import { guestActions } from "./actions/guests.js";
+import { objectActions } from "./actions/objects.js";
 import { storageActions } from "./actions/storage.js";
 import { backupActions } from "./actions/backups.js";
 import { createAlerts } from "./alerts.js";
@@ -135,13 +137,16 @@ sessions.isBusy = (session) =>
   // Add, Remove and Shut down everything keep working with the page closed (review 0.3.4 G M3).
   session === addNode.session() ||
   session === removeNode.session() ||
-  session === shutdownAll.session();
+  session === shutdownAll.session() ||
+  // Several at once keeps going with the page closed too (review 0.3.7).
+  session === several.session();
 /**
  * Add, Remove or Shut down everything going, in words, or null. Every other action that changes the cluster refuses
  * while one is (R5 both ways, review 0.3.4 S M2); those three check the others themselves.
  */
 function clusterChanging(): string | null {
-  return addNode.running() ?? removeNode.running() ?? shutdownAll.running();
+  // Several at once is in here too, so a run or Shut down everything can't start part way through it (review 0.3.7).
+  return addNode.running() ?? removeNode.running() ?? shutdownAll.running() ?? several.running();
 }
 setInterval(() => void sessions.tick().catch((err: Error) => console.error("Session check failed:", err.message)), 60 * 1000).unref();
 const secureCookie = Boolean(config.tls) || config.behindProxy;
@@ -313,6 +318,22 @@ function overview(session: Session): Promise<Loaded> {
   value.catch(() => cache.delete(session));
   return value;
 }
+
+/** Frame 3 (ADR 0055): one power action on several guests. Reads the guests fresh, not from the page's cache. */
+const several = createSeveral({
+  guests: async (session) => (await loadOverview(session.ticket)).vms.map((v) => ({ ...v, type: v.type === "lxc" ? ("lxc" as const) : ("qemu" as const), startOrder: v.settings?.startOrder ?? null })),
+  post: (path, who, form) => pve.post<string>(path, who, form),
+  finishTask: (node, upid, who, seconds) => finishTask(node, upid, who, seconds),
+  // Not while a node is being upgraded either: it is about to restart under the guests (review 0.3.7 fixes).
+  busy: () => {
+    const node = nodeUpgrade.running();
+    if (node) return `${node} is being upgraded.`;
+    if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
+    if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
+    return jobs.busy() ?? clusterChanging();
+  },
+  now: () => Date.now(),
+});
 
 export type { RawStorage } from "./loads/guests.js";
 
@@ -575,7 +596,7 @@ const addNode = createAddNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return removeNode.running() ?? shutdownAll.running();
+    return removeNode.running() ?? shutdownAll.running() ?? several.running();
   },
   nodeList: () => ({ urls: config.pveUrls, tlsName: config.pveTlsName }),
   addToList: (url) => {
@@ -610,7 +631,7 @@ const removeNode = createRemoveNode({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running() ?? shutdownAll.running();
+    return addNode.running() ?? shutdownAll.running() ?? several.running();
   },
   nodeList: () => ({ urls: config.pveUrls }),
   dropFromList: (host) => {
@@ -642,7 +663,7 @@ const shutdownAll = createShutdownAll({
     if (node) return `${node} is being upgraded.`;
     if (upgradeSources.busy()) return "BossMox is changing a node's update sources.";
     if (heartbeat.job()?.running) return "BossMox is adding a backup heartbeat link.";
-    return addNode.running() ?? removeNode.running();
+    return addNode.running() ?? removeNode.running() ?? several.running();
   },
   restoreHeld: () => removeNode.holdsHa(),
   macs: ownMacs,
@@ -660,6 +681,7 @@ const shutdownAll = createShutdownAll({
 const actionContext = {
   pve,
   jobs,
+  several,
   clusterChanging,
   addNode,
   removeNode,
@@ -718,7 +740,13 @@ const actionContext = {
 export type ActionContext = typeof actionContext;
 
 /** Everything BossMox can change on Proxmox is listed in src/actions. There is no general pass-through. */
-const ACTIONS: Record<string, Action> = { ...clusterActions(actionContext), ...guestActions(actionContext), ...storageActions(actionContext), ...backupActions(actionContext) };
+const ACTIONS: Record<string, Action> = {
+  ...clusterActions(actionContext),
+  ...guestActions(actionContext),
+  ...storageActions(actionContext),
+  ...backupActions(actionContext),
+  ...objectActions(actionContext),
+};
 
 async function openNodeTerminal(res: http.ServerResponse, name: string, session: Session, form: Record<string, string>) {
   const proxy = await pve.post<TermProxy>(`/nodes/${encodeURIComponent(name)}/termproxy`, session, form);
@@ -801,6 +829,20 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       node: action === "run-start" ? text(body.only, 64) || (body.kind === "shutdown" ? name : "cluster") : name,
       ...runDetail,
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
+      // Which mapping, and which device on a VM (review 0.3.7): the request's own values, already checked by the action.
+      ...(action.startsWith("object-")
+        ? {
+            kind: text(body.kind, 24),
+            // An add takes its name from values, the only place the action reads it; a top-level id there is ignored.
+            id: action === "object-add" ? (body.values && typeof body.values === "object" ? text((body.values as Record<string, unknown>).id, 64) : "") : text(body.id, 64),
+          }
+        : {}),
+      ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
+      ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),
+      // Whose password was reset, never the password.
+      ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
+      // Several at once names what and which guests (ADR 0055).
+      ...(action === "several-start" && Array.isArray(body.guests) ? { what: text(body.what, 16), guests: body.guests.slice(0, 200).map(Number).join(",") } : {}),
     });
     return json(res, 200, { task });
   } catch (err) {
@@ -964,6 +1006,7 @@ async function handlePost(req: http.IncomingMessage, res: http.ServerResponse, r
 
 /** What the GET routes get from the server (review #61). */
 const routeContext = {
+  several,
   addNode,
   removeNode,
   shutdownAll,

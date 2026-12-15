@@ -1317,6 +1317,19 @@ export function createJobs(ctx: JobsContext) {
         }
         return away;
       },
+      discsBack: async (node, vm) => {
+        const path = `/nodes/${enc(node)}/qemu/${vm.id}`;
+        const live = await pve.get<RawConfig>(`${path}/config?current=1`, t());
+        let put = 0;
+        for (const d of vm.discs ?? []) {
+          // Only into a drive that's still there and empty: anything put in since was someone's choice.
+          if (!/^none(,|$)/.test(String(live[d.slot] ?? ""))) continue;
+          await pve.put<null>(`${path}/config`, session, { [d.slot]: d.value });
+          put++;
+        }
+        // Only a disc really put back is audited.
+        if (put) ctx.audit("disc-back", session.username, "run", { node, guest: vm.id });
+      },
       moveHome: async (node, ids) => {
         const notes = new Map<number, string>();
         // HA kept the node past BossMox's wait for it (ADR 0051): nothing can move onto it, so nothing is tried.
@@ -1439,27 +1452,57 @@ export function createJobs(ctx: JobsContext) {
       }
       // Every check passed. Only now do the chosen discs come out, each read back before the next (R4, ADR 0045, A3).
       const ejected: string[] = [];
-      for (const n of plan.nodes)
-        for (const v of n.vms.filter((x) => eject.includes(x.id) && x.type === "qemu")) {
-          const path = `/nodes/${enc(n.name)}/qemu/${v.id}`;
-          const [live, pending] = await Promise.all([
-            pve.get<RawConfig>(`${path}/config?current=1`, session.ticket),
-            pve.get<RawPending[]>(`${path}/pending`, session.ticket).catch((): RawPending[] => []),
-          ]);
-          const { slots } = asEjected(live);
-          const waiting = pendingDiscs(pending).filter((s) => !slots.includes(s));
-          for (const slot of slots) await pve.put<null>(`${path}/config`, session, discForm("", live, slot));
-          // A disc only in a waiting change (a drive added while it runs) is dropped from that change.
-          for (const slot of waiting) await pve.put<null>(`${path}/config`, session, { revert: slot });
-          if (slots.length || waiting.length) {
-            ctx.audit("eject", session.username, "run", { node: n.name, guest: v.id });
-            ejected.push(v.name);
+      // What each drive held, so the run can put it back once the VM is home (0.3.7).
+      const discsOf = new Map<number, { slot: string; value: string }[]>();
+      const homeOf = new Map<number, { node: string; name: string }>();
+      try {
+        for (const n of plan.nodes)
+          for (const v of n.vms.filter((x) => eject.includes(x.id) && x.type === "qemu")) {
+            const path = `/nodes/${enc(n.name)}/qemu/${v.id}`;
+            const [live, pending] = await Promise.all([
+              pve.get<RawConfig>(`${path}/config?current=1`, session.ticket),
+              pve.get<RawPending[]>(`${path}/pending`, session.ticket).catch((): RawPending[] => []),
+            ]);
+            const { slots } = asEjected(live);
+            const waiting = pendingDiscs(pending).filter((s) => !slots.includes(s));
+            for (const slot of slots) {
+              await pve.put<null>(`${path}/config`, session, discForm("", live, slot));
+              discsOf.set(v.id, [...(discsOf.get(v.id) ?? []), { slot, value: String(live[slot]) }]);
+              homeOf.set(v.id, { node: n.name, name: v.name });
+            }
+            // A disc only in a waiting change (a drive added while it runs) is dropped from that change.
+            for (const slot of waiting) await pve.put<null>(`${path}/config`, session, { revert: slot });
+            if (slots.length || waiting.length) {
+              ctx.audit("eject", session.username, "run", { node: n.name, guest: v.id });
+              ejected.push(v.name);
+            }
+            // Proxmox's own move check, with nothing assumed: what it lists is what a move would refuse.
+            const after = await pve.get<RawPrecondition>(`${path}/migrate`, session.ticket).catch(() => null);
+            const left = after ? discsStillIn(v.name, after) : `BossMox couldn't read ${v.name}'s drives back after ejecting, so it didn't start.`;
+            if (left) throw new HttpError(400, `${left} Nothing was moved.`);
           }
-          // Proxmox's own move check, with nothing assumed: what it lists is what a move would refuse.
-          const after = await pve.get<RawPrecondition>(`${path}/migrate`, session.ticket).catch(() => null);
-          const left = after ? discsStillIn(v.name, after) : `BossMox couldn't read ${v.name}'s drives back after ejecting, so it didn't start.`;
-          if (left) throw new HttpError(400, `${left}${ejected.length ? ` Discs already taken out: ${ejected.join(", ")}.` : ""} Nothing was moved.`);
+      } catch (err) {
+        // The run never started: every disc already taken out goes back in, and the message says how that went.
+        const back: string[] = [];
+        const out: string[] = [];
+        for (const [id, discs] of discsOf) {
+          const { node, name } = homeOf.get(id) ?? { node: "", name: String(id) };
+          try {
+            for (const d of discs) await pve.put<null>(`/nodes/${enc(node)}/qemu/${id}/config`, session, { [d.slot]: d.value });
+            back.push(name);
+            ctx.audit("disc-back", session.username, "run", { node, guest: id });
+          } catch {
+            out.push(name);
+          }
         }
+        const words = `${back.length ? ` The discs taken out were put back (${back.join(", ")}).` : ""}${out.length ? ` These still have their disc out: ${out.join(", ")}; Change disc on the VM's Hardware tab puts it back.` : ""}`;
+        if (err instanceof HttpError) throw new HttpError(err.status, `${err.message}${words}`);
+        if (!words) throw err;
+        // Proxmox's own status and reason stay (a 401 still ends the session, a 403 still says so).
+        if (err instanceof PveError) throw new PveError(err.status, err.message, `${err.reason ?? err.message} Nothing was moved.${words}`);
+        throw new HttpError(502, `${err instanceof Error ? err.message : "Proxmox didn't answer."} Nothing was moved.${words}`);
+      }
+      for (const n of nodes) for (const v of n.vms) if (discsOf.has(v.id)) v.discs = discsOf.get(v.id);
       currentRun = {
         id: `run:${Date.now()}`,
         kind,

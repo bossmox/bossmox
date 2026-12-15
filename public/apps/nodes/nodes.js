@@ -14,6 +14,7 @@ import { onClick } from "../../core/events.js";
 import { isOpen, openWin, registerApp, show } from "../../core/windows.js";
 import { onAhead } from "../../core/ahead.js";
 import { listen, onSignOut } from "../../core/bus.js";
+import { askSeveral, SEVERAL_WORDS } from "../../features/several.js";
 
 /** What this module remembers while the page is open. */
 const my = { detail: null, detailError: "", details: {}, server: null, serverTab: "overview" };
@@ -231,7 +232,7 @@ export function renderServerDetail() {
   box.innerHTML = `
     <div class="head"><div><h2>${esc(my.server)}</h2>
       <div class="state"><span class="dot ${node?.online ? "running" : "warn"}"></span>${node?.online ? "Online" : "Offline"}${d?.summary ? `, running for ${esc(d.summary.uptime)}` : ""}</div></div>
-      <div class="actions"><button class="btn" data-nodeconsole="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn danger" data-restartserver="${esc(my.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${knownMoves()?.down?.[my.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(my.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(my.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}${node && !node.online ? `<button class="btn danger" data-rmnode="${esc(my.server)}">Remove from the cluster</button>` : ""}</div></div>
+      <div class="actions"><button class="btn" data-nodeconsole="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Console</button><button class="btn" data-emptynode="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Empty this node</button><button class="btn" data-nodeguests="${esc(my.server)}" ${node?.online ? "" : "disabled"}>All its guests</button><button class="btn danger" data-restartserver="${esc(my.server)}">Restart</button><button class="btn danger" data-shutdownserver="${esc(my.server)}" ${node?.online ? "" : "disabled"}>Shut down</button>${knownMoves()?.down?.[my.server]?.why === "maintenance" ? `<button class="btn" data-maint="off:${esc(my.server)}">End maintenance</button>` : `<button class="btn" data-maint="on:${esc(my.server)}" ${node?.online ? "" : "disabled"}>Maintenance</button>`}${node && !node.online ? `<button class="btn danger" data-rmnode="${esc(my.server)}">Remove from the cluster</button>` : ""}</div></div>
     ${downLine(my.server)}${leftOffLine(my.server)}
     <div class="tabs" role="tablist">${[
       ["overview", "Overview"],
@@ -247,6 +248,25 @@ export function renderServerDetail() {
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
+/* All of one node's guests at once (ADR 0055), in their start order. */
+onClick("nodeguests", (d) => {
+  const guests = (cluster()?.vms ?? []).filter((v) => v.node === d.nodeguests && !v.template);
+  if (!guests.length) return dialog(`<h3>No guests on ${esc(d.nodeguests)}</h3><p>There's nothing on this node to start or stop.</p>${closeRow}`);
+  dialog(`<h3>${guests.length === 1 ? "The 1 guest" : `All ${guests.length} guests`} on ${esc(d.nodeguests)}</h3><p>Pick what to do with every one of them. They go in their start order, and each is listed as it's done.</p>
+    <div class="pickacts">${Object.entries(SEVERAL_WORDS)
+      .map(([k, w]) => `<button class="btn" data-nodeguestsdo="${k}:${esc(d.nodeguests)}">${w.verb} all</button>`)
+      .join("")}</div>${closeRow}`);
+});
+onClick("nodeguestsdo", (d) => {
+  const at = d.nodeguestsdo.indexOf(":");
+  const what = d.nodeguestsdo.slice(0, at);
+  const node = d.nodeguestsdo.slice(at + 1);
+  askSeveral(
+    what,
+    (cluster()?.vms ?? []).filter((v) => v.node === node && !v.template),
+    node,
+  );
+});
 onClick("server", (d) => {
   if (d.server) {
     openWin("monitor");

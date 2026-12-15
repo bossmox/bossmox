@@ -24,6 +24,8 @@ export interface RunVm {
   elsewhere?: boolean;
   /** Its own HA rule prefers this node: HA moves it at the restart and brings it back after, not BossMox (0.3.6 patch 3). */
   byHa?: true;
+  /** Discs taken out so it could move, put back once it's home (0.3.7, ADR 0026's later item). */
+  discs?: { slot: string; value: string }[];
 }
 export interface RunNode {
   name: string;
@@ -195,6 +197,8 @@ export interface UpgradeResult {
 /** What a run needs from Proxmox and the move job, passed in so the run is tested without either. */
 export interface RunDeps {
   stopped(): string | null;
+  /** Puts a VM's ejected discs back in their drives, each only where the drive is still empty. */
+  discsBack(node: string, vm: RunVm): Promise<void>;
   save(run: Run): void;
   wait(ms: number): Promise<void>;
   /** Why the cluster or this node isn't ready right now, or null. */
@@ -503,6 +507,17 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
             });
           }
         }
+        // Discs taken out for the move go back once the VM is home; one not home keeps its drive empty, and says so.
+        for (const vm of node.vms.filter((v) => v.discs?.length && (v.state === "home" || v.state === "started" || v.state === "waiting"))) {
+          try {
+            await deps.discsBack(node.name, vm);
+            delete vm.discs;
+          } catch (err) {
+            // Added to what the VM's line already says, not in place of it.
+            vm.note = [vm.note, `its disc wasn't put back: ${plain(err)}`].filter(Boolean).join("; ");
+          }
+          deps.save(run);
+        }
         node.phase = "done";
         if (node.restartLater) {
           node.note = `Installed. ${node.name} needs a restart to finish, and BossMox runs on it with no other node to move to, so the restart is yours to start: BossMox goes away for about two minutes and comes back by itself.`;
@@ -514,8 +529,10 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         const stayed = node.vms.filter((v) => v.state === "stayed" && !v.elsewhere && !v.byHa).map((v) => v.name);
         // HA brings its own back; Move everything back doesn't know about them (review L5).
         const haAway = node.vms.filter((v) => v.state === "stayed" && v.byHa).map((v) => v.name);
+        const discsOut = node.vms.filter((v) => v.discs?.length).map((v) => `${v.name} (${(v.discs ?? []).map((d) => d.slot).join(", ")})`);
         const missing = [
           failed.length ? `not everything started: ${failed.join(", ")}.` : "",
+          discsOut.length ? `the discs taken out for the move are still out: ${discsOut.join(", ")}. Change disc on the VM's Hardware tab puts one back.` : "",
           stayed.length ? `not home yet: ${stayed.join(", ")}. Move everything back on ${node.name}'s Overview brings ${stayed.length === 1 ? "it" : "them"} home.` : "",
           haAway.length
             ? `HA hasn't brought ${haAway.join(", ")} back yet. Its HA rule brings ${haAway.length === 1 ? "it" : "them"} home by itself; Proxmox's HA status shows where ${haAway.length === 1 ? "it is" : "they are"}.`
@@ -567,6 +584,27 @@ export async function drive(run: Run, deps: RunDeps): Promise<void> {
         deps.save(run);
         break;
       }
+    }
+    // A run that stopped or failed: discs taken out on nodes it didn't finish go back into the VMs still on their own
+    // node, and the run's message lists any still out (review 0.3.7). A finished node already did this above.
+    if (run.error) {
+      const stillOut: string[] = [];
+      for (const node of run.nodes.filter((n) => n.phase !== "done"))
+        for (const vm of node.vms.filter((v) => v.discs?.length)) {
+          if (vm.state === "waiting" || vm.state === "home" || vm.state === "started" || vm.state === "off" || (vm.state === "failed" && !vm.on)) {
+            try {
+              await deps.discsBack(node.name, vm);
+              delete vm.discs;
+              deps.save(run);
+              continue;
+            } catch (err) {
+              vm.note = [vm.note, `its disc wasn't put back: ${plain(err)}`].filter(Boolean).join("; ");
+            }
+          }
+          stillOut.push(`${vm.name} (${(vm.discs ?? []).map((d) => d.slot).join(", ")})`);
+        }
+      if (stillOut.length) run.error += ` The discs taken out for the move are still out: ${stillOut.join(", ")}. Change disc on the VM's Hardware tab puts one back.`;
+      deps.save(run);
     }
   } finally {
     run.running = false;

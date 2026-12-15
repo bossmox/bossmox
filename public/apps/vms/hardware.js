@@ -6,9 +6,10 @@ import { runAction } from "../../core/tasks.js";
 import { cluster, refresh } from "../../core/live.js";
 import { bridgeOptions, guestBody, planFor, poolOption, storageOptions } from "../../features/forms.js";
 import { selected } from "./list.js";
-import { renderDetail } from "./detail.js";
+import { bootWords, renderDetail } from "./detail.js";
 
 import { NEXT, onChange, onClick } from "../../core/events.js";
+import { signal } from "../../core/api.js";
 import { my } from "./state.js";
 
 export const after = () => refresh().then(renderDetail);
@@ -169,6 +170,40 @@ export function askRemoveNic(slot) {
   );
 }
 
+/* Passed-through devices (0.3.7): by the cluster's mappings, so the VM can still move between nodes that have them. */
+export async function askDevice(bus) {
+  const v = selected();
+  const word = bus === "usb" ? "USB" : "PCI";
+  let items = [];
+  try {
+    items = (await signal(`api/objects?kind=${bus}-mapping`)).items;
+  } catch (err) {
+    return failDialog(`Couldn't read the ${word} devices`, err);
+  }
+  const usable = items.filter((m) => (m.map ?? []).some((e) => e.node === v.node));
+  if (!items.length)
+    return dialog(`<h3>No ${word} devices named yet</h3><p>Name the device once in Settings, under ${word} devices for VMs, with where it's plugged in on each node. Then add it here.</p>${closeRow}`);
+  dialog(`<h3>Add a ${word} device to ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Device</span><select id="devmap">${items
+      .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}${m.description ? `: ${esc(m.description)}` : ""}${usable.includes(m) ? "" : ` (not on ${esc(v.node)})`}</option>`)
+      .join("")}</select></label>
+    <p class="meta">${v.running ? `${esc(v.name)} is running: ${bus === "usb" ? "a USB device usually appears at once" : "a PCI device appears after it's shut down and started"}. ` : ""}A VM with a device only moves to nodes that have the same device mapped.${bus === "pci" ? " PCI devices also stop live moves." : ""}</p>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-devaddgo="${bus}" data-forguest="${v.id}">Add device</button></div>`);
+}
+
+export function askRemoveDevice(slot) {
+  const v = selected();
+  const d = v.passthrough.find((x) => x.slot === slot);
+  if (!d) return;
+  confirmAction(
+    `Remove ${d.mapping ?? slot} from ${v.name}?`,
+    `The device stays plugged into the node and named in Settings; ${v.name} just stops using it${v.running ? " (for a PCI device, once it's shut down and started)" : ""}.`,
+    "Remove device",
+    () => runAction("device-remove", v.node, `Removing ${d.mapping ?? slot} from ${v.name}`, { ...guestBody(v), slot, confirm: d.raw }, after),
+    true,
+  );
+}
+
 export async function askClone(id) {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
@@ -242,3 +277,186 @@ onClick("templatego", (d, t) => {
     return makeTemplate(+d.templatego);
   }
 });
+onClick("devadd", (d) => askDevice(d.devadd));
+/**
+ * The VM a dialog was drawn for, if it's still the one selected. A dialog's button carries its VM's ID, so a change of
+ * selection behind it can't send the dialog's values to another VM (review 0.3.7).
+ */
+function guestFor(d) {
+  const v = selected();
+  if (v && String(v.id) === d.forguest) return v;
+  dialog(`<h3>That VM isn't selected any more</h3><p>Nothing was changed. Select it again, then try once more.</p>${closeRow}`);
+  return null;
+}
+
+onClick("devaddgo", (d) => {
+  const v = guestFor(d);
+  if (!v) return;
+  const mapping = $("#devmap")?.value;
+  if (mapping) runAction("device-add", v.node, `Adding ${mapping} to ${v.name}`, { ...guestBody(v), bus: d.devaddgo, mapping }, after);
+});
+onClick("devremove", (d) => askRemoveDevice(d.devremove));
+
+/* Guest agent (0.3.7): reset a password inside the VM, and hand unused disk space back to the storage. */
+function askAgentPassword() {
+  const v = selected();
+  dialog(`<h3>Reset a password inside ${esc(v.name)}</h3><p>The guest agent sets it for an account that already exists in ${esc(v.name)}, such as root or Administrator. Nobody needs to be signed in.</p><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Account</span><input id="agentuser" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>New password</span><input id="agentpw1" type="password" autocomplete="new-password"></label>
+    <label class="field"><span>The same password again</span><input id="agentpw2" type="password" autocomplete="new-password"></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-agentpwgo="1" data-forguest="${v.id}">Reset password</button></div>`);
+  $("#agentuser").focus();
+}
+
+function agentPassword(d) {
+  const v = guestFor(d);
+  if (!v) return;
+  const username = $("#agentuser").value.trim();
+  const password = $("#agentpw1").value;
+  if (!username) return formError("Type the account's name.");
+  if (password !== $("#agentpw2").value) return formError("The two passwords don't match.");
+  if (password.length < 5) return formError("Use at least 5 characters.");
+  runAction("guest-password", v.node, `Resetting ${username}'s password in ${v.name}`, { ...guestBody(v), username, password, confirm: String(v.id) }, after);
+}
+
+function askTrim() {
+  const v = selected();
+  confirmAction(
+    `Free unused space in ${v.name}?`,
+    `${v.name} tells its storage which parts of its disks it no longer uses, so thin storage can take them back. It keeps running; on a big disk this can take a few minutes. Disks need the discard option on for it to help.`,
+    "Free space",
+    () => runAction("guest-trim", v.node, `Freeing unused space in ${v.name}`, guestBody(v), after),
+  );
+}
+
+onClick("agentpw", () => askAgentPassword());
+onClick("agentpwgo", (d) => agentPassword(d));
+onClick("agenttrim", () => askTrim());
+
+/* Cloud-init (0.3.7): add the drive, change what it hands the VM, remove it. */
+async function askCloudInitAdd() {
+  const v = selected();
+  let plan;
+  try {
+    plan = await planFor(v);
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  dialog(`<h3>Add a cloud-init drive to ${esc(v.name)}</h3><p>A small drive Proxmox writes the account, SSH keys and address on. Cloud images read it on each start. It doesn't change anything until you set it up.</p><p class="loginerr" id="formerr" hidden></p>
+    <label class="field"><span>Keep it on</span><select id="cistore">${storageOptions(plan, v.node)}</select></label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-ciaddgo="1" data-forguest="${v.id}">Add drive</button></div>`);
+}
+
+function askCloudInitEdit() {
+  const v = selected();
+  ciShown = structuredClone(v.cloudinit);
+  const ci = v.cloudinit;
+  const card = (c) => `<div class="createrow cicard" data-cicard="${esc(c.slot)}">
+      <label class="field"><span>${esc(c.slot)}</span><select data-cimode><option value="dhcp" ${c.mode === "dhcp" ? "selected" : ""}>Automatic (DHCP)</option><option value="fixed" ${c.mode === "fixed" ? "selected" : ""}>Fixed address</option><option value="none" ${c.mode === "none" ? "selected" : ""}>Not set</option></select></label>
+      <label class="field"><span>Address</span><input data-ciaddr ${c.mode === "fixed" ? "" : "disabled"} value="${esc(c.address)}" placeholder="192.168.1.30/24" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Gateway</span><input data-cigw ${c.mode === "fixed" ? "" : "disabled"} value="${esc(c.gateway)}" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></label></div>`;
+  dialog(`<h3>Cloud-init setup for ${esc(v.name)}</h3><p class="loginerr" id="formerr" hidden></p>
+    <div class="createrow"><label class="field"><span>Account</span><input id="ciuser" value="${esc(ci.user)}" placeholder="The image's default" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field"><span>Password</span><input id="cipw" type="password" autocomplete="new-password" placeholder="${ci.password ? "Set; empty keeps it" : "Not set"}"></label></div>
+    <label class="field"><span>SSH public keys, one per line</span><textarea id="cikeys" rows="4" spellcheck="false" placeholder="ssh-ed25519 AAAA… you@laptop">${esc(ci.keys)}</textarea></label>
+    ${ci.cards.map(card).join("") || `<p class="meta">${esc(v.name)} has no network card, so there's no address to set.</p>`}
+    <div class="createrow"><label class="field"><span>DNS servers</span><input id="cidns" value="${esc(ci.dns)}" placeholder="From the node" autocomplete="off" spellcheck="false"></label>
+    <label class="field"><span>Search domain</span><input id="cisearch" value="${esc(ci.search)}" autocomplete="off" spellcheck="false"></label></div>
+    <label class="createcheck"><input type="checkbox" id="ciupgrade" ${ci.upgrade ? "checked" : ""}> Install updates on the first start</label>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-cieditgo="1" data-forguest="${v.id}">Save setup</button></div>`);
+}
+
+// The setup the edit dialog was drawn from: changes are what differs from what the person saw, so a change made
+// elsewhere meanwhile isn't sent back as theirs (review 0.3.7).
+let ciShown = null;
+
+function cloudInitEdit(d) {
+  const v = guestFor(d);
+  if (!v) return;
+  const ci = ciShown ?? v.cloudinit;
+  const changes = {};
+  const user = $("#ciuser").value.trim();
+  if (user !== ci.user) changes.user = user;
+  if ($("#cipw").value) changes.password = $("#cipw").value;
+  const keys = $("#cikeys").value.trim();
+  // Keys stored with Windows line ends aren't a change just because the box shows them with plain ones.
+  if (keys !== ci.keys.replace(/\r\n?/g, "\n").trim()) changes.keys = keys;
+  const dns = $("#cidns").value.trim();
+  if (dns !== ci.dns) changes.dns = dns;
+  const search = $("#cisearch").value.trim();
+  if (search !== ci.search) changes.search = search;
+  if ($("#ciupgrade").checked !== ci.upgrade) changes.upgrade = $("#ciupgrade").checked;
+  const cards = {};
+  for (const row of document.querySelectorAll("[data-cicard]")) {
+    const was = ci.cards.find((c) => c.slot === row.dataset.cicard);
+    const now = { mode: row.querySelector("[data-cimode]").value, address: row.querySelector("[data-ciaddr]").value.trim(), gateway: row.querySelector("[data-cigw]").value.trim() };
+    const same = was && was.mode === now.mode && (now.mode !== "fixed" || (was.address === now.address && was.gateway === now.gateway));
+    if (!same) cards[row.dataset.cicard] = now;
+  }
+  if (Object.keys(cards).length) changes.cards = cards;
+  if (!Object.keys(changes).length) return formError("Nothing changed.");
+  runAction("cloudinit-set", v.node, `Saving the cloud-init setup for ${v.name}`, { ...guestBody(v), changes }, after);
+}
+
+function askCloudInitRemove() {
+  const v = selected();
+  confirmAction(
+    `Remove the cloud-init drive from ${v.name}?`,
+    `${v.name} keeps the account, keys and address it already has. Its cloud-init setup in Proxmox stays too, ready if a drive is added again.`,
+    "Remove drive",
+    () => runAction("cloudinit-remove", v.node, `Removing the cloud-init drive from ${v.name}`, { ...guestBody(v), confirm: v.cloudinit.drive }, after),
+    true,
+  );
+}
+
+onClick("ciadd", () => askCloudInitAdd());
+onClick("ciaddgo", (d) => {
+  const v = guestFor(d);
+  if (!v) return;
+  runAction("cloudinit-add", v.node, `Adding a cloud-init drive to ${v.name}`, { ...guestBody(v), storage: $("#cistore").value }, after);
+});
+onClick("ciedit", () => askCloudInitEdit());
+onClick("cieditgo", (d) => cloudInitEdit(d));
+onClick("ciremove", () => askCloudInitRemove());
+// An address and gateway only mean something for a fixed address.
+onChange((e) => {
+  if (e.target.dataset?.cimode === undefined) return NEXT;
+  const row = e.target.closest("[data-cicard]");
+  for (const el of row.querySelectorAll("[data-ciaddr],[data-cigw]")) el.disabled = e.target.value !== "fixed";
+});
+
+/* Boot order (0.3.7): tick what it may start from and put it in order. */
+function askBootOrder() {
+  const v = selected();
+  const b = v.bootOrder;
+  const ticked = b.order ?? [];
+  const rows = [...ticked, ...b.devices.map((d) => d.slot).filter((s) => !ticked.includes(s))];
+  dialog(`<h3>What ${esc(v.name)} starts from</h3><p>It tries the ticked ones from the top down and starts from the first that works.</p><p class="loginerr" id="formerr" hidden></p>
+    <div class="bootlist" id="bootlist">${rows.map((s) => bootRow(v, s, ticked.includes(s))).join("")}</div>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-bootgo="1" data-forguest="${v.id}">Save order</button></div>`);
+}
+const bootRow = (v, slot, on) =>
+  `<div class="bootrow" data-bootslot="${esc(slot)}"><label class="createcheck"><input type="checkbox" ${on ? "checked" : ""}> ${esc(bootWords(v, slot))}</label>
+    <span class="bootmove"><button class="btn small" data-bootup="${esc(slot)}" aria-label="Move ${esc(slot)} up">↑</button><button class="btn small" data-bootdown="${esc(slot)}" aria-label="Move ${esc(slot)} down">↓</button></span></div>`;
+
+function moveBoot(slot, by) {
+  const row = document.querySelector(`[data-bootslot="${CSS.escape(slot)}"]`);
+  const other = by < 0 ? row?.previousElementSibling : row?.nextElementSibling;
+  if (!row || !other) return;
+  if (by < 0) other.before(row);
+  else other.after(row);
+  row.querySelector(`[data-boot${by < 0 ? "up" : "down"}]`)?.focus();
+}
+
+function saveBootOrder(d) {
+  const v = guestFor(d);
+  if (!v) return;
+  const order = [...document.querySelectorAll("#bootlist [data-bootslot]")].filter((r) => r.querySelector("input").checked).map((r) => r.dataset.bootslot);
+  if (!order.length) return formError("Tick at least one thing to start from.");
+  runAction("boot-order", v.node, `Saving what ${v.name} starts from`, { ...guestBody(v), order }, after);
+}
+
+onClick("bootedit", () => askBootOrder());
+onClick("bootup", (d) => moveBoot(d.bootup, -1));
+onClick("bootdown", (d) => moveBoot(d.bootdown, 1));
+onClick("bootgo", (d) => saveBootOrder(d));

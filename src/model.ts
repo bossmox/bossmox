@@ -1,5 +1,6 @@
+import { advancedValues } from "./guest-advanced.js";
 import { readSettings } from "./guest-settings.js";
-import { readDisks, readNics } from "./hardware.js";
+import { readDisks, readBootOrder, readCloudInit, readDevices, readNics } from "./hardware.js";
 /** Turns raw Proxmox answers into the plain-language view the screens use. */
 
 export interface RawResource {
@@ -147,6 +148,8 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         // A paused guest is still on: Proxmox pauses one for a moment while it's being cloned, among other reasons.
         running: r.status === "running" || r.status === "paused",
         paused: r.status === "paused",
+        // Hibernated: Proxmox saved its memory to disk and powered it off; Start resumes it (checked on the lab, 0.3.7).
+        hibernated: r.status === "stopped" && r.lock === "suspended",
         cpuPct: Math.round((r.cpu ?? 0) * 100),
         cores: Number(r.maxcpu ?? 0),
         memUsedGb: gb(r.mem),
@@ -155,6 +158,8 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         os: (Object.hasOwn(OS_NAMES, String(config?.ostype ?? "")) ? OS_NAMES[String(config?.ostype)] : undefined) ?? (config?.ostype ? String(config.ostype) : "Not set"),
         template,
         settings: config ? readSettings(r.type === "lxc" ? "lxc" : "qemu", config) : null,
+        // Every other option Proxmox has, from its schema (ADR 0055); only the ones this guest has set.
+        advanced: config ? advancedValues(r.type === "lxc" ? "lxc" : "qemu", config) : null,
         // Everything that would break if a storage went away, disc drives and left-over disks included.
         usesStorage: [
           ...new Set(
@@ -165,6 +170,11 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
         ],
         disks: config ? readDisks(r.type === "lxc" ? "lxc" : "qemu", config) : [],
         nics: config ? readNics(r.type === "lxc" ? "lxc" : "qemu", config) : [],
+        // USB and PCI devices passed through to a VM (0.3.7).
+        passthrough: config && r.type !== "lxc" ? readDevices(config) : [],
+        // Cloud-init (0.3.7): the setup its cloud-init drive hands the system inside. The password shows only as set.
+        cloudinit: config && r.type !== "lxc" ? readCloudInit(config) : { drive: null },
+        bootOrder: config && r.type !== "lxc" ? readBootOrder(config) : null,
         agent: String(config?.agent ?? "").startsWith("1") || /enabled=1/.test(String(config?.agent ?? "")),
         startsAtBoot: config?.onboot === 1,
         // HA's state when HA manages it (ADR 0036), and a lock such as a half-finished move.

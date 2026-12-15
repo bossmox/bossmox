@@ -1,3 +1,5 @@
+import { isIPv6 } from "node:net";
+
 type Config = Record<string, string | number | undefined>;
 
 export class HardwareError extends Error {}
@@ -210,6 +212,15 @@ export function sameNetwork(address: string, prefix: number, gateway: string) {
  */
 export function addressForm(config: Config, slot: string, v: { mode: string; address: string; gateway: string }): Record<string, string> {
   if (!NIC.test(slot) || !Object.hasOwn(config, slot)) throw new HardwareError("That network card doesn't exist.");
+  const { ip, gw } = addressParts(v, "container");
+  const parts = String(config[slot])
+    .split(",")
+    .filter((p) => !p.startsWith("ip=") && !p.startsWith("gw="));
+  return { [slot]: [...parts, `ip=${ip}`, ...(gw ? [`gw=${gw}`] : [])].join(",") };
+}
+
+/** An IPv4 address choice, automatic or fixed, checked the same way for a container's card and a VM's cloud-init. */
+function addressParts(v: { mode: string; address: string; gateway: string }, what: string): { ip: string; gw: string } {
   let ip: string, gw: string;
   if (v.mode === "dhcp") {
     ip = "dhcp";
@@ -221,16 +232,13 @@ export function addressForm(config: Config, slot: string, v: { mode: string; add
     const gateway = v.gateway.trim();
     if (gateway) {
       if (ipv4(gateway) === null) throw new HardwareError("The gateway is four numbers, like 192.168.1.1.");
-      if (gateway === addr) throw new HardwareError("The gateway can't be the container's own address.");
+      if (gateway === addr) throw new HardwareError(`The gateway can't be the ${what}'s own address.`);
       if (!sameNetwork(addr, prefix, gateway)) throw new HardwareError(`${gateway} isn't on the same network as ${addr}/${prefix}. Check both.`);
     }
     ip = `${addr}/${prefix}`;
     gw = gateway;
   } else throw new HardwareError("Pick automatic or fixed.");
-  const parts = String(config[slot])
-    .split(",")
-    .filter((p) => !p.startsWith("ip=") && !p.startsWith("gw="));
-  return { [slot]: [...parts, `ip=${ip}`, ...(gw ? [`gw=${gw}`] : [])].join(",") };
+  return { ip, gw };
 }
 
 export function removeNicForm(config: Config, slot: string): Record<string, string> {
@@ -263,4 +271,216 @@ export function pickAddresses(type: "qemu" | "lxc", raw: unknown): string[] {
     .filter((i) => i.name !== "lo")
     .flatMap((i) => (i["ip-addresses"] ?? []).map((a) => a["ip-address"] ?? ""))
     .filter(usable);
+}
+
+/*
+ * Passed-through devices (0.3.7): a VM gets a USB or PCI device by its cluster mapping (Settings → USB / PCI devices),
+ * so the VM can move to any node that has the same device mapped. Raw host devices are root-only in Proxmox and stay
+ * shown, not added, here.
+ */
+const DEVICE_SLOT = /^(usb|hostpci)(\d+)$/;
+const MAPPING_ID = /^[a-z][a-z0-9_-]{1,39}$/i;
+const SLOTS = { usb: 14, pci: 16 };
+
+export function readDevices(config: Config) {
+  return Object.entries(config)
+    .filter(([k]) => DEVICE_SLOT.test(k))
+    .map(([slot, raw]) => {
+      const value = String(raw);
+      const mapping = part(value, "mapping");
+      return { slot, bus: slot.startsWith("usb") ? "usb" : "pci", ...(mapping ? { mapping } : {}), raw: value };
+    })
+    .sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }));
+}
+
+export function addDeviceForm(config: Config, bus: string, mapping: string): Record<string, string> {
+  if (bus !== "usb" && bus !== "pci") throw new HardwareError("That request isn't valid.");
+  if (!MAPPING_ID.test(mapping)) throw new HardwareError("Pick one of the devices named in Settings.");
+  const prefix = bus === "usb" ? "usb" : "hostpci";
+  const used = readDevices(config).filter((d) => d.bus === bus);
+  if (used.some((d) => d.mapping === mapping)) throw new HardwareError(`${mapping} is already added to this VM.`);
+  const free = Array.from({ length: SLOTS[bus] }, (_, i) => `${prefix}${i}`).find((s) => config[s] === undefined);
+  if (!free) throw new HardwareError(`This VM has all its ${bus === "usb" ? "USB" : "PCI"} slots in use.`);
+  // PCI Express needs the q35 machine type; on the older i440fx type the device goes on the plain PCI bus.
+  const q35 = /^(pc-)?q35/.test(String(config.machine ?? "").split(",")[0] ?? "");
+  return { [free]: bus === "pci" && q35 ? `mapping=${mapping},pcie=1` : `mapping=${mapping}` };
+}
+
+export function removeDeviceForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+  if (!DEVICE_SLOT.test(slot) || config[slot] === undefined) throw new HardwareError("That device isn't on this VM any more.");
+  // The device the person saw: if the slot now holds something else, nothing is removed.
+  if (confirm !== String(config[slot])) throw new HardwareError("That device has changed since BossMox looked. Check again, then remove it.");
+  return { delete: slot };
+}
+
+/*
+ * Cloud-init (0.3.7): the setup a VM's cloud-init drive hands the system inside on its next start: the account,
+ * password, SSH keys, DNS and each card's address. The password is write-only: Proxmox keeps a hash and shows stars.
+ */
+const CI_DRIVE = /^(ide|sata|scsi)\d+$/;
+const CI_USER = /^[a-z_][a-z0-9_.-]{0,31}$/i;
+const SSH_KEY = /^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\p{Cc}]{0,200})?$/u;
+const DNS_LIST = /^[0-9a-fA-F:.]+( [0-9a-fA-F:.]+){0,2}$/;
+const DOMAIN_LIST = /^[A-Za-z0-9.-]{1,253}( [A-Za-z0-9.-]{1,253}){0,5}$/;
+
+export function cloudInitDrive(config: Config): string | undefined {
+  // Proxmox's own rule (drive_is_cloudinit): the volume's name is cloudinit, at the end. A storage or an ISO with the
+  // word in its name is an ordinary disk or disc.
+  return Object.keys(config).find((k) => CI_DRIVE.test(k) && /[:/](vm-\d+-)?cloudinit(\.(raw|qcow2|vmdk))?$/.test(String(config[k]).split(",")[0] ?? ""));
+}
+
+export function readCloudInit(config: Config) {
+  const drive = cloudInitDrive(config);
+  if (!drive) return { drive: null };
+  const cards = Object.keys(config)
+    .filter((k) => NIC.test(k))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map((slot) => {
+      const ipc = String(config[`ipconfig${slot.slice(3)}`] ?? "");
+      const ip = part(ipc, "ip");
+      return { slot, mode: ip === "dhcp" ? "dhcp" : ip ? "fixed" : "none", address: ip === "dhcp" ? "" : ip, gateway: part(ipc, "gw") };
+    });
+  let keys = "";
+  try {
+    keys = decodeURIComponent(String(config.sshkeys ?? ""));
+  } catch {
+    keys = "";
+  }
+  return {
+    drive,
+    user: String(config.ciuser ?? ""),
+    password: config.cipassword !== undefined,
+    keys,
+    dns: String(config.nameserver ?? ""),
+    search: String(config.searchdomain ?? ""),
+    upgrade: config.ciupgrade === undefined ? true : String(config.ciupgrade) === "1",
+    cards,
+  };
+}
+
+export interface CloudInitChange {
+  user?: unknown;
+  password?: unknown;
+  keys?: unknown;
+  dns?: unknown;
+  search?: unknown;
+  upgrade?: unknown;
+  cards?: unknown;
+}
+
+/** The form for what changed. Empty clears it, except the password, which is only ever replaced. */
+export function cloudInitForm(config: Config, v: CloudInitChange): Record<string, string> {
+  if (!cloudInitDrive(config)) throw new HardwareError("This VM has no cloud-init drive. Add one first.");
+  const form: Record<string, string> = {};
+  const remove: string[] = [];
+  const str = (x: unknown, what: string) => {
+    if (typeof x !== "string") throw new HardwareError(`${what} isn't valid.`);
+    return x.trim();
+  };
+  const set = (key: string, value: string) => {
+    if (value === "") remove.push(key);
+    else form[key] = value;
+  };
+  if (v.user !== undefined) {
+    const user = str(v.user, "The account");
+    if (user && !CI_USER.test(user)) throw new HardwareError("An account name is letters, numbers, _ . and -, starting with a letter.");
+    set("ciuser", user);
+  }
+  if (v.password !== undefined) {
+    const pw = typeof v.password === "string" ? v.password : "";
+    if (pw.length < 5 || pw.length > 1024 || !/^\P{Cc}+$/u.test(pw)) throw new HardwareError("A password is 5 to 1024 characters, on one line.");
+    form.cipassword = pw;
+  }
+  if (v.keys !== undefined) {
+    const lines = str(v.keys, "The SSH keys")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 64) throw new HardwareError("That's more than 64 SSH keys.");
+    const bad = lines.findIndex((l) => !SSH_KEY.test(l));
+    if (bad >= 0) throw new HardwareError(`Line ${bad + 1} isn't an SSH public key. Each line is one key, like ssh-ed25519 AAAA… you@laptop.`);
+    set("sshkeys", lines.length ? encodeURIComponent(lines.join("\n")) : "");
+  }
+  if (v.dns !== undefined) {
+    const dns = str(v.dns, "DNS").replace(/[\s,]+/g, " ");
+    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => (a.includes(":") ? !isIPv6(a) : ipv4(a) === null))))
+      throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
+    set("nameserver", dns);
+  }
+  if (v.search !== undefined) {
+    const search = str(v.search, "The search domain").replace(/[\s,]+/g, " ");
+    if (search && !DOMAIN_LIST.test(search)) throw new HardwareError("That search domain isn't valid.");
+    set("searchdomain", search);
+  }
+  if (v.upgrade !== undefined) {
+    if (typeof v.upgrade !== "boolean") throw new HardwareError("That request isn't valid.");
+    form.ciupgrade = v.upgrade ? "1" : "0";
+  }
+  if (v.cards !== undefined) {
+    if (!v.cards || typeof v.cards !== "object" || Array.isArray(v.cards)) throw new HardwareError("That request isn't valid.");
+    for (const [slot, raw] of Object.entries(v.cards as Record<string, unknown>)) {
+      if (!NIC.test(slot) || !Object.hasOwn(config, slot)) throw new HardwareError("That network card doesn't exist.");
+      const c = (raw ?? {}) as Record<string, unknown>;
+      const key = `ipconfig${slot.slice(3)}`;
+      // IPv6 settings made in Proxmox are kept as they were, whatever happens to the IPv4 address.
+      const keep = String(config[key] ?? "")
+        .split(",")
+        .filter((p) => p.startsWith("ip6=") || p.startsWith("gw6="));
+      if (c.mode === "none") {
+        if (keep.length) form[key] = keep.join(",");
+        else remove.push(key);
+        continue;
+      }
+      const { ip, gw } = addressParts({ mode: String(c.mode ?? ""), address: String(c.address ?? ""), gateway: String(c.gateway ?? "") }, "VM");
+      form[key] = [`ip=${ip}`, ...(gw ? [`gw=${gw}`] : []), ...keep].join(",");
+    }
+  }
+  if (remove.length) form.delete = remove.join(",");
+  if (!Object.keys(form).length) throw new HardwareError("Nothing changed.");
+  return form;
+}
+
+const CI_SLOTS = ["ide0", "ide1", "ide3", "sata0", "sata1", "sata2", "sata3", "sata4", "sata5"];
+export function addCloudInitForm(config: Config, storage: string): Record<string, string> {
+  if (cloudInitDrive(config)) throw new HardwareError("This VM already has a cloud-init drive.");
+  if (!STORAGE.test(storage)) throw new HardwareError("Pick where the drive goes.");
+  const free = CI_SLOTS.find((s) => config[s] === undefined);
+  if (!free) throw new HardwareError("This VM has no free drive slot for cloud-init.");
+  return { [free]: `${storage}:cloudinit` };
+}
+
+export function removeCloudInitForm(config: Config, confirm: unknown): Record<string, string> {
+  const drive = cloudInitDrive(config);
+  if (!drive) throw new HardwareError("This VM has no cloud-init drive.");
+  if (confirm !== drive) throw new HardwareError("That wasn't confirmed.");
+  return { delete: drive };
+}
+
+/*
+ * Boot order (0.3.7): which of a VM's disks, disc drives and network cards it tries, in order. Proxmox keeps it as
+ * `boot: order=scsi0;ide2;net0`. Older VMs have the legacy letters form (`boot: cdn`); saving replaces it.
+ */
+const BOOTABLE = /^((scsi|virtio|sata|ide)\d+|net\d+|hostpci\d+|usb\d+)$/;
+
+export function readBootOrder(config: Config) {
+  const ci = cloudInitDrive(config);
+  const devices = Object.keys(config)
+    .filter((k) => BOOTABLE.test(k) && k !== ci && String(config[k]) !== "none")
+    .map((slot) => {
+      const value = String(config[slot]);
+      const kind = slot.startsWith("net") ? "network" : slot.startsWith("hostpci") || slot.startsWith("usb") ? "device" : value.includes("media=cdrom") ? "disc" : "disk";
+      return { slot, kind };
+    })
+    .sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }));
+  const raw = String(config.boot ?? "");
+  const listed = /(^|,)order=/.test(raw) ? (part(raw, "order") ?? "").split(";").filter(Boolean) : null;
+  return { order: listed ? listed.filter((s) => devices.some((d) => d.slot === s)) : null, devices };
+}
+
+export function bootOrderForm(config: Config, order: unknown): Record<string, string> {
+  if (!Array.isArray(order) || !order.length) throw new HardwareError("Pick at least one thing to start from.");
+  if (order.length > 32 || new Set(order).size !== order.length) throw new HardwareError("That request isn't valid.");
+  const { devices } = readBootOrder(config);
+  for (const s of order) if (typeof s !== "string" || !devices.some((d) => d.slot === s)) throw new HardwareError("That isn't on this VM any more. Check again.");
+  return { boot: `order=${order.join(";")}` };
 }

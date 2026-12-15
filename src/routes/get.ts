@@ -4,7 +4,11 @@
  */
 import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
+import { advancedForm } from "../guest-advanced.js";
+import { agentInside } from "../guest-agent.js";
+import { nodeDevices, objectForm, objectType, objectView } from "../objects.js";
 import { waitingChanges } from "../guest-settings.js";
+import { PVE_SCHEMA } from "../pve-schema.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
 import { pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
@@ -146,6 +150,28 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const list = await pve.get<{ name?: string }[]>(`/nodes/${encodeURIComponent(name)}/capabilities/qemu/cpu`, session.ticket);
       return json(res, 200, { types: list.flatMap((c) => (c.name ? [c.name] : [])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) });
     },
+    "/api/objects": async (_route, session, params, _req, res) => {
+      // Frame 1 (ADR 0055): any described type, with the form the page draws for it.
+      const type = objectType(params.get("kind"));
+      const raw = await pve.get<Record<string, unknown>[]>(type.list, session.ticket);
+      return json(res, 200, { form: objectForm(type), noun: type.noun, items: raw.map((r) => objectView(type, r)) });
+    },
+    "/api/node-devices": async (_route, session, params, _req, res) => {
+      // What a node has plugged in, for picking a device in a mapping. Hubs and bridges aren't offered.
+      const name = params.get("server") ?? "";
+      if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
+      const bus = params.get("bus") === "pci" ? "pci" : "usb";
+      const raw = await pve.get<Record<string, unknown>[]>(`/nodes/${encodeURIComponent(name)}/hardware/${bus}`, session.ticket);
+      return json(res, 200, { devices: nodeDevices(bus, raw) });
+    },
+    "/api/several": async (_route, session, _params, _req, res) => {
+      // Only the person who started it (or root) sees the names in it.
+      return json(res, 200, { job: c.several.current(session) });
+    },
+    "/api/guest-advanced": async (_route, _session, params, _req, res) => {
+      // The Advanced fields for one kind of guest, from Proxmox's pinned schema (ADR 0055). The same for everyone.
+      return json(res, 200, { fields: advancedForm(params.get("type") === "lxc" ? "lxc" : "qemu"), source: PVE_SCHEMA.source });
+    },
     "/api/guest-waiting": async (_route, session, params, _req, res) => {
       const name = params.get("server") ?? "";
       if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
@@ -245,7 +271,15 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       const { path } = guestPath(name, { guest: params.get("guest"), type });
       try {
         const raw = await pve.get<unknown>(type === "lxc" ? `${path}/interfaces` : `${path}/agent/network-get-interfaces`, session.ticket);
-        return json(res, 200, { addresses: pickAddresses(type, raw), known: true });
+        // The inside is asked for only when the page says its Overview is open: three more agent calls per VM otherwise.
+        if (type === "lxc" || params.get("inside") !== "1") return json(res, 200, { addresses: pickAddresses(type, raw), known: true });
+        // The agent answered, so the inside of the VM is asked for too; each piece may be missing.
+        const [os, host, fs] = await Promise.allSettled(["get-osinfo", "get-host-name", "get-fsinfo"].map((q) => pve.get<unknown>(`${path}/agent/${q}`, session.ticket)));
+        return json(res, 200, {
+          addresses: pickAddresses(type, raw),
+          known: true,
+          inside: agentInside(os as PromiseSettledResult<unknown>, host as PromiseSettledResult<unknown>, fs as PromiseSettledResult<unknown>),
+        });
       } catch (err) {
         if (err instanceof PveError && err.status !== 401) return json(res, 200, { addresses: [], known: false });
         throw err;
