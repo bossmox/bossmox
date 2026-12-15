@@ -63,7 +63,10 @@ test("a network card: model and MAC are written as their own parts, and a multic
 });
 
 test("the processor's flags and the display can be set on a VM that has neither line yet", () => {
-  assert.deepEqual(changeDevice("cpu", vm(), "cpu", "", { flags: "+aes" }), { cpu: "flags=+aes" });
+  // Proxmox needs a type with the flags: a VM with none runs as kvm64 (its own default), so that is written.
+  assert.deepEqual(changeDevice("cpu", vm(), "cpu", "", { flags: "+aes" }), { cpu: "kvm64,flags=+aes" });
+  assert.deepEqual(changeDevice("cpu", { kvm: 0 }, "cpu", "", { flags: "+aes" }), { cpu: "qemu64,flags=+aes" });
+  assert.deepEqual(changeDevice("cpu", { arch: "aarch64" }, "cpu", "", { hidden: "1" }), { cpu: "host,hidden=1" });
   assert.deepEqual(changeDevice("cpu", { cpu: "host" }, "cpu", "host", { flags: "+aes;-pcid" }), { cpu: "host,flags=+aes;-pcid" });
   assert.throws(() => changeDevice("cpu", { cpu: "host" }, "cpu", "host", { cputype: "max" }), /can't be changed here/);
   assert.deepEqual(changeDevice("display", { vga: "std" }, "vga", "std", { memory: "64" }), { vga: "std,memory=64" });
@@ -130,4 +133,12 @@ test("the Hardware tab lists everything else a VM has", () => {
     readOtherDevices({ ...vm(), efidisk0: "a", tpmstate0: "b", serial0: "socket", rng0: "/dev/urandom", watchdog: "i6300esb" }).map((d) => d.slot),
     ["efidisk0", "rng0", "serial0", "tpmstate0", "watchdog"],
   );
+});
+
+test("Proxmox's refusal names the settings it refused, never what was sent", async () => {
+  const { withFields } = await import("../src/pve.js");
+  const body = [Buffer.from(JSON.stringify({ data: null, errors: { cpu: "value 'flags=+aes' is wrong", cipassword: "secret123 too short" } }))];
+  assert.equal(withFields("Parameter verification failed.", body), "Parameter verification failed. (cpu, cipassword)");
+  assert.equal(withFields("Not Found", [Buffer.from("not json")]), "Not Found");
+  assert.equal(withFields("x", [Buffer.from(JSON.stringify({ errors: { "a b<script>": "y" } }))]), "x");
 });

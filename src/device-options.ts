@@ -160,8 +160,16 @@ export function changeDevice(kind: string, config: Config, slot: string, shown: 
   if (kind === "nic" && typeof c.macaddr === "string" && !unicastMac(c.macaddr)) throw new HardwareError("That MAC address can't be used on a card: its first number has to be even, like BC:24:11:…");
   const field = fieldFor(k, slot);
   const allowed = allowedFor(k, field).map(([name]) => name);
+  // Proxmox won't take flags without a processor type. With no type set a VM runs as Proxmox's default for its
+  // architecture (get_default_cpu_type), so that is written, and the processor stays what it was.
+  let start = kind === "nic" ? plainNic(now) : now;
+  if (kind === "cpu" && (start === "" || start.split(",")[0]?.includes("="))) {
+    const kvm = String(config.kvm ?? "1") !== "0";
+    const type = config.arch === "aarch64" ? (kvm ? "host" : "max") : kvm ? "kvm64" : "qemu64";
+    start = start ? `${type},${start}` : type;
+  }
   try {
-    const value = changeParts(field, kind === "nic" ? plainNic(now) : now, c, allowed, slot);
+    const value = changeParts(field, start, c, allowed, slot);
     if (value === now) throw new HardwareError("Nothing changed.");
     return { [slot]: value };
   } catch (err) {
