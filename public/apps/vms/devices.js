@@ -257,7 +257,7 @@ function otherRow(v, d, lock) {
   const [title, line] = serial
     ? [`Serial port ${d.slot.slice(6)}`, d.value === "socket" ? "A console BossMox can open" : `${d.value}, on the node itself`]
     : folder
-      ? [`Shared folder ${d.value.split(",")[0].replace(/^dirid=/, "")}`, "Mount it inside with: mount -t virtiofs <name> /mnt/<name>"]
+      ? ((id) => [`Shared folder ${id}`, `Mount it inside with: mount -t virtiofs ${id} /mnt/${id}`])(d.value.split(",")[0].replace(/^dirid=/, ""))
       : /^parallel/.test(d.slot)
         ? [`Parallel port ${d.slot.slice(8)}`, d.value]
         : (OTHER_WORDS[d.slot]?.(d.value) ?? [d.slot, d.value]);
