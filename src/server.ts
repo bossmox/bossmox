@@ -891,7 +891,8 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
     return json(res, 200, { task });
   } catch (err) {
     // A bus change that detached the disk but couldn't attach it changed the VM: that is recorded too (review 0.3.8).
-    if (action === "disk-bus" && err instanceof HttpError && err.status === 502) {
+    const detached = (err instanceof HttpError && err.status === 502) || (err instanceof PveError && (err as { detached?: boolean }).detached === true);
+    if (action === "disk-bus" && detached) {
       cache.delete(session);
       audit("disk-bus", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12), ...vmToolAudit(action, body), result: "detached-only" });
     }

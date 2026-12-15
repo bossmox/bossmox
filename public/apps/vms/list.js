@@ -258,6 +258,7 @@ onSignOut(() => {
   my.busShown = null;
   my.fwShown = null;
   my.devShown = null;
+  my.eraseShown = null;
   my.picking = false;
   my.picked = new Set();
   my.waiting = {};

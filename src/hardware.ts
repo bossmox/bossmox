@@ -346,10 +346,12 @@ const SECRET_BLOCK = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:)\\
 /** A key at the start of a YAML line, quoted or not: the whole rest of the line is its value, commas and all. */
 const SECRET_LINE = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:\\s*)\\S.*$`, "i");
 /** chpasswd's list: a block of `user:password` lines below it, or a value on its own line. */
-const LIST_BLOCK = new RegExp(`^(\\s*list\\s*:)\\s*${BLOCK_HEAD}`, "i");
-const LIST_LINE = /^(\s*list\s*:\s*)\S.*$/i;
-/** chpasswd written on one line as a flow map: its list value. */
-const LIST_FLOW = new RegExp(`(\\blist\\s*:\\s*)${SECRET_VALUE}`, "gi");
+const LIST_BLOCK = new RegExp(`^(\\s*["']?list["']?\\s*:)\\s*${BLOCK_HEAD}`, "i");
+const LIST_LINE = /^(\s*["']?list["']?\s*:\s*)\S.*$/i;
+/** chpasswd written as a flow map or JSON: its list value. */
+const LIST_FLOW = new RegExp(`(["']?\\blist["']?\\s*:\\s*)${SECRET_VALUE}`, "gi");
+/** A chpasswd key, quoted or not. */
+const CHPASSWD = /^\s*["']?chpasswd["']?\s*:\s*(#.*)?$/i;
 /** OpenNebula's form (unverified that Proxmox's dump ever uses it): PASSWORD=..., CRYPTED_PASSWORD=... */
 const SECRET_SHELL = /^(\s*(?:export\s+)?(?:CRYPTED_)?PASSWORD\s*=\s*).*$/i;
 const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
@@ -368,8 +370,10 @@ export function maskCloudInit(text: string): string {
   let under = -1;
   let listOfPairs = false;
   let inChpasswd = -1;
+  let inFlow = false;
   // Windows line endings too (review 0.3.8 round 1): a \r left on a line would stop the rules matching it.
-  for (const line of text.split(/\r?\n/)) {
+  // Every line break YAML knows (round 2): a lone CR or U+2028 left inside a line would stop a rule matching it.
+  for (const line of text.split(/\r\n?|\n|\u2028|\u2029/)) {
     const indent = indentOf(line);
     // Inside a block: blank lines, lines indented past its key, and for a list, items at the key's own indent.
     const inside = line.trim() === "" || indent > under || (listOfPairs && indent === under && /^\s*-/.test(line));
@@ -382,7 +386,7 @@ export function maskCloudInit(text: string): string {
     under = -1;
     listOfPairs = false;
     if (inChpasswd >= 0 && line.trim() && indent <= inChpasswd) inChpasswd = -1;
-    if (/^\s*chpasswd\s*:\s*(#.*)?$/i.test(line)) inChpasswd = indent;
+    if (CHPASSWD.test(line)) inChpasswd = indent;
     const block = SECRET_BLOCK.exec(line);
     if (block) {
       out.push(block[1] ?? line);
@@ -397,12 +401,18 @@ export function maskCloudInit(text: string): string {
     }
     if (inChpasswd >= 0 && LIST_LINE.test(line)) {
       out.push(line.replace(LIST_LINE, `$1${SHOWN}`));
+      // A value can run on below its key (round 2): those lines are hidden too.
+      under = keyIndent(line);
       continue;
     }
-    // chpasswd on one line: {list: 'root:x', expire: false}.
-    const flow = /\bchpasswd\s*:\s*\{/i.test(line) ? line.replace(LIST_FLOW, `$1${SHOWN}`) : line;
-    if (SECRET_LINE.test(flow)) out.push(flow.replace(SECRET_LINE, `$1${SHOWN}`));
-    else out.push(flow.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
+    // chpasswd as a flow map or JSON, on one line or inside one: {list: 'root:x', expire: false}.
+    if (/\bchpasswd["']?\s*:\s*\{/i.test(line)) inFlow = true;
+    const flow = inFlow ? line.replace(LIST_FLOW, `$1${SHOWN}`) : line;
+    if (inFlow && /\}/.test(line) && !/\bchpasswd["']?\s*:\s*\{[^}]*$/i.test(line)) inFlow = false;
+    if (SECRET_LINE.test(flow)) {
+      out.push(flow.replace(SECRET_LINE, `$1${SHOWN}`));
+      under = keyIndent(flow);
+    } else out.push(flow.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
   }
   return out.join("\n");
 }

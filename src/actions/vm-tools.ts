@@ -77,9 +77,9 @@ export function vmToolActions(c: ActionContext): Record<string, Action> {
       try {
         await put(path, who, { [plan.to]: plan.value, ...(plan.boot ? { boot: plan.boot } : {}) });
       } catch (err) {
-        // Signed out or not allowed is said as such; otherwise Proxmox's own reason (review 0.3.8).
-        // Signed out is said as such. Anything else, "not allowed" included, still says the disk was detached.
-        if (err instanceof PveError && err.status === 401) throw err;
+        // Signed out is said as such, marked so the server still records the detach (round 2). Anything else, "not
+        // allowed" included, says the disk was detached.
+        if (err instanceof PveError && err.status === 401) throw Object.assign(err, { detached: true });
         const why =
           err instanceof PveError && err.status === 403
             ? "your Proxmox account isn't allowed to"

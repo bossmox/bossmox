@@ -102,7 +102,7 @@ test("L: a processor line written cputype=host keeps its type, with no second ty
 test("L: SMBIOS refuses a __proto__ key, odd characters and a value too long for Proxmox", () => {
   const uuid = "uuid=3c8f6a5e-1d2b-4c3a-9e8f-0123456789ab";
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, JSON.parse('{"__proto__":"x","serial":"A"}')), /can't be changed here/);
-  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "a‮b" }), /plain text/);
+  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: `a${String.fromCharCode(0x202e)}b` }), /plain text/);
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "a\u007fb" }), /plain text/);
   const long = "x".repeat(200);
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { manufacturer: long, product: long, version: long }), /too long/);
@@ -142,7 +142,7 @@ test("L: replication refuses an odd guest ID and odd notes, skips blank notes, a
   ];
   const plan = replicationPlan("n1", { scsi0: "zfs:vm-191-disk-0" }, storages, ["n1", "n2", "n3"]);
   assert.throws(() => addJobForm("0191", "n1", plan, [], { target: "n2", schedule: "*/15" }), /isn't valid/);
-  assert.throws(() => addJobForm("191", "n1", plan, [], { target: "n2", schedule: "*/15", comment: "a‮b" }), /plain text/);
+  assert.throws(() => addJobForm("191", "n1", plan, [], { target: "n2", schedule: "*/15", comment: `a${String.fromCharCode(0x202e)}b` }), /plain text/);
   assert.equal(addJobForm("191", "n1", plan, [], { target: "n2", schedule: "*/15", comment: "   " }).comment, undefined);
   assert.deepEqual(editJobForm({ id: "191-0", comment: "old" }, { comment: "   " }), { delete: "comment" });
   assert.deepEqual(replicationPlan("n1", { scsi0: "zfs:vm-191-disk-0", unused0: "lvm:vm-191-disk-1" }, storages, ["n1", "n2"]).notZfs, ["lvm"]);

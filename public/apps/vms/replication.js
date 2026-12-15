@@ -34,14 +34,15 @@ async function loadReplication(v) {
   try {
     const r = await signal(`api/replication?server=${encodeURIComponent(v.node)}&guest=${v.id}`);
     if (selected()?.id !== v.id) return;
-    my.repl = { ...r, guest: v.id, at: Date.now() };
+    my.repl = { ...r, guest: v.id, at: Date.now(), error: "" };
     drawReplication(v);
   } catch (err) {
     // Only on the VM it was read for (review 0.3.8). The next try waits its 30 s, so the rows don't flicker (round 1).
     if (selected()?.id !== v.id) return;
-    if (my.repl?.guest === v.id) my.repl.at = Date.now();
-    const box = $("#vmrepl");
-    if (box) box.innerHTML = `<p class="loginerr">${esc(err.message || "BossMox couldn't read replication.")}</p>`;
+    // The rows read before stay, under the error, until a read works (round 2): old rows never look current.
+    const error = err.message || "BossMox couldn't read replication.";
+    my.repl = my.repl?.guest === v.id ? { ...my.repl, at: Date.now(), error } : { guest: v.id, at: Date.now(), error, failed: true };
+    drawReplication(v);
   }
 }
 
@@ -67,6 +68,8 @@ function drawReplication(v) {
 
 /** The section's button and body, as HTML. */
 function replicationHtml(v, r) {
+  const error = r.error ? `<p class="loginerr">${esc(r.error)} Showing what was read before.</p>` : "";
+  if (r.failed) return ["", `<p class="loginerr">${esc(r.error)}</p>`];
   const addHtml = r.ready && freeTargets(r).length ? `<button class="btn" data-repladd="1">Copy to another node</button>` : "";
   const intro = `<p class="meta">Proxmox copies ${esc(v.name)}'s disks to another node on a schedule. If this node is lost, it can start there with at most one schedule's worth of changes missing. HA uses the copy when it moves the VM.</p>`;
   const advice = r.noDisks
@@ -80,10 +83,10 @@ function replicationHtml(v, r) {
     .map(
       (j) =>
         `<div class="snap"><div>Copied to ${esc(j.target)} ${esc(scheduleWord(j.schedule))}${j.rate ? `, up to ${esc(j.rate)} MB/s` : ""}<small${j.error ? ' class="loginerr"' : ""}>${esc(jobLine(j))}</small>${j.comment ? `<small>${esc(j.comment)}</small>` : ""}</div>
-      ${j.removing ? "" : `<div class="actions"><button class="btn" data-replnow="${esc(j.id)}">Copy now</button><button class="btn" data-repledit="${esc(j.id)}">Change</button><button class="btn" data-repllog="${esc(j.id)}">Log</button><button class="btn" data-repldel="${esc(j.id)}">Remove</button></div>`}</div>`,
+      ${j.removing || r.error ? "" : `<div class="actions"><button class="btn" data-replnow="${esc(j.id)}">Copy now</button><button class="btn" data-repledit="${esc(j.id)}">Change</button><button class="btn" data-repllog="${esc(j.id)}">Log</button><button class="btn" data-repldel="${esc(j.id)}">Remove</button></div>`}</div>`,
     )
     .join("");
-  return [addHtml, `${intro}${advice}${rows || (r.ready ? `<p class="empty">It isn't copied anywhere yet.</p>` : "")}`];
+  return [r.error ? "" : addHtml, `${error}${intro}${advice}${rows || (r.ready ? `<p class="empty">It isn't copied anywhere yet.</p>` : "")}`];
 }
 
 /** After an action: read again, for the VM still selected, if any (review 0.3.8). */
