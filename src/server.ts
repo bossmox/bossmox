@@ -48,6 +48,7 @@ import { guestActions } from "./actions/guests.js";
 import { objectActions } from "./actions/objects.js";
 import { vmToolActions } from "./actions/vm-tools.js";
 import { replicationActions } from "./actions/replication.js";
+import { hasSpice, spiceFile } from "./spice.js";
 import { storageActions } from "./actions/storage.js";
 import { backupActions } from "./actions/backups.js";
 import { createAlerts } from "./alerts.js";
@@ -534,6 +535,18 @@ async function loadHealth(session: Session) {
 }
 
 /** Waits for a Proxmox task to finish, and fails with its own words if it didn't end OK. */
+/** A SPICE viewer file for a running VM whose display is SPICE (0.3.8). */
+async function openSpice(res: http.ServerResponse, body: Record<string, unknown>, session: Session) {
+  const name = text(body.server, 64);
+  if (!NODE_NAME.test(name) || kindOf(body) !== "qemu") return json(res, 400, { error: "That request isn't valid." });
+  const { path } = guestPath(name, body);
+  const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config`, session.ticket), pve.get<{ status?: string }>(`${path}/status/current`, session.ticket)]);
+  if (status.status !== "running") return json(res, 409, { error: "Start it first: a SPICE viewer connects to a running VM." });
+  if (!hasSpice(config.vga)) return json(res, 409, { error: "Its display isn't SPICE. Set Display to SPICE (qxl) in Settings, then shut it down and start it." });
+  const ticket = await pve.post<Record<string, unknown>>(`${path}/spiceproxy`, session);
+  return json(res, 200, { file: spiceFile(ticket) });
+}
+
 async function finishTask(node: string, upid: string, who: Identity, seconds: number) {
   const path = `/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`;
   for (let i = 0; i < seconds; i++) {
@@ -806,6 +819,11 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
     if (action === "guest-console") {
       audit("console", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12), ...(body.serial !== undefined ? { serial: text(body.serial, 8) } : {}) });
       return await openConsole(res, body, session);
+    }
+    if (action === "guest-spice") {
+      // The file carries a one-time ticket: it goes to the page and nowhere else, never into a log.
+      audit("spice", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12) });
+      return await openSpice(res, body, session);
     }
     const name = text(body.server, 64);
     if (action === "install-updates" || action === "node-console") {

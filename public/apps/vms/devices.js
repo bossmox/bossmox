@@ -5,7 +5,7 @@
  */
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
-import { signal } from "../../core/api.js";
+import { post, signal } from "../../core/api.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { bridgeOptions, guestBody, planFor, storageOptions } from "../../features/forms.js";
@@ -14,6 +14,33 @@ import { show } from "../../core/windows.js";
 import { selected } from "./list.js";
 import { after } from "./hardware.js";
 import { my } from "./state.js";
+
+/** A SPICE display is qxl, qxl2, qxl3 or qxl4 (src/spice.ts says the same). */
+export const spiceDisplay = (v) => /^(type=)?qxl[2-4]?$/.test(String(v.raw?.vga ?? "").split(",")[0] ?? "");
+
+/**
+ * A SPICE viewer file for the VM. It carries a one-time ticket good for about 30 seconds, so it's fetched when asked
+ * for and handed straight to the browser as a download, which the viewer (virt-viewer, remote-viewer) opens.
+ */
+async function openSpice(id) {
+  const v = selected();
+  if (!v || v.id !== Number(id)) return;
+  try {
+    const res = await post("api/action/guest-spice", { server: v.node, ...guestBody(v) });
+    const body = await res.json().catch(() => ({ error: "BossMox didn't answer properly. Try again." }));
+    if (!res.ok) return dialog(`<h3>Couldn't open SPICE</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([body.file], { type: "application/x-virt-viewer" }));
+    a.download = `${v.name}.vv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+    dialog(
+      `<h3>SPICE file downloaded</h3><p>Open ${esc(v.name)}.vv within 30 seconds with a SPICE viewer: virt-viewer on Linux and Windows, or Remote Viewer. This computer has to reach ${esc(v.node)} on port 3128.</p>${closeRow}`,
+    );
+  } catch (err) {
+    failDialog("Couldn't open SPICE", err);
+  }
+}
 
 /** The VM a dialog was drawn for, if it's still the one selected (review 0.3.7). */
 function guestFor(d) {
@@ -310,6 +337,7 @@ async function askFolder() {
 
 /* Buttons this module answers (ADR 0046). */
 onClick("devopts", (d) => askOptions(d.devopts, d.slot));
+onClick("spice", (d) => openSpice(d.spice));
 onClick("devoptsgo", (d) => saveOptions(d));
 onClick("diskdetach", (d) => askDetach(d.diskdetach));
 onClick("diskbus", (d) => askBus(d.diskbus));

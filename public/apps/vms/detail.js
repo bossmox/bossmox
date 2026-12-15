@@ -7,7 +7,7 @@ import { loadUsage, usagePane } from "../../features/usage.js";
 import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
-import { deviceSections } from "./devices.js";
+import { deviceSections, spiceDisplay } from "./devices.js";
 import { replicationSection } from "./replication.js";
 import { checkSnapshots } from "./lifecycle.js";
 import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
@@ -37,7 +37,7 @@ export function renderDetail() {
           : v.paused
             ? `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="stop">Force off</button>`
             : v.running
-              ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
+              ? `<button class="btn" data-console="${v.id}">Console</button>${v.type === "qemu" && spiceDisplay(v) ? `<button class="btn" data-spice="${v.id}">SPICE viewer</button>` : ""}<button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
               : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
       }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : v.hibernated ? 'title="Starting a hibernated VM resumes it, so there is no menu: Force off first"' : ""}><button class="btn" ${v.running || v.hibernated ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
