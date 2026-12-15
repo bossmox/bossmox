@@ -1,4 +1,5 @@
 import { advancedChanges } from "./guest-advanced.js";
+import { defaultCpuType } from "./device-options.js";
 
 type Config = Record<string, string | number | undefined>;
 type Kind = "qemu" | "lxc";
@@ -137,11 +138,16 @@ export function changesForm(kind: Kind, c: Config, changes: Record<string, unkno
   const qemu: Record<string, (v: unknown) => void> = {
     sockets: (v) => (form.sockets = String(whole(v, 1, 4, "Pick between 1 and 4 sockets."))),
     cpu: (v) => {
-      if (v === "") return on("cpu", "");
-      const type = typeof v === "string" && CPU.test(v) ? v : wrong("That processor type isn't valid.");
       const keep = String(c.cpu ?? "")
         .split(",")
         .filter((p) => p.includes("=") && !p.startsWith("cputype="));
+      // Back to the default type: its flags and other parts stay, written with the type Proxmox would use anyway.
+      if (v === "" && !keep.length) return on("cpu", "");
+      if (v === "") {
+        form.cpu = [defaultCpuType(c), ...keep].join(",");
+        return;
+      }
+      const type = typeof v === "string" && CPU.test(v) ? v : wrong("That processor type isn't valid.");
       form.cpu = [type, ...keep].join(",");
     },
     numa: (v) => (form.numa = bool(v, "NUMA")),

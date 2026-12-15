@@ -20,9 +20,21 @@ import { show } from "../../core/windows.js";
  * the window that shows them is open. The first run, at sign-in, covers windows that aren't open yet.
  */
 export async function loadCpuTypes(node) {
-  if (my.cpuTypes || !node) return;
+  // Asked again after a minute: a processor type made in Settings (0.3.8) shows up without reloading the page.
+  if (!node || (my.cpuTypes && Date.now() - (my.cpuTypesAt ?? 0) < 60_000)) return;
+  my.cpuTypesAt = Date.now();
   try {
     my.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
+    // An open Processor type list gains the new ones in place, so nothing being typed is lost.
+    const pick = document.querySelector("[data-set=cpu]");
+    if (pick)
+      for (const t of my.cpuTypes)
+        if (![...pick.options].some((o) => o.value === t)) {
+          const o = document.createElement("option");
+          o.value = t;
+          o.textContent = t;
+          pick.append(o);
+        }
   } catch {
     /* the common types are still offered */
   }

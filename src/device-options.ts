@@ -159,6 +159,12 @@ const unicastMac = (mac: string) => /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/.test(
 // Unpadded: BossMox never sends "=" inside a part's value, and Proxmox's pattern ({0,2}) and its decoder both take it without.
 const base64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/=+$/, "");
 
+/** The processor a VM with no type set runs as: Proxmox's get_default_cpu_type. */
+export function defaultCpuType(config: Config): string {
+  const kvm = String(config.kvm ?? "1") !== "0";
+  return config.arch === "aarch64" ? (kvm ? "host" : "max") : kvm ? "kvm64" : "qemu64";
+}
+
 /**
  * SMBIOS text is written base64 (Proxmox's own pattern allows nothing else past a plain word), so the page sends what a
  * person typed and it is encoded here. A value written plain before is encoded too, and base64=1 set, so every part
@@ -201,11 +207,7 @@ export function changeDevice(kind: string, config: Config, slot: string, shown: 
   // Proxmox won't take flags without a processor type. With no type set a VM runs as Proxmox's default for its
   // architecture (get_default_cpu_type), so that is written, and the processor stays what it was.
   let start = kind === "nic" ? plainNic(now) : now;
-  if (kind === "cpu" && (start === "" || start.split(",")[0]?.includes("="))) {
-    const kvm = String(config.kvm ?? "1") !== "0";
-    const type = config.arch === "aarch64" ? (kvm ? "host" : "max") : kvm ? "kvm64" : "qemu64";
-    start = start ? `${type},${start}` : type;
-  }
+  if (kind === "cpu" && (start === "" || start.split(",")[0]?.includes("="))) start = start ? `${defaultCpuType(config)},${start}` : defaultCpuType(config);
   if (kind === "smbios") [start, c] = smbiosBase64(start, c);
   try {
     const value = changeParts(field, start, c, allowed, slot);

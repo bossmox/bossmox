@@ -46,7 +46,7 @@ export function renderDetail() {
   if (my.tab === "overview" && v.running) loadAddress(v);
   if (my.tab === "overview") loadUsage();
   if (my.tab === "settings") {
-    if (!my.cpuTypes) loadCpuTypes(v.node);
+    loadCpuTypes(v.node);
     loadAdvanced(v.type);
     loadWaiting(v);
   }
