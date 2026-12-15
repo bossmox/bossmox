@@ -64,7 +64,7 @@ h1,h2,h3,p{margin:0}
 /* Health widget, the focal thing on the desktop */
 /* The widgets' shadows need room inside this scrolling box, or its edge cuts them off: padding gives the room, the
    matching negative margin keeps the widgets where they were, and the box still ends at the desktop's edge. */
-#side{width:calc(360px + 86px);max-width:100%;max-height:calc(100% + 52px);overflow:auto;padding:26px 26px 90px 60px;margin:-26px -26px -90px -60px;scrollbar-width:thin;display:grid;gap:14px;align-content:start;flex:none}
+#side{width:calc(360px + 86px);max-width:100%;max-height:calc(100% + 52px);overflow:auto;padding:26px 26px 64px 60px;margin:-26px -26px -64px -60px;scrollbar-width:thin;display:grid;gap:14px;align-content:start;flex:none}
 @media(min-width:1180px){#side{width:auto;grid-template-columns:320px 360px;align-items:start}#taskfeed{order:-1}}
 #taskfeed[hidden]{display:none}
 #taskfeed{background:var(--pane);backdrop-filter:blur(var(--blur));border:1px solid var(--line);border-radius:var(--r);padding:16px 20px 18px;box-shadow:var(--shadow)}
@@ -555,3 +555,4 @@ i.s1{background:var(--series1)}i.s2{background:var(--series2)}
 .helpbox p,.helpdoc p{margin:0 0 10px}
 .helpbox ul,.helpbox ol,.helpdoc ul,.helpdoc ol{margin:0 0 10px;padding-left:22px}
 #helplist .meta{padding:6px 12px 2px}
+.pickrow:disabled{opacity:.45;cursor:not-allowed}

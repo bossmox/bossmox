@@ -1,6 +1,6 @@
 /*
  * Which guests an action on several would act on, and why the rest are skipped. The server keeps the same rules
- * (src/several.ts ACTIONS) and refuses if its count differs from the one the dialog showed; a test keeps the two equal.
+ * (src/several.ts ACTIONS) and refuses if it would act on other guests than the dialog named; a test keeps the two equal.
  * No imports: the test loads this file on its own.
  */
 const RULES = {

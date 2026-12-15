@@ -73,7 +73,7 @@ test("a failure is that guest's line, not the whole job's", async () => {
   assert.match(job.guests[0]?.why ?? "", /guest refused/);
 });
 
-test("refused: a count that wasn't confirmed, a bad list, an unknown action, a busy cluster, a second job", async () => {
+test("refused: guests that weren't the ones confirmed, a bad list, an unknown action, a busy cluster, a second job", async () => {
   const { several, posted } = setup();
   // The dialog named one guest; the server would act on two: the guests changed, nothing is sent.
   await assert.rejects(several.start(who, "start", [102, 104], [102]), /changed since you looked/);
@@ -81,6 +81,7 @@ test("refused: a count that wasn't confirmed, a bad list, an unknown action, a b
   await assert.rejects(several.start(who, "start", [101, 102], [101]), /changed since you looked/);
   await assert.rejects(several.start(who, "start", [102, 104], 2), /confirmed/);
   await assert.rejects(several.start(who, "start", [102], [102, 999]), /confirmed/);
+  await assert.rejects(several.start(who, "start", [101], []), /confirmed/);
   await assert.rejects(several.start(who, "start", [102, 102], [102]), /isn't valid/);
   await assert.rejects(several.start(who, "start", ["102"], [102]), /isn't valid/);
   await assert.rejects(several.start(who, "stop", [102], [102]), /isn't valid/);

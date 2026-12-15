@@ -117,7 +117,7 @@ export function createSeveral(deps: SeveralDeps) {
       if (!Array.isArray(ids) || !ids.length || ids.length > MOST || !ids.every((i) => Number.isInteger(i) && i > 0) || new Set(ids).size !== ids.length)
         throw new HttpError(400, "That request isn't valid.");
       // The confirm is the guests the dialog said it would act on, by ID.
-      if (!Array.isArray(confirm) || !confirm.every((i) => Number.isInteger(i) && ids.includes(i))) throw new HttpError(400, "That wasn't confirmed.");
+      if (!Array.isArray(confirm) || !confirm.length || !confirm.every((i) => Number.isInteger(i) && ids.includes(i))) throw new HttpError(400, "That wasn't confirmed.");
       if (starting || (job && job.finished === null)) throw new HttpError(409, "Several guests are already being worked on. Wait for that to finish.");
       const busy = deps.busy();
       if (busy) throw new HttpError(409, busy);

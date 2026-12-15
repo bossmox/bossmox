@@ -200,7 +200,7 @@ export async function loadAddress(v) {
   // look-ahead over every running VM asks for addresses alone.
   const inside = my.sel === v.id && v.type === "qemu" && my.tab === "overview";
   if (got && Date.now() - got.at < 20000 && (!inside || got.asked || !got.known)) return;
-  my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, inside: got?.inside, asked: inside || got?.asked, at: Date.now() } };
+  my.addresses = { ...my.addresses, [v.id]: { list: got?.list ?? [], known: got?.known ?? true, inside: got?.inside, asked: inside, at: Date.now() } };
   if (v.type === "qemu" && !v.agent) {
     my.addresses[v.id].known = false;
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
@@ -209,7 +209,9 @@ export async function loadAddress(v) {
   }
   try {
     const r = await signal(`api/guest-addresses?server=${encodeURIComponent(v.node)}&guest=${v.id}&type=${v.type}${inside ? "&inside=1" : ""}`);
-    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside ?? got?.inside, asked: inside || got?.asked, at: Date.now() };
+    // Read again: another answer may have landed meanwhile.
+    const cur = my.addresses[v.id];
+    my.addresses[v.id] = { list: r.addresses, known: r.known, inside: r.inside ?? cur?.inside, asked: inside, at: Date.now() };
     if (my.sel === v.id && $("#vmaddr")) $("#vmaddr").textContent = addressWords(v);
     if (my.sel === v.id) drawAgentHelp(v);
   } catch {

@@ -30,7 +30,8 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const node = c.nodeUpgrade.running();
     if (node) throw new HttpError(409, `${node} is being upgraded. Wait for that to finish.`);
     if (c.upgradeSources.busy()) throw new HttpError(409, "BossMox is changing a node's update sources. Wait for that to finish.");
-    const adding = c.addNode.running() ?? c.removeNode.running() ?? c.shutdownAll.running();
+    // Several at once is in clusterChanging too (review 0.3.7).
+    const adding = c.clusterChanging();
     if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
   };
   /** Add, Remove or Shut down everything going: anything else that changes the cluster waits (R5, review 0.3.4 S M2). */
@@ -364,7 +365,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
       if (only && kind !== "upgrade" && kind !== "update") throw new HttpError(400, "That request isn't valid.");
       // A node's name confirms without regard to case, as for every other node action.
       if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait a moment, then start it.");
-      const adding = c.addNode.running() ?? c.removeNode.running() ?? c.shutdownAll.running();
+      const adding = c.clusterChanging();
       if (adding) throw new HttpError(409, `${adding} Wait for that to finish.`);
       // Shut down a node is confirmed with that node's name (ADR 0045).
       const confirmed = only

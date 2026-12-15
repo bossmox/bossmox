@@ -53,9 +53,9 @@ const FORMATS: Record<string, RegExp> = {
  * No control characters anywhere: Proxmox's config files are one setting per line. Direction switches, the zero-width
  * space and Unicode line breaks are refused too, so a note shows what it is. The joiners emoji and some scripts need stay.
  */
-const PLAIN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF]*$/u;
+const PLAIN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F}]*$/u;
 /** A piece of a packed value can't carry the separators that would start another piece. */
-const PIECE = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF,=]*$/u;
+const PIECE = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F},=]*$/u;
 /** A number as a person types it: no hex, no exponent, no spaces. */
 const NUMBER = /^-?\d+(\.\d+)?$/;
 /** A string field with no length of its own is still capped. */
@@ -77,7 +77,7 @@ export function perlToJs(pattern: string) {
  * Perl forms JavaScript compiles without complaint but reads as something else (`\A`, `\Z`, `\h`, `\R`, `\K`, `\G`,
  * `\x{..}`, POSIX classes, inline flags like `(?i)`): a pattern with one is refused, not misread.
  */
-const PERL_ONLY = /\\[AZhRKGHVNXQEevpP]|\\x\{|\[\[:|\(\?(?![:=!<])/;
+const PERL_ONLY = /\\(?=[A-Za-z])(?![dDsSwWbBnrtfxz])|\\x\{|\[\[:|\(\?(?![:=!<])/;
 
 function compiled(pattern: string) {
   if (PERL_ONLY.test(perlToJs(pattern))) return null;

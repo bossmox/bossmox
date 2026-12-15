@@ -142,7 +142,7 @@ test("invisible and direction-changing characters are refused in free text", () 
 });
 
 test("Perl forms JavaScript would misread are refused; every pattern in the pinned schema still compiles", () => {
-  for (const p of ["\\p{L}+", "\\Qa.b\\E", "\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
+  for (const p of ["\\g1", "\\a", "\\p{L}+", "\\Qa.b\\E", "\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
   assert.equal(checkable({ description: "", type: "string", pattern: "(?:a|b)(?=c)" }), true);
   assert.equal(checkable({ description: "", type: "string", format: "constructor" }), false);
   const patterns: string[] = [];

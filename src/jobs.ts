@@ -1498,6 +1498,8 @@ export function createJobs(ctx: JobsContext) {
         const words = `${back.length ? ` The discs taken out were put back (${back.join(", ")}).` : ""}${out.length ? ` These still have their disc out: ${out.join(", ")}; Change disc on the VM's Hardware tab puts it back.` : ""}`;
         if (err instanceof HttpError) throw new HttpError(err.status, `${err.message}${words}`);
         if (!words) throw err;
+        // Proxmox's own status and reason stay (a 401 still ends the session, a 403 still says so).
+        if (err instanceof PveError) throw new PveError(err.status, err.message, `${err.reason ?? err.message} Nothing was moved.${words}`);
         throw new HttpError(502, `${err instanceof Error ? err.message : "Proxmox didn't answer."} Nothing was moved.${words}`);
       }
       for (const n of nodes) for (const v of n.vms) if (discsOf.has(v.id)) v.discs = discsOf.get(v.id);

@@ -825,7 +825,11 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       ...(text(body.guest, 12) ? { guest: text(body.guest, 12) } : {}),
       // Which mapping, and which device on a VM (review 0.3.7): the request's own values, already checked by the action.
       ...(action.startsWith("object-")
-        ? { kind: text(body.kind, 24), id: text(body.id, 64) || (body.values && typeof body.values === "object" ? text((body.values as Record<string, unknown>).id, 64) : "") }
+        ? {
+            kind: text(body.kind, 24),
+            // An add takes its name from values, the only place the action reads it; a top-level id there is ignored.
+            id: action === "object-add" ? (body.values && typeof body.values === "object" ? text((body.values as Record<string, unknown>).id, 64) : "") : text(body.id, 64),
+          }
         : {}),
       ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
       ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),

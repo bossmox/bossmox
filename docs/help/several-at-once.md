@@ -19,8 +19,8 @@ On a node's page, **All its guests** does the same for every guest on that node.
 
 - Templates are left out, and so are guests that are already in the state asked for (Start skips running ones, for example).
 - Containers are left out of Pause, Hibernate and Resume.
-- The number in the confirm is the number BossMox will act on. If a guest changes state between your look and your press, so that number is no longer right, nothing is done and BossMox asks you to look again.
-- Only one group runs at a time, and not while an update run, a set of moves, Add or Remove a node or Shut down everything is going.
+- The confirm names the guests BossMox will act on. If any of them change state between your look and your press, nothing is done and BossMox asks you to look again.
+- Only one group runs at a time, and not while an update run, a set of moves, a one-node upgrade, Add or Remove a node or Shut down everything is going. Those wait for the group too.
 - Each action runs with your own Proxmox sign-in, so a guest you can't control is reported, not touched.
 
 ## If something goes wrong

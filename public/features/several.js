@@ -73,6 +73,7 @@ async function startSeveral(what, guests, acting, server) {
     showSeveral();
     follow();
   } catch (err) {
+    if (mine !== gen) return;
     failDialog(`Couldn't ${SEVERAL_WORDS[what].verb.toLowerCase()} them`, err);
   }
 }
