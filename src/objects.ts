@@ -57,6 +57,25 @@ const mapping = (bus: "usb" | "pci", noun: string, extra: ObjectField[] = []): O
 export const OBJECT_TYPES: Record<string, ObjectType> = {
   "usb-mapping": mapping("usb", "USB device mapping"),
   "pci-mapping": mapping("pci", "PCI device mapping", [{ name: "mdev", label: "Can be split into mediated devices (some GPUs)" }]),
+  // A folder on the nodes a VM can see as a shared folder (virtiofs, 0.3.8).
+  "dir-mapping": {
+    kind: "dir-mapping",
+    noun: "shared folder",
+    list: "/cluster/mapping/dir",
+    item: (id) => `/cluster/mapping/dir/${encodeURIComponent(id)}`,
+    add: "POST /cluster/mapping/dir",
+    edit: "PUT /cluster/mapping/dir/{id}",
+    fields: [
+      { name: "id", label: "Name", help: "What VMs will ask for, such as media or projects. Letters, numbers, - and _." },
+      { name: "description", label: "Notes" },
+      {
+        name: "map",
+        label: "Where the folder is on each node",
+        help: "The same folder on every node a VM using it can run on, such as a share each node mounts.",
+        parts: { node: "Node", path: "Folder on that node, like /mnt/media" },
+      },
+    ],
+  },
 };
 
 export function objectType(kind: unknown): ObjectType {

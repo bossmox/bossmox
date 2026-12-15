@@ -168,6 +168,35 @@ export function checkField(field: SchemaField, value: unknown, label: string): s
   return out.join(",");
 }
 
+/**
+ * Changes some parts of a packed value and keeps the rest exactly as it was, in place (ADR 0056). Only the parts named
+ * in `allowed` can change; parts BossMox can't check (a volume, its size) are kept, never rewritten. An emptied part is
+ * removed if Proxmox lets it be missing.
+ */
+export function changeParts(field: SchemaField, current: string, changes: Record<string, unknown>, allowed: readonly string[], label: string): string {
+  if (!field.parts) return fail(`BossMox can't check ${label}, so it wasn't sent.`);
+  const parts = field.parts;
+  const keyless = Object.entries(parts).find(([, p]) => p.default_key)?.[0];
+  const pieces = current.split(",").filter(Boolean);
+  const keyOf = (piece: string) => (piece.includes("=") ? piece.slice(0, piece.indexOf("=")) : keyless);
+  for (const [key, value] of Object.entries(changes)) {
+    const part = allowed.includes(key) && Object.hasOwn(parts, key) ? parts[key] : undefined;
+    if (!part || part.alias !== undefined) fail(`${label} (${key}) can't be changed here.`);
+    const at = pieces.findIndex((piece) => keyOf(piece) === key);
+    if (value === "" || value === null || value === undefined) {
+      if (part?.default_key || (!part?.optional && part?.default === undefined)) fail(`${label} needs ${key}.`);
+      if (at >= 0) pieces.splice(at, 1);
+      continue;
+    }
+    const checked = checkPlain(part as SchemaField, value, `${label} (${key})`, true);
+    const piece = part?.default_key ? checked : `${key}=${checked}`;
+    if (at >= 0) pieces[at] = piece;
+    else if (part?.default_key) pieces.unshift(piece);
+    else pieces.push(piece);
+  }
+  return pieces.join(",");
+}
+
 /** The most entries a list may have: a mapping names one device per node. */
 const MAX_LIST = 64;
 

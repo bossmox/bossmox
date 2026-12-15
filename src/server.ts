@@ -46,6 +46,7 @@ import type { Action } from "./actions/action.js";
 import { clusterActions } from "./actions/cluster.js";
 import { guestActions } from "./actions/guests.js";
 import { objectActions } from "./actions/objects.js";
+import { vmToolActions } from "./actions/vm-tools.js";
 import { storageActions } from "./actions/storage.js";
 import { backupActions } from "./actions/backups.js";
 import { createAlerts } from "./alerts.js";
@@ -746,6 +747,7 @@ const ACTIONS: Record<string, Action> = {
   ...storageActions(actionContext),
   ...backupActions(actionContext),
   ...objectActions(actionContext),
+  ...vmToolActions(actionContext),
 };
 
 async function openNodeTerminal(res: http.ServerResponse, name: string, session: Session, form: Record<string, string>) {
@@ -757,6 +759,13 @@ async function openConsole(res: http.ServerResponse, body: Record<string, unknow
   const name = text(body.server, 64);
   if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
   const { path } = guestPath(name, body);
+  // A VM's serial port (0.3.8) is a text console, like a container's.
+  const serial = body.serial === undefined ? "" : text(body.serial, 8);
+  if (serial) {
+    if (!/^serial[0-3]$/.test(serial) || body.type === "lxc") return json(res, 400, { error: "That request isn't valid." });
+    const proxy = await pve.post<TermProxy>(`${path}/termproxy`, session, { serial });
+    return json(res, 200, { terminal: terminals.prepare(name, session, proxy, { path }) });
+  }
   if (body.type === "lxc") {
     const proxy = await pve.post<TermProxy>(`${path}/termproxy`, session);
     return json(res, 200, { terminal: terminals.prepare(name, session, proxy, { path }) });
@@ -793,7 +802,7 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
   if (!session) return json(res, 401, { error: "Sign in to continue." });
   try {
     if (action === "guest-console") {
-      audit("console", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12) });
+      audit("console", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12), ...(body.serial !== undefined ? { serial: text(body.serial, 8) } : {}) });
       return await openConsole(res, body, session);
     }
     const name = text(body.server, 64);
@@ -839,6 +848,15 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
         : {}),
       ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
       ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),
+      // Every VM tool (0.3.8): which slot, and the kind, bus or what where the action has one.
+      ...(VM_TOOLS.has(action)
+        ? {
+            slot: text(body.slot ?? body.disk ?? body.unused, 16),
+            ...(text(body.kind, 12) ? { kind: text(body.kind, 12) } : {}),
+            ...(text(body.bus, 8) ? { bus: text(body.bus, 8) } : {}),
+            ...(text(body.what, 8) ? { what: text(body.what, 8) } : {}),
+          }
+        : {}),
       // Whose password was reset, never the password.
       ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).
@@ -876,6 +894,21 @@ function setCookie(id: string, maxAge: number): Record<string, string> {
 const readJson = (req: http.IncomingMessage) => readJsonBody(req, { maxBytes: MAX_BODY, waitMs: BODY_WAIT_MS });
 
 /** Who did what, for anyone looking into an incident. Names and addresses only, never tickets, passwords or request bodies. */
+const VM_TOOLS = new Set([
+  "device-change",
+  "disk-detach",
+  "disk-attach",
+  "disk-bus",
+  "disc-drive-add",
+  "disc-drive-remove",
+  "firmware-add",
+  "firmware-remove",
+  "serial-add",
+  "serial-remove",
+  "folder-add",
+  "folder-remove",
+]);
+
 function audit(event: string, who: string, address: string, fields: Record<string, string | number> = {}) {
   console.log(auditLine(new Date(), event, who, address, fields));
 }

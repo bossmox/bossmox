@@ -5,12 +5,13 @@
 import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { advancedForm } from "../guest-advanced.js";
+import { deviceForm } from "../device-options.js";
 import { agentInside } from "../guest-agent.js";
 import { nodeDevices, objectForm, objectType, objectView } from "../objects.js";
 import { waitingChanges } from "../guest-settings.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
-import { pickAddresses } from "../hardware.js";
+import { HardwareError, pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
 import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
@@ -167,6 +168,15 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/several": async (_route, session, _params, _req, res) => {
       // Only the person who started it (or root) sees the names in it.
       return json(res, 200, { job: c.several.current(session) });
+    },
+    "/api/device-form": async (_route, _session, params, _req, res) => {
+      // The parts of one VM device a person may change (ADR 0056), from the pinned schema. The same for everyone.
+      try {
+        return json(res, 200, { parts: deviceForm(params.get("kind") ?? "", params.get("slot") ?? "") });
+      } catch (err) {
+        if (err instanceof HardwareError) return json(res, 400, { error: err.message });
+        throw err;
+      }
     },
     "/api/guest-advanced": async (_route, _session, params, _req, res) => {
       // The Advanced fields for one kind of guest, from Proxmox's pinned schema (ADR 0055). The same for everyone.

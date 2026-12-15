@@ -53,6 +53,7 @@ export function drawSettings() {
     ${redundancySection()}
     ${objectSection("usb-mapping", "USB devices for VMs", "Name a USB device once, with where it's plugged in on each node. Then add it to a VM from the VM's Hardware tab, and the VM can still move between those nodes.")}
     ${objectSection("pci-mapping", "PCI devices for VMs", "The same for graphics cards and other PCI devices. The node needs IOMMU turned on in its firmware and boot settings.")}
+    ${objectSection("dir-mapping", "Shared folders for VMs", "Name a folder on the nodes once. Then share it with a VM from the VM's Hardware tab; the system inside mounts it with virtiofs.")}
     ${supportSection()}`;
 }
 

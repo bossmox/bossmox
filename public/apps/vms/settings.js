@@ -200,6 +200,7 @@ export function settingsPane(v) {
     <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("sockets", "Sockets", s.sockets, 'min="1" max="4"')}</div>
     <p class="meta">Sockets: leave at 1 unless software inside is licensed per socket. Cores are what make it faster.</p>
     ${setPick("cpu", "Type", cpu, s.cpu)}
+    <p class="meta"><button type="button" class="btn" data-devopts="cpu" data-slot="cpu">Processor flags</button> Nested virtualization, AES and the Spectre fixes, each on, off or as the type has it.</p>
     <div class="createrow">${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
     ${setCheck("numa", "NUMA: only for a big VM on a node with more than one physical processor", s.numa)}
     <h3 class="sethead">Memory</h3>
@@ -392,8 +393,15 @@ const discName = (disc) => (disc === "" ? "Empty" : disc === "cdrom" ? "The node
 /** Every disc drive a VM has (ADR 0026). With none, the usual ide2 drive can still be given a disc. */
 export function discSection(v) {
   const drives = v.discDrives ?? [];
-  if (!drives.length) return v.discLocked ? "" : `<div class="hwhead"><h3>Disc drive</h3><button class="btn" data-gdisc="ide2">Change disc</button></div><div class="snap"><div>Empty</div></div>`;
-  return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3></div>${drives.map((d) => `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div><div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button></div></div>`).join("")}`;
+  const add = `<button class="btn" data-discdriveadd="1">Add a disc drive</button>`;
+  if (!drives.length)
+    return `<div class="hwhead"><h3>Disc drive</h3><span class="actions">${v.discLocked ? "" : `<button class="btn" data-gdisc="ide2">Change disc</button>`}${add}</span></div><div class="snap"><div>${v.discLocked ? "None" : "Empty"}</div></div>`;
+  return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3>${add}</div>${drives
+    .map(
+      (d) =>
+        `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div><div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button><button class="btn" data-discdriveremove="${esc(d.slot)}">Remove</button></div></div>`,
+    )
+    .join("")}`;
 }
 
 export async function askGuestDisc(slot = "ide2") {

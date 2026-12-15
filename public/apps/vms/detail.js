@@ -7,6 +7,7 @@ import { loadUsage, usagePane } from "../../features/usage.js";
 import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
+import { deviceSections } from "./devices.js";
 import { checkSnapshots } from "./lifecycle.js";
 import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
@@ -73,9 +74,9 @@ const TAB = {
   hardware: (v) => {
     const lock = v.template ? "" : "1";
     const disk = (d) =>
-      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.storage.startsWith("/") ? "" : `<button class="btn" data-diskmove="${esc(d.slot)}">Move</button>`}${d.boot ? "" : `<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
+      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions">${v.type === "qemu" ? `<button class="btn" data-devopts="disk" data-slot="${esc(d.slot)}">Options</button>` : ""}<button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.storage.startsWith("/") ? "" : `<button class="btn" data-diskmove="${esc(d.slot)}">Move</button>`}${v.type === "qemu" ? `<button class="btn" data-diskbus="${esc(d.slot)}">Change bus</button>` : ""}${d.boot ? "" : `${v.type === "qemu" ? `<button class="btn" data-diskdetach="${esc(d.slot)}">Detach</button>` : ""}<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
     const nic = (n) =>
-      `<div class="snap"><div>${esc(n.bridge || "Not connected")}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}<small>${v.type === "lxc" ? `${esc(addrWords(n))}, ` : ""}${esc(n.model)}, ${esc(n.mac)}</small></div><div class="actions">${lock && v.type === "lxc" ? `<button class="btn" data-addrchange="${esc(n.slot)}">Change address</button>` : ""}${lock && v.nics.length > 1 ? `<button class="btn" data-nicremove="${esc(n.slot)}">Remove</button>` : ""}</div></div>`;
+      `<div class="snap"><div>${esc(n.bridge || "Not connected")}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}<small>${v.type === "lxc" ? `${esc(addrWords(n))}, ` : ""}${esc(n.model)}, ${esc(n.mac)}</small></div><div class="actions">${lock && v.type === "qemu" ? `<button class="btn" data-devopts="nic" data-slot="${esc(n.slot)}">Change</button>` : ""}${lock && v.type === "lxc" ? `<button class="btn" data-addrchange="${esc(n.slot)}">Change address</button>` : ""}${lock && v.nics.length > 1 ? `<button class="btn" data-nicremove="${esc(n.slot)}">Remove</button>` : ""}</div></div>`;
     return `${v.configLoaded ? "" : `<p class="meta">Proxmox didn't return this guest's settings.</p>`}
       <div class="hwhead"><h3>Disks</h3>${lock ? `<button class="btn" data-diskadd="1">Add a disk</button>` : ""}</div>${v.disks.map(disk).join("") || `<p class="empty">No disks.</p>`}
       ${v.type === "qemu" ? discSection(v) : ""}
@@ -94,6 +95,7 @@ const TAB = {
       }
       ${v.type === "qemu" ? cloudInitSection(v, lock) : ""}
       ${v.type === "qemu" && v.bootOrder ? bootSection(v, lock) : ""}
+      ${v.type === "qemu" ? deviceSections(v, lock) : ""}
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (
