@@ -75,6 +75,9 @@ export function replicationPlan(node: string, config: Config, storages: RawStora
   return { ready: used.length > 0 && !notZfs.length, noDisks: !used.length, notZfs, targets };
 }
 
+/** 2001-09-09: any real time Proxmox gives is after it. */
+const EPOCH = 1_000_000_000;
+
 const ownJob = (guest: string, j: RawJob) => String(j.guest ?? JOB.exec(j.id)?.[1] ?? "") === guest;
 
 /** A VM's jobs with how each last went. */
@@ -91,8 +94,9 @@ export function jobsFor(guest: string, jobs: RawJob[], statuses: RawStatus[]) {
         comment: j.comment ?? "",
         disabled: [1, "1", true].includes(j.disable as never),
         removing: Boolean(j.remove_job),
-        ...(s?.last_sync ? { lastSync: s.last_sync } : {}),
-        ...(s?.next_sync ? { nextSync: s.next_sync } : {}),
+        // Before a job's first run Proxmox's times are small counts, not dates (the page said "Jan 1, 1970").
+        ...(s?.last_sync && s.last_sync > EPOCH ? { lastSync: s.last_sync } : {}),
+        ...(s?.next_sync && s.next_sync > EPOCH ? { nextSync: s.next_sync } : {}),
         ...(s?.duration !== undefined ? { duration: s.duration } : {}),
         failCount: s?.fail_count ?? 0,
         ...(s?.error ? { error: String(s.error).slice(0, 400) } : {}),

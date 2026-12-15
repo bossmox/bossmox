@@ -67,5 +67,8 @@ test("A VM's jobs come with how each last went", () => {
     ],
     [{ id: "191-0", last_sync: 100, fail_count: 2, error: "no space" }],
   );
-  assert.deepEqual(out, [{ id: "191-0", target: "n2", schedule: "*/5", comment: "", disabled: true, removing: false, lastSync: 100, failCount: 2, error: "no space" }]);
+  assert.deepEqual(out, [{ id: "191-0", target: "n2", schedule: "*/5", comment: "", disabled: true, removing: false, failCount: 2, error: "no space" }]);
+  // Real times come through; a not-yet-run job's small numbers don't.
+  assert.deepEqual(jobsFor("191", [{ id: "191-0" }], [{ id: "191-0", last_sync: 1797358142, next_sync: 300 }])[0]?.lastSync, 1797358142);
+  assert.equal(jobsFor("191", [{ id: "191-0" }], [{ id: "191-0", next_sync: 300 }])[0]?.nextSync, undefined);
 });
