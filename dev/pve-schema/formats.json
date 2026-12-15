@@ -1,0 +1,364 @@
+{
+   "formats" : {
+      "pve-qemu-sev-fmt" : {
+         "allow-smt" : {
+            "default" : 1,
+            "description" : "Sets policy bit to allow Simultaneous Multi Threading (SMT) (Ignored unless for SEV-SNP)",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "kernel-hashes" : {
+            "default" : 0,
+            "description" : "Add kernel hashes to guest firmware for measured linux kernel launch",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "no-debug" : {
+            "default" : 0,
+            "description" : "Sets policy bit to disallow debugging of guest",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "no-key-sharing" : {
+            "default" : 0,
+            "description" : "Sets policy bit to disallow key sharing with other guests (Ignored for SEV-SNP)",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "type" : {
+            "default_key" : 1,
+            "description" : "Enable standard SEV with type='std' or enable experimental SEV-ES with the 'es' option or enable experimental SEV-SNP with the 'snp' option.",
+            "enum" : [
+               "std",
+               "es",
+               "snp"
+            ],
+            "format_description" : "sev-type",
+            "maxLength" : 3,
+            "type" : "string"
+         }
+      },
+      "pve-qemu-tdx-fmt" : {
+         "attestation" : {
+            "default" : 1,
+            "description" : "Enable TDX attestation by including quote-generation-socket",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "type" : {
+            "default_key" : 1,
+            "description" : "Enable TDX",
+            "enum" : [
+               "tdx"
+            ],
+            "format_description" : "tdx-type",
+            "type" : "string"
+         },
+         "vsock-cid" : {
+            "default" : 2,
+            "description" : "CID for vsock of Quote Generation Service",
+            "minimum" : 2,
+            "optional" : 1,
+            "type" : "integer"
+         },
+         "vsock-port" : {
+            "default" : 4050,
+            "description" : "Port for vsock of Quote Generation Service",
+            "minimum" : 0,
+            "optional" : 1,
+            "type" : "integer"
+         }
+      },
+      "pve-qm-rng" : {
+         "max_bytes" : {
+            "default" : 1024,
+            "description" : "Maximum bytes of entropy allowed to get injected into the guest every 'period' milliseconds. Use `0` to disable limiting (potentially dangerous!).",
+            "optional" : 1,
+            "type" : "integer"
+         },
+         "period" : {
+            "default" : 1000,
+            "description" : "Every 'period' milliseconds the entropy-injection quota is reset, allowing the guest to retrieve another 'max_bytes' of entropy.",
+            "optional" : 1,
+            "type" : "integer"
+         },
+         "source" : {
+            "default_key" : 1,
+            "description" : "The file on the host to gather entropy from. Using urandom does *not* decrease security in any meaningful way, as it's still seeded from real entropy, and the bytes provided will most likely be mixed with real entropy on the guest as well. '/dev/hwrng' can be used to pass through a hardware RNG from the host.",
+            "enum" : [
+               "/dev/urandom",
+               "/dev/random",
+               "/dev/hwrng"
+            ],
+            "type" : "string"
+         }
+      },
+      "pve-qm-smbios1" : {
+         "base64" : {
+            "description" : "Flag to indicate that the SMBIOS values are base64 encoded",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "family" : {
+            "description" : "Set SMBIOS1 family string.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         },
+         "manufacturer" : {
+            "description" : "Set SMBIOS1 manufacturer.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         },
+         "product" : {
+            "description" : "Set SMBIOS1 product ID.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         },
+         "serial" : {
+            "description" : "Set SMBIOS1 serial number.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         },
+         "sku" : {
+            "description" : "Set SMBIOS1 SKU string.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         },
+         "uuid" : {
+            "description" : "Set SMBIOS1 UUID.",
+            "format_description" : "UUID",
+            "optional" : 1,
+            "pattern" : "[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+            "type" : "string"
+         },
+         "version" : {
+            "description" : "Set SMBIOS1 version.",
+            "format_description" : "Base64 encoded string",
+            "optional" : 1,
+            "pattern" : "[A-Za-z0-9+\\/]+={0,2}",
+            "type" : "string"
+         }
+      },
+      "pve-qm-watchdog" : {
+         "action" : {
+            "description" : "The action to perform if after activation the guest fails to poll the watchdog in time.",
+            "enum" : [
+               "reset",
+               "shutdown",
+               "poweroff",
+               "pause",
+               "debug",
+               "none"
+            ],
+            "optional" : 1,
+            "type" : "string"
+         },
+         "model" : {
+            "default" : "i6300esb",
+            "default_key" : 1,
+            "description" : "Watchdog type to emulate.",
+            "enum" : [
+               "i6300esb"
+            ],
+            "optional" : 1,
+            "type" : "string"
+         }
+      },
+      "pve-vm-cpu-conf" : {
+         "cputype" : {
+            "default" : "kvm64",
+            "default_key" : 1,
+            "description" : "Emulated CPU type. Can be default or custom name (custom model names must be prefixed with 'custom-').",
+            "format_description" : "string",
+            "optional" : 1,
+            "type" : "string"
+         },
+         "flags" : {
+            "description" : "List of additional CPU flags separated by ';'. Use '+FLAG' to enable, '-FLAG' to disable a flag. There is a special 'nested-virt' shorthand which controls nested virtualization for the current CPU ('svm' for AMD and 'vmx' for Intel). Custom CPU models can specify any flag supported by QEMU/KVM, VM-specific flags must be from the following set for security reasons: aes, amd-no-ssb, amd-ssbd, hv-evmcs, hv-tlbflush, ibpb, md-clear, nested-virt, pcid, pdpe1gb, spec-ctrl, ssbd, virt-ssbd",
+            "format_description" : "+FLAG[;-FLAG...]",
+            "optional" : 1,
+            "pattern" : "(?^u:(?^u:([+-])([a-zA-Z0-9\\-_\\.]+))(;(?^u:([+-])([a-zA-Z0-9\\-_\\.]+)))*)",
+            "type" : "string"
+         },
+         "guest-phys-bits" : {
+            "description" : "Number of physical address bits available to the guest.",
+            "maximum" : 64,
+            "minimum" : 32,
+            "optional" : 1,
+            "type" : "integer"
+         },
+         "hidden" : {
+            "default" : 0,
+            "description" : "Do not identify as a KVM virtual machine. Only affects vCPUs with x86-64 architecture.",
+            "optional" : 1,
+            "type" : "boolean"
+         },
+         "hv-vendor-id" : {
+            "description" : "The Hyper-V vendor ID. Some drivers or programs inside Windows guests need a specific ID.",
+            "format_description" : "vendor-id",
+            "optional" : 1,
+            "pattern" : "(?^u:[a-zA-Z0-9]{1,12})",
+            "type" : "string"
+         },
+         "level" : {
+            "description" : "Maximum input value for the basic CPUID leaves the guest can query - that is the vendor (leaf 0), family/model/stepping and feature bits (leaf 1), cache and topology info (leaves 4 and B), and so on. Higher-numbered leaves are hidden. Setting '30' is a common workaround for Hyper-V boot failures on Windows guests running on recent Intel hosts. Only applies when the vCPU architecture is x86_64.",
+            "maximum" : 4294967295,
+            "minimum" : 0,
+            "optional" : 1,
+            "type" : "integer"
+         },
+         "phys-bits" : {
+            "description" : "The physical memory address bits that are reported to the guest OS. Should be smaller or equal to the host's. Set to 'host' to use value from host CPU, but note that doing so will break live migration to CPUs with other values.",
+            "format" : "pve-phys-bits",
+            "format_description" : "8-64|host",
+            "optional" : 1,
+            "type" : "string"
+         },
+         "reported-model" : {
+            "default" : "kvm64",
+            "description" : "CPU model and vendor to report to the guest. Must be a QEMU/KVM supported model. Only valid for custom CPU model definitions, default models will always report themselves to the guest OS.",
+            "enum" : [
+               "486",
+               "a64fx",
+               "athlon",
+               "Broadwell",
+               "Broadwell-IBRS",
+               "Broadwell-noTSX",
+               "Broadwell-noTSX-IBRS",
+               "Cascadelake-Server",
+               "Cascadelake-Server-noTSX",
+               "Cascadelake-Server-v2",
+               "Cascadelake-Server-v4",
+               "Cascadelake-Server-v5",
+               "Cascadelake-Server-v6",
+               "Cascadelake-Server-v7",
+               "ClearwaterForest",
+               "ClearwaterForest-v2",
+               "ClearwaterForest-v3",
+               "ClearwaterForest-v4",
+               "Conroe",
+               "Cooperlake",
+               "Cooperlake-v2",
+               "core2duo",
+               "coreduo",
+               "cortex-a35",
+               "cortex-a53",
+               "cortex-a55",
+               "cortex-a57",
+               "cortex-a710",
+               "cortex-a72",
+               "cortex-a76",
+               "cortex-a78ae",
+               "DiamondRapids",
+               "DiamondRapids-v2",
+               "EPYC",
+               "EPYC-Genoa",
+               "EPYC-Genoa-v2",
+               "EPYC-Genoa-v3",
+               "EPYC-IBPB",
+               "EPYC-Milan",
+               "EPYC-Milan-v2",
+               "EPYC-Milan-v3",
+               "EPYC-Milan-v4",
+               "EPYC-Rome",
+               "EPYC-Rome-v2",
+               "EPYC-Rome-v3",
+               "EPYC-Rome-v4",
+               "EPYC-Rome-v5",
+               "EPYC-Turin",
+               "EPYC-Turin-v2",
+               "EPYC-v3",
+               "EPYC-v4",
+               "EPYC-v5",
+               "GraniteRapids",
+               "GraniteRapids-v2",
+               "GraniteRapids-v3",
+               "GraniteRapids-v4",
+               "GraniteRapids-v5",
+               "GraniteRapids-v6",
+               "GraniteRapids-v7",
+               "Haswell",
+               "Haswell-IBRS",
+               "Haswell-noTSX",
+               "Haswell-noTSX-IBRS",
+               "host",
+               "Icelake-Client",
+               "Icelake-Client-noTSX",
+               "Icelake-Server",
+               "Icelake-Server-noTSX",
+               "Icelake-Server-v3",
+               "Icelake-Server-v4",
+               "Icelake-Server-v5",
+               "Icelake-Server-v6",
+               "Icelake-Server-v7",
+               "Icelake-Server-v8",
+               "Icelake-Server-v9",
+               "IvyBridge",
+               "IvyBridge-IBRS",
+               "KnightsMill",
+               "kvm32",
+               "kvm64",
+               "max",
+               "Nehalem",
+               "Nehalem-IBRS",
+               "neoverse-n1",
+               "neoverse-n2",
+               "neoverse-v1",
+               "Opteron_G1",
+               "Opteron_G2",
+               "Opteron_G3",
+               "Opteron_G4",
+               "Opteron_G5",
+               "Penryn",
+               "pentium",
+               "pentium2",
+               "pentium3",
+               "phenom",
+               "qemu32",
+               "qemu64",
+               "SandyBridge",
+               "SandyBridge-IBRS",
+               "SapphireRapids",
+               "SapphireRapids-v2",
+               "SapphireRapids-v3",
+               "SapphireRapids-v4",
+               "SapphireRapids-v5",
+               "SapphireRapids-v6",
+               "SapphireRapids-v7",
+               "SapphireRapids-v8",
+               "SierraForest",
+               "SierraForest-v2",
+               "SierraForest-v3",
+               "SierraForest-v4",
+               "SierraForest-v5",
+               "SierraForest-v6",
+               "Skylake-Client",
+               "Skylake-Client-IBRS",
+               "Skylake-Client-noTSX-IBRS",
+               "Skylake-Client-v4",
+               "Skylake-Server",
+               "Skylake-Server-IBRS",
+               "Skylake-Server-noTSX-IBRS",
+               "Skylake-Server-v4",
+               "Skylake-Server-v5",
+               "Skylake-Server-v6",
+               "Westmere",
+               "Westmere-IBRS"
+            ],
+            "optional" : 1,
+            "type" : "string"
+         }
+      }
+   },
+   "source" : "pve-manager/9.3.1/4cbab754a7da645d (running kernel: 7.0.14-33-pve)"
+}

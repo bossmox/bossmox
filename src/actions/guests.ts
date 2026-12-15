@@ -26,6 +26,7 @@ import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
 import type { Action } from "./action.js";
 import { HttpError } from "../http-error.js";
+import { withDigest } from "../vm-devices.js";
 
 const POWER = new Set(["start", "shutdown", "reboot", "stop", "suspend", "resume", "hibernate"]);
 /** Pause, hibernate and resume are for VMs only: Proxmox's container suspend is experimental and failed on the lab (0.3.7). */
@@ -271,12 +272,12 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       // This one erases data, so it needs the typed word, and the disk is cleared rather than left detached.
       if (body.confirm !== "erase") throw new HttpError(400, "That wasn't confirmed.");
       const slot = text(body.disk, 16);
-      const before = await withConfig(path, who, (c) => ({ config: c, form: removeDiskForm(kindOf(body), c, slot) }));
+      const before = await withConfig(path, who, (c) => ({ config: c, form: withDigest(removeDiskForm(kindOf(body), c, slot, body.shown), c) }));
       const volume = String(before.config[slot]).split(",")[0];
       await pve.put<null>(`${path}/config`, who, before.form);
       const after = await pve.get<RawConfig>(`${path}/config`, who.ticket);
       const unused = Object.entries(after).find(([k, v]) => /^unused\d+$/.test(k) && String(v) === volume)?.[0];
-      if (unused) await pve.put<null>(`${path}/config`, who, { delete: unused });
+      if (unused) await pve.put<null>(`${path}/config`, who, withDigest({ delete: unused }, after));
       return null;
     },
     "disk-move": async (name, who, body) => {

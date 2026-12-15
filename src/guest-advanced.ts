@@ -59,6 +59,8 @@ export const LEFT_OUT: Record<GuestKind, ReadonlySet<string>> = {
     "cicustom",
     "citype",
     "ciupgrade",
+    // SMBIOS has its own form, which writes the text as Proxmox's base64 (0.3.8)
+    "smbios1",
     // disks with their own screens
     "efidisk0",
     "tpmstate0",

@@ -7,6 +7,8 @@ import { loadUsage, usagePane } from "../../features/usage.js";
 import { dotClass, selected, stateWord, typeIcon } from "./list.js";
 import { haRow } from "./ha.js";
 import { addrWords } from "./hardware.js";
+import { deviceSections, spiceDisplay } from "./devices.js";
+import { replicationSection } from "./replication.js";
 import { checkSnapshots } from "./lifecycle.js";
 import { discSection, loadAdvanced, loadCpuTypes, loadWaiting, settingsPane, waitingWords } from "./settings.js";
 import { guestTypeWord } from "../../features/guest-list.js";
@@ -35,7 +37,7 @@ export function renderDetail() {
           : v.paused
             ? `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="stop">Force off</button>`
             : v.running
-              ? `<button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
+              ? `<button class="btn" data-console="${v.id}">Console</button>${v.type === "qemu" && spiceDisplay(v) ? `<button class="btn" data-spice="${v.id}">SPICE viewer</button>` : ""}<button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
               : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
       }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : v.hibernated ? 'title="Starting a hibernated VM resumes it, so there is no menu: Force off first"' : ""}><button class="btn" ${v.running || v.hibernated ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
@@ -45,7 +47,7 @@ export function renderDetail() {
   if (my.tab === "overview" && v.running) loadAddress(v);
   if (my.tab === "overview") loadUsage();
   if (my.tab === "settings") {
-    if (!my.cpuTypes) loadCpuTypes(v.node);
+    loadCpuTypes(v.node);
     loadAdvanced(v.type);
     loadWaiting(v);
   }
@@ -73,12 +75,12 @@ const TAB = {
   hardware: (v) => {
     const lock = v.template ? "" : "1";
     const disk = (d) =>
-      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.storage.startsWith("/") ? "" : `<button class="btn" data-diskmove="${esc(d.slot)}">Move</button>`}${d.boot ? "" : `<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
+      `<div class="snap"><div>${d.boot ? "Boot disk" : d.mount ? esc(d.mount) : "Disk"}<small>${Number(d.sizeGb)} GB on ${esc(d.storage)}, ${esc(d.slot)}</small></div>${lock ? `<div class="actions">${v.type === "qemu" ? `<button class="btn" data-devopts="disk" data-slot="${esc(d.slot)}">Options</button>` : ""}<button class="btn" data-diskgrow="${esc(d.slot)}">Grow</button>${d.storage.startsWith("/") ? "" : `<button class="btn" data-diskmove="${esc(d.slot)}">Move</button>`}${v.type === "qemu" ? `<button class="btn" data-diskbus="${esc(d.slot)}">Change bus</button>` : ""}${d.boot ? "" : `${v.type === "qemu" ? `<button class="btn" data-diskdetach="${esc(d.slot)}">Detach</button>` : ""}<button class="btn" data-diskremove="${esc(d.slot)}">Remove</button>`}</div>` : ""}</div>`;
     const nic = (n) =>
-      `<div class="snap"><div>${esc(n.bridge || "Not connected")}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}<small>${v.type === "lxc" ? `${esc(addrWords(n))}, ` : ""}${esc(n.model)}, ${esc(n.mac)}</small></div><div class="actions">${lock && v.type === "lxc" ? `<button class="btn" data-addrchange="${esc(n.slot)}">Change address</button>` : ""}${lock && v.nics.length > 1 ? `<button class="btn" data-nicremove="${esc(n.slot)}">Remove</button>` : ""}</div></div>`;
+      `<div class="snap"><div>${esc(n.bridge || "Not connected")}${n.vlan ? `, VLAN ${esc(n.vlan)}` : ""}<small>${v.type === "lxc" ? `${esc(addrWords(n))}, ` : ""}${esc(n.model)}, ${esc(n.mac)}</small></div><div class="actions">${lock && v.type === "qemu" ? `<button class="btn" data-devopts="nic" data-slot="${esc(n.slot)}">Change</button>` : ""}${lock && v.type === "lxc" ? `<button class="btn" data-addrchange="${esc(n.slot)}">Change address</button>` : ""}${lock && v.nics.length > 1 ? `<button class="btn" data-nicremove="${esc(n.slot)}">Remove</button>` : ""}</div></div>`;
     return `${v.configLoaded ? "" : `<p class="meta">Proxmox didn't return this guest's settings.</p>`}
       <div class="hwhead"><h3>Disks</h3>${lock ? `<button class="btn" data-diskadd="1">Add a disk</button>` : ""}</div>${v.disks.map(disk).join("") || `<p class="empty">No disks.</p>`}
-      ${v.type === "qemu" ? discSection(v) : ""}
+      ${v.type === "qemu" ? discSection(v, lock) : ""}
       <div class="hwhead"><h3>Network</h3>${lock ? `<button class="btn" data-nicadd="1">Add a network card</button>` : ""}</div>${v.nics.map(nic).join("") || `<p class="empty">Not connected to a network.</p>`}
       ${
         v.type === "qemu"
@@ -94,6 +96,7 @@ const TAB = {
       }
       ${v.type === "qemu" ? cloudInitSection(v, lock) : ""}
       ${v.type === "qemu" && v.bootOrder ? bootSection(v, lock) : ""}
+      ${v.type === "qemu" ? deviceSections(v, lock) : ""}
       ${v.running && lock ? `<p class="meta">It's running. Added disks usually appear right away, but some changes wait until it's shut down and started.</p>` : ""}`;
   },
   snapshots: (
@@ -112,7 +115,8 @@ const TAB = {
         : my.snapSupport?.[v.id] === false
           ? ""
           : `<p class="empty">This ${v.type === "lxc" ? "container" : "VM"} has no snapshots yet.</p>`
-    }`,
+    }
+    ${replicationSection(v)}`,
   settings: (v) => settingsPane(v),
 };
 
@@ -167,7 +171,7 @@ function cloudInitSection(v, lock) {
   if (!ci.drive)
     return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<button class="btn" data-ciadd="1">Add a cloud-init drive</button>` : ""}</div><p class="empty">None. Cloud images, such as Ubuntu or Debian cloud images, read their account, SSH keys and address from one on each start.</p>`;
   const keys = ci.keys ? ci.keys.split("\n").filter(Boolean).length : 0;
-  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
+  return `<div class="hwhead"><h3>Cloud-init ${helpAppLink("cloud-init")}</h3>${lock ? `<span class="actions"><button class="btn" data-cidump="user">What it sends</button><button class="btn" data-ciedit="1">Change setup</button><button class="btn" data-ciremove="1">Remove drive</button></span>` : ""}</div>
     <dl class="plain cilist">
       <dt>Account</dt><dd>${esc(ci.user || "The image's own default")}${ci.password ? ", password set" : ""}</dd>
       <dt>SSH keys</dt><dd>${keys ? `${keys} key${keys === 1 ? "" : "s"}` : "None"}</dd>

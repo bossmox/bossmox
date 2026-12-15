@@ -28,7 +28,14 @@ export interface ObjectType {
   add: string;
   edit: string;
   fields: ObjectField[];
+  /** Proxmox's name for the ID field when it isn't `id` (a CPU model's is `cputype`). The page always says `id`. */
+  idField?: string;
+  /** The longest name an add may take, when Proxmox lists it longer than it was given (custom-<name>; review 0.3.8). */
+  idMax?: number;
 }
+
+/** The field's name as Proxmox has it. */
+const pveName = (type: ObjectType, name: string) => (name === "id" ? (type.idField ?? "id") : name);
 
 const mapping = (bus: "usb" | "pci", noun: string, extra: ObjectField[] = []): ObjectType => ({
   kind: `${bus}-mapping`,
@@ -57,6 +64,47 @@ const mapping = (bus: "usb" | "pci", noun: string, extra: ObjectField[] = []): O
 export const OBJECT_TYPES: Record<string, ObjectType> = {
   "usb-mapping": mapping("usb", "USB device mapping"),
   "pci-mapping": mapping("pci", "PCI device mapping", [{ name: "mdev", label: "Can be split into mediated devices (some GPUs)" }]),
+  // A folder on the nodes a VM can see as a shared folder (virtiofs, 0.3.8).
+  "dir-mapping": {
+    kind: "dir-mapping",
+    noun: "shared folder",
+    list: "/cluster/mapping/dir",
+    item: (id) => `/cluster/mapping/dir/${encodeURIComponent(id)}`,
+    add: "POST /cluster/mapping/dir",
+    edit: "PUT /cluster/mapping/dir/{id}",
+    fields: [
+      { name: "id", label: "Name", help: "What VMs will ask for, such as media or projects. Letters, numbers, - and _." },
+      { name: "description", label: "Notes" },
+      {
+        name: "map",
+        label: "Where the folder is on each node",
+        help: "The same folder on every node a VM using it can run on, such as a share each node mounts.",
+        parts: { node: "Node", path: "Folder on that node, like /mnt/media" },
+      },
+    ],
+  },
+  "cpu-model": {
+    kind: "cpu-model",
+    noun: "processor type",
+    list: "/cluster/qemu/custom-cpu-models",
+    // Proxmox lists them as custom-<name> and takes either form in the path.
+    item: (id) => `/cluster/qemu/custom-cpu-models/${encodeURIComponent(id)}`,
+    add: "POST /cluster/qemu/custom-cpu-models",
+    edit: "PUT /cluster/qemu/custom-cpu-models/{cputype}",
+    idField: "cputype",
+    // Listed as custom-<name>: 7 more characters, and a listed ID can be 40 at most to be changed or deleted.
+    idMax: 33,
+    fields: [
+      { name: "id", label: "Name", help: "VMs pick it as custom-<name> in Processor type. Letters, numbers, - and _, up to 33." },
+      { name: "reported-model", label: "Reports itself as", help: "The processor the system inside sees. Pick the oldest one every node has, so VMs can move between them." },
+      { name: "flags", label: "Processor flags", help: "Added or taken away, like +aes;-pcid. Any flag QEMU knows works here." },
+      { name: "hidden", label: "Hide that it's a VM" },
+      { name: "hv-vendor-id", label: "Hyper-V vendor ID" },
+      { name: "phys-bits", label: "Physical address bits", help: "8 to 64, or host. host stops live moves to nodes with a different processor." },
+      { name: "guest-phys-bits", label: "Guest physical address bits" },
+      { name: "level", label: "CPUID level", help: "30 works around a Windows Hyper-V start problem on recent Intel nodes." },
+    ],
+  },
 };
 
 export function objectType(kind: unknown): ObjectType {
@@ -69,7 +117,7 @@ export function objectType(kind: unknown): ObjectType {
 export function objectForm(type: ObjectType) {
   const schema = fieldsOf(PVE_SCHEMA, type.add);
   return type.fields.map((f) => {
-    const s = schema[f.name] as SchemaField;
+    const s = schema[pveName(type, f.name)] as SchemaField;
     const shape = s.type === "array" ? (s.items as SchemaField) : s;
     return {
       name: f.name,
@@ -78,6 +126,7 @@ export function objectForm(type: ObjectType) {
       list: s.type === "array",
       required: !s.optional,
       type: shape.parts ? "parts" : (shape.type ?? "string"),
+      ...(shape.enum ? { choices: shape.enum } : {}),
       ...(f.pickFrom ? { pickFrom: f.pickFrom } : {}),
       ...(shape.parts
         ? {
@@ -95,8 +144,8 @@ export function objectView(type: ObjectType, raw: Record<string, unknown>) {
   const schema = fieldsOf(PVE_SCHEMA, type.add);
   const out: Record<string, unknown> = {};
   for (const f of type.fields) {
-    const s = schema[f.name] as SchemaField;
-    const v = raw[f.name];
+    const s = schema[pveName(type, f.name)] as SchemaField;
+    const v = raw[pveName(type, f.name)];
     if (v === undefined) continue;
     if (s.type === "array" && s.items?.parts) out[f.name] = (Array.isArray(v) ? v : [v]).map((e) => unpack(s.items as SchemaField, String(e)));
     else out[f.name] = v;
@@ -117,16 +166,18 @@ export function objectFormFor(type: ObjectType, values: unknown, adding: boolean
   try {
     for (const [name, value] of Object.entries(values as Record<string, unknown>)) {
       const f = allowed.get(name);
-      const s = Object.hasOwn(schema, name) ? schema[name] : undefined;
+      const s = Object.hasOwn(schema, pveName(type, name)) ? schema[pveName(type, name)] : undefined;
       if (!f || !s || (!adding && name === "id")) throw new SchemaError(`${name} can't be set here.`);
+      if (adding && name === "id" && type.idMax !== undefined && typeof value === "string" && value.length > type.idMax) throw new SchemaError(`${f.label} can be ${type.idMax} characters at most.`);
       if (value === "" || value === null || (Array.isArray(value) && !value.length)) {
         if (adding) continue;
         // What adding needs can't be emptied by a change either (a PCI mapping with no devices; review 0.3.7).
         if (!s.optional || !fieldsOf(PVE_SCHEMA, type.add)[name]?.optional) throw new SchemaError(`${f.label} can't be left empty.`);
-        remove.push(name);
-      } else form[name] = s.type === "array" ? checkList(s, value, f.label) : checkField(s, value, f.label);
+        remove.push(pveName(type, name));
+      } else form[pveName(type, name)] = s.type === "array" ? checkList(s, value, f.label) : checkField(s, value, f.label);
     }
-    if (adding) for (const f of type.fields) if (!fieldsOf(PVE_SCHEMA, type.add)[f.name]?.optional && form[f.name] === undefined) throw new SchemaError(`${f.label} is needed.`);
+    if (adding)
+      for (const f of type.fields) if (!fieldsOf(PVE_SCHEMA, type.add)[pveName(type, f.name)]?.optional && form[pveName(type, f.name)] === undefined) throw new SchemaError(`${f.label} is needed.`);
   } catch (err) {
     if (err instanceof SchemaError) throw new HttpError(400, err.message);
     throw err;

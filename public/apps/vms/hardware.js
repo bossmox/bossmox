@@ -12,7 +12,15 @@ import { NEXT, onChange, onClick } from "../../core/events.js";
 import { signal } from "../../core/api.js";
 import { my } from "./state.js";
 
-export const after = () => refresh().then(renderDetail);
+/**
+ * After an action: fresh data, and the tab drawn again, unless the Settings form has changes not saved yet, which a
+ * redraw would throw away (a dialog opened from inside it, like Processor flags; review 0.3.8).
+ */
+export const after = () =>
+  refresh().then(() => {
+    if ($("#setundo") && !$("#setundo").disabled) return;
+    renderDetail();
+  });
 
 export function askGrow(slot) {
   const v = selected();
@@ -100,6 +108,8 @@ export function moveDisk() {
 export function askRemoveDisk(slot) {
   const v = selected();
   const d = v.disks.find((x) => x.slot === slot);
+  // The disk as shown: if another lands in that slot before Erase is pressed, nothing is erased (review 0.3.8 round 1).
+  my.eraseShown = { slot, shown: v.raw?.[slot] ?? "" };
   dialog(`<h3>Erase this disk?</h3><p>The ${d?.sizeGb} GB disk ${esc(slot)} on ${esc(v.name)} and everything on it is erased for good.</p>
     <label class="field restartname"><span>Type erase to confirm</span><input id="rname" data-word="erase" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger" id="rgo" data-diskremovego="${esc(slot)}" disabled>Erase disk</button></div>`);
@@ -108,7 +118,7 @@ export function askRemoveDisk(slot) {
 
 export function removeDisk(slot) {
   const v = selected();
-  runAction("disk-remove", v.node, `Erasing a disk on ${v.name}`, { ...guestBody(v), disk: slot, confirm: "erase" }, after);
+  runAction("disk-remove", v.node, `Erasing a disk on ${v.name}`, { ...guestBody(v), disk: slot, confirm: "erase", shown: my.eraseShown?.slot === slot ? my.eraseShown.shown : "" }, after);
 }
 
 export async function askAddNic() {
@@ -416,6 +426,28 @@ onClick("ciaddgo", (d) => {
   runAction("cloudinit-add", v.node, `Adding a cloud-init drive to ${v.name}`, { ...guestBody(v), storage: $("#cistore").value }, after);
 });
 onClick("ciedit", () => askCloudInitEdit());
+onClick("cidump", (d) => showCloudInitDump(d.cidump));
+
+/** What Proxmox hands cloud-init: the account, the network and the machine's own name, as the system inside reads it. */
+async function showCloudInitDump(part) {
+  const v = selected();
+  if (!v) return;
+  const tabs = [
+    ["user", "Account and keys"],
+    ["network", "Network"],
+    ["meta", "Name and ID"],
+  ];
+  try {
+    const { text } = await signal(`api/cloudinit-dump?server=${encodeURIComponent(v.node)}&guest=${v.id}&part=${encodeURIComponent(part)}`);
+    dialog(
+      `<h3>What cloud-init gets, ${esc(v.name)}</h3><div class="tabs" role="tablist">${tabs
+        .map(([k, l]) => `<button role="tab" class="${k === part ? "on" : ""}" aria-selected="${k === part}" data-cidump="${k}">${l}</button>`)
+        .join("")}</div><pre class="tasklog">${esc(text || "Empty.")}</pre><p class="meta">Built by Proxmox from the setup above. Passwords aren't shown.</p>${closeRow}`,
+    );
+  } catch (err) {
+    failDialog("Couldn't read what cloud-init gets", err);
+  }
+}
 onClick("cieditgo", (d) => cloudInitEdit(d));
 onClick("ciremove", () => askCloudInitRemove());
 // An address and gateway only mean something for a fixed address.

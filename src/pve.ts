@@ -103,7 +103,7 @@ export class PveClient {
         res.on("end", () => {
           const status = res.statusCode ?? 0;
           if (status < 200 || status >= 300) {
-            reject(new PveError(status, `Proxmox answered ${status} for ${where}`, res.statusMessage));
+            reject(new PveError(status, `Proxmox answered ${status} for ${where}`, withFields(res.statusMessage, chunks)));
             return;
           }
           try {
@@ -199,6 +199,23 @@ export class PveClient {
 
   delete<T>(path: string, who: Identity): Promise<T> {
     return this.request<T>("DELETE", path, who.ticket, undefined, who.csrf);
+  }
+}
+
+/**
+ * Proxmox's "Parameter verification failed." names no setting; its body lists them. Only the names are added, never
+ * Proxmox's line for each, which can quote the value sent (a password among them) into a log.
+ */
+export function withFields(reason: string | undefined, chunks: Buffer[]): string | undefined {
+  try {
+    const errors = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { errors?: unknown }).errors;
+    if (!errors || typeof errors !== "object" || Array.isArray(errors)) return reason;
+    const names = Object.keys(errors)
+      .filter((k) => /^[\w.-]{1,40}$/.test(k))
+      .slice(0, 8);
+    return names.length ? `${reason ?? "Proxmox refused it."} (${names.join(", ")})` : reason;
+  } catch {
+    return reason;
   }
 }
 

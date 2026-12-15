@@ -63,6 +63,9 @@ test("options nobody can see here aren't lost", () => {
 test("clearing a setting removes it instead of saving a blank", () => {
   assert.deepEqual(changesForm("qemu", vm, { notes: "", tags: "" }, false), { delete: "description,tags" });
   assert.deepEqual(changesForm("qemu", { cpu: "host" }, { cpu: "" }, false), { delete: "cpu" });
+  // Back to the default type with flags set: the flags stay, with the type Proxmox would use anyway (0.3.8).
+  assert.deepEqual(changesForm("qemu", { cpu: "host,flags=+aes" }, { cpu: "" }, false), { cpu: "kvm64,flags=+aes" });
+  assert.deepEqual(changesForm("qemu", { cpu: "host,flags=+aes", kvm: 0 }, { cpu: "" }, false), { cpu: "qemu64,flags=+aes" });
   assert.deepEqual(changesForm("qemu", { balloon: 1024 }, { balloonMb: null }, false), { delete: "balloon" });
   assert.deepEqual(changesForm("qemu", { cpulimit: 2 }, { cpuLimit: 0 }, false), { delete: "cpulimit" });
   assert.deepEqual(changesForm("qemu", { startup: "order=1" }, { startOrder: null }, false), { delete: "startup" });

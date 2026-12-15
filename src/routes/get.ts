@@ -5,17 +5,21 @@
 import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { advancedForm } from "../guest-advanced.js";
+import { deviceForm } from "../device-options.js";
+import { busDrops } from "../vm-devices.js";
 import { agentInside } from "../guest-agent.js";
 import { nodeDevices, objectForm, objectType, objectView } from "../objects.js";
 import { waitingChanges } from "../guest-settings.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
 import { buildStorageList, setupPlan, deviceIsValid, StorageError, type RawStorageConfig } from "../storage.js";
-import { pickAddresses } from "../hardware.js";
+import { HardwareError, pickAddresses } from "../hardware.js";
 import { PveError } from "../pve.js";
 import { awaySince, jobFor, stillAway } from "../moves.js";
 import { runFor } from "../run.js";
 import { buildUsage, RANGES, type Range, type RawPoint } from "../usage.js";
 import { NODE_NAME, UPID } from "../checks.js";
+import { maskCloudInit } from "../hardware.js";
+import { JOB, jobsFor, replicationPlan, SCHEDULES, type RawJob, type RawStatus } from "../replication.js";
 import { KEEP_FREE_CHOICES } from "../preferences.js";
 import { moveLimitMb } from "../recommended.js";
 import { buildMovePlan, buildRebootPlan, buildTaskLog, section, taskView, type RawBackupStorage, type RawMovePrecondition, type RawTask, type RawTaskStatus } from "../server-detail.js";
@@ -167,6 +171,72 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
     "/api/several": async (_route, session, _params, _req, res) => {
       // Only the person who started it (or root) sees the names in it.
       return json(res, 200, { job: c.several.current(session) });
+    },
+    "/api/replication": async (_route, session, params, _req, res) => {
+      // A VM's replication jobs with how each last went, whether its disks can be replicated, and where to (0.3.8).
+      const name = params.get("server") ?? "";
+      const guest = params.get("guest") ?? "";
+      if (!NODE_NAME.test(name) || !/^\d{3,9}$/.test(guest)) return json(res, 400, { error: "That request isn't valid." });
+      const t = session.ticket;
+      const node = encodeURIComponent(name);
+      const [config, storages, nodes, jobs, statuses] = await Promise.all([
+        pve.get<Record<string, string | number>>(`/nodes/${node}/qemu/${guest}/config`, t),
+        pve.get<RawStorage[]>("/storage", t),
+        pve.get<{ node: string; status?: string }[]>("/nodes", t),
+        pve.get<RawJob[]>("/cluster/replication", t),
+        pve.get<RawStatus[]>(`/nodes/${node}/replication?guest=${guest}`, t),
+      ]);
+      const online = nodes.filter((n) => n.status === "online").map((n) => n.node);
+      const own = jobsFor(guest, jobs, statuses);
+      // Nodes it's already copied to aren't offered again (review 0.3.8).
+      return json(res, 200, {
+        jobs: own,
+        ...replicationPlan(
+          name,
+          config,
+          storages,
+          online,
+          own.map((j) => j.target ?? ""),
+        ),
+        schedules: SCHEDULES,
+      });
+    },
+    "/api/cloudinit-dump": async (_route, session, params, _req, res) => {
+      // What cloud-init gets: the user, network and meta parts Proxmox builds from the VM's setup (0.3.8).
+      const name = params.get("server") ?? "";
+      const guest = params.get("guest") ?? "";
+      const part = params.get("part") ?? "";
+      if (!NODE_NAME.test(name) || !/^\d{3,9}$/.test(guest) || !["user", "network", "meta"].includes(part)) return json(res, 400, { error: "That request isn't valid." });
+      const text = await pve.get<string>(`/nodes/${encodeURIComponent(name)}/qemu/${guest}/cloudinit/dump?type=${part}`, session.ticket);
+      return json(res, 200, { text: maskCloudInit(String(text ?? "")) });
+    },
+    "/api/replication-log": async (_route, session, params, _req, res) => {
+      const name = params.get("server") ?? "";
+      const id = params.get("job") ?? "";
+      if (!NODE_NAME.test(name) || !JOB.test(id)) return json(res, 400, { error: "That request isn't valid." });
+      const lines = await pve.get<{ n: number; t: string }[]>(`/nodes/${encodeURIComponent(name)}/replication/${encodeURIComponent(id)}/log?limit=500`, session.ticket);
+      return json(res, 200, { lines: lines.map((l) => l.t) });
+    },
+    "/api/device-form": async (_route, _session, params, _req, res) => {
+      // The parts of one VM device a person may change (ADR 0056), from the pinned schema. The same for everyone.
+      try {
+        return json(res, 200, { parts: deviceForm(params.get("kind") ?? "", params.get("slot") ?? "") });
+      } catch (err) {
+        if (err instanceof HardwareError) return json(res, 400, { error: err.message });
+        throw err;
+      }
+    },
+    "/api/bus-drops": async (_route, _session, params, _req, res) => {
+      // The options of a disk's value another bus doesn't have, by name (review 0.3.8): said before a bus change.
+      try {
+        const dropped = busDrops((params.get("value") ?? "").slice(0, 2000), params.get("bus") ?? "");
+        // In the words the Options form uses where it has them (round 1 L4), else Proxmox's name.
+        const words = Object.fromEntries(["scsi0", "virtio0", "sata0", "ide0"].flatMap((s) => deviceForm("disk", s).map((p) => [p.name, p.words])));
+        return json(res, 200, { dropped, words: dropped.map((n) => (Object.hasOwn(words, n) ? String(words[n]) : n)) });
+      } catch (err) {
+        if (err instanceof HardwareError) return json(res, 400, { error: err.message });
+        throw err;
+      }
     },
     "/api/guest-advanced": async (_route, _session, params, _req, res) => {
       // The Advanced fields for one kind of guest, from Proxmox's pinned schema (ADR 0055). The same for everyone.

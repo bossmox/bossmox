@@ -19,6 +19,8 @@ To set it up or change it:
 3. Press **Save setup**. BossMox saves it and rebuilds the drive.
 4. The system inside reads it the next time the VM starts.
 
+**What it sends** shows what Proxmox builds from the setup for the system inside: the account and keys, the network, and the machine's name and ID. Passwords aren't shown.
+
 **Remove drive** takes the drive off. The VM keeps the setup it already has, and Proxmox keeps the settings, ready for a new drive.
 
 ## What BossMox checks first

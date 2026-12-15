@@ -33,7 +33,7 @@ export function drawConsoleActions() {
     const screen = el.closest(".vncwrap") !== null;
     const up = screen ? my.vncUp === id : openTerm()?.socket?.readyState === 1;
     const button = (power, label) => `<button class="btn" data-power="${power}" data-guest="${id}">${label}</button>`;
-    const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}">Reconnect</button>`}
+    const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}" data-serial="${esc(!screen && my.serial?.id === id ? my.serial.port : "")}">Reconnect</button>`}
       ${v.running ? button("shutdown", "Shut down") + button("reboot", "Restart") + button("stop", "Force off") : button("start", "Start")}
       ${screen && v.type === "qemu" ? `<button class="btn" data-bootmenu="${id}">Force BIOS</button>` : ""}
       ${screen && up ? `<button class="btn" data-vnccad="1">Send Ctrl+Alt+Del</button>` : ""}`;
@@ -74,19 +74,30 @@ export async function openNodeConsole(server, typed = null, helpText = null, tit
   }
 }
 
-export async function openConsole(id) {
+export async function openConsole(id, serial = "") {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
-  if (v.type === "lxc" && openTerm()) {
+  // A container's console and a VM's serial port are text terminals; one is open at a time.
+  if ((v.type === "lxc" || serial) && openTerm()) {
     if (openTerm().guest !== id) return dialog(`<h3>A terminal is already open</h3><p>Close it first, then open this console.</p>${closeRow}`);
     closeTerminal();
   }
   try {
-    const res = await post("api/action/guest-console", { server: v.node, ...guestBody(v) });
+    const res = await post("api/action/guest-console", { server: v.node, ...guestBody(v), ...(serial ? { serial } : {}) });
     const body = await res.json();
     if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
     if (!res.ok) throw new Error(body.error);
-    if (body.terminal) return showTerminal(v.node, body.terminal, `Console: ${v.name}`, `Console for ${esc(v.name)}. Log in with its own account.`, v.id);
+    if (body.terminal) {
+      // Which port the text terminal is on, set once it really opened (round 1).
+      my.serial = serial ? { id, port: serial } : null;
+      return showTerminal(
+        v.node,
+        body.terminal,
+        `Console: ${v.name}${serial ? `, ${serial}` : ""}`,
+        `${serial ? `Serial console ${esc(serial)}` : "Console"} for ${esc(v.name)}. Log in with its own account.${serial ? " Press Enter if nothing shows." : ""}`,
+        v.id,
+      );
+    }
     await loadNoVnc();
     closeVnc();
     closeWindow("console");
@@ -121,7 +132,7 @@ export async function openConsole(id) {
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
-onClick("console", (d) => openConsole(+d.console));
+onClick("console", (d) => openConsole(+d.console, d.serial ?? ""));
 onClick("nodeconsole", (d) => openNodeConsole(d.nodeconsole));
 onClick("vnccad", () => vnc?.sendCtrlAltDel());
 
@@ -137,7 +148,7 @@ registerApp("console", {
     closeVnc();
     return false;
   },
-  show: (w) => (w.guest !== undefined ? openConsole(w.guest) : openNodeConsole(w.node, w.typed ?? null, w.help ?? null, w.title ?? null)),
+  show: (w) => (w.guest !== undefined ? openConsole(w.guest, w.serial ?? "") : openNodeConsole(w.node, w.typed ?? null, w.help ?? null, w.title ?? null)),
 });
 onRefresh(drawConsoleActions);
 onSignOut(closeVnc);

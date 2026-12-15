@@ -175,10 +175,12 @@ export function addDiskForm(type: "qemu" | "lxc", config: Config, v: { storage: 
 }
 
 /** Only ordinary data disks can go. Losing the boot disk, or a volume with a guest's whole system on it, is never one click. */
-export function removeDiskForm(type: "qemu" | "lxc", config: Config, slot: string): Record<string, string> {
+export function removeDiskForm(type: "qemu" | "lxc", config: Config, slot: string, shown?: unknown): Record<string, string> {
   if (!Object.hasOwn(config, slot) || !(type === "qemu" ? QEMU_DISK : LXC_DISK).test(slot)) throw new HardwareError("That disk doesn't exist.");
   if (String(config[slot]).includes("media=cdrom")) throw new HardwareError("That's a disc drive, not a disk.");
   if (slot === bootDisk(type, config) || slot === "rootfs") throw new HardwareError("That's the disk it starts from, so it can't be removed.");
+  // The disk the page showed, not one put in that slot since (round 1): this one erases data.
+  if (shown !== String(config[slot])) throw new HardwareError("That disk changed since BossMox looked. Check again.");
   return { delete: slot };
 }
 
@@ -327,6 +329,92 @@ export function cloudInitDrive(config: Config): string | undefined {
   // Proxmox's own rule (drive_is_cloudinit): the volume's name is cloudinit, at the end. A storage or an ISO with the
   // word in its name is an ordinary disk or disc.
   return Object.keys(config).find((k) => CI_DRIVE.test(k) && /[:/](vm-\d+-)?cloudinit(\.(raw|qcow2|vmdk))?$/.test(String(config[k]).split(",")[0] ?? ""));
+}
+
+const SECRET_KEY = "(?:password|passwd|hashed_passwd|plain_text_passwd|admin_pass|crypted_password)";
+/**
+ * A value: a double-quoted string with escapes, a single-quoted one ('' is a quote), or anything up to the end of a
+ * flow map or the line. An unquoted value takes its commas with it: hiding a neighbour is better than showing a tail.
+ */
+const SECRET_VALUE = `("(?:[^"\\\\]|\\\\.)*"|'(?:[^']|'')*'|[^\\s}\\]][^}\\]\\n]*)`;
+/** A secret key anywhere on a line, quoted or not (YAML, a JSON document, a flow map), and its value. */
+const SECRET_INLINE = new RegExp(`(["']?\\b${SECRET_KEY}["']?\\s*:\\s*)${SECRET_VALUE}`, "gi");
+/** A block value's header: `|`, `>-`, `|2`, `|+` and so on, with an optional comment. */
+const BLOCK_HEAD = `([|>][-+\\d]*)?\\s*(#.*)?$`;
+/** A secret key whose value starts on the lines below it (`password: |`, `password:` alone). */
+const SECRET_BLOCK = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:)\\s*${BLOCK_HEAD}`, "i");
+/** A key at the start of a YAML line, quoted or not: the whole rest of the line is its value, commas and all. */
+const SECRET_LINE = new RegExp(`^(\\s*(?:-\\s+)?["']?${SECRET_KEY}["']?\\s*:\\s*)\\S.*$`, "i");
+/** chpasswd's list: a block of `user:password` lines below it, or a value on its own line. */
+const LIST_BLOCK = new RegExp(`^(\\s*["']?list["']?\\s*:)\\s*${BLOCK_HEAD}`, "i");
+const LIST_LINE = /^(\s*["']?list["']?\s*:\s*)\S.*$/i;
+/** chpasswd written as a flow map or JSON: its list value. */
+const LIST_FLOW = new RegExp(`(["']?\\blist["']?\\s*:\\s*)${SECRET_VALUE}`, "gi");
+/** A chpasswd key, quoted or not. */
+const CHPASSWD = /^\s*["']?chpasswd["']?\s*:\s*(#.*)?$/i;
+/** OpenNebula's form (unverified that Proxmox's dump ever uses it): PASSWORD=..., CRYPTED_PASSWORD=... */
+const SECRET_SHELL = /^(\s*(?:export\s+)?(?:CRYPTED_)?PASSWORD\s*=\s*).*$/i;
+const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
+/** Where a key starts, past a list item's dash: a block's own lines are indented past this, its siblings aren't. */
+const keyIndent = (line: string) => /^\s*(?:-\s+)?/.exec(line)?.[0].length ?? 0;
+const SHOWN = "(set, not shown)";
+
+/**
+ * What Proxmox hands a VM's cloud-init (0.3.8), for reading. A secret keeps its key and loses its value: even hashed,
+ * it isn't something to show on a screen anyone can look over. Review 0.3.8: wherever the key sits (a Windows VM's
+ * JSON `admin_pass`, a flow map), a value on the lines below it, and the `user:password` lines of a chpasswd list.
+ */
+export function maskCloudInit(text: string): string {
+  const out: string[] = [];
+  // While inside a block that holds secrets: lines indented past `under` are masked.
+  let under = -1;
+  let listOfPairs = false;
+  let inChpasswd = -1;
+  let inFlow = false;
+  // Windows line endings too (review 0.3.8 round 1): a \r left on a line would stop the rules matching it.
+  // Every line break YAML knows (round 2): a lone CR or U+2028 left inside a line would stop a rule matching it.
+  for (const line of text.split(/\r\n?|\n|\u2028|\u2029/)) {
+    const indent = indentOf(line);
+    // Inside a block: blank lines, lines indented past its key, and for a list, items at the key's own indent.
+    const inside = line.trim() === "" || indent > under || (listOfPairs && indent === under && /^\s*-/.test(line));
+    if (under >= 0 && inside) {
+      if (line.trim() === "") out.push(line);
+      else if (listOfPairs && /^\s*-?\s*[^:\s]+:/.test(line)) out.push(line.replace(/^(\s*-?\s*[^:\s]+:).*$/, `$1${SHOWN}`));
+      else out.push(`${" ".repeat(indent)}${SHOWN}`);
+      continue;
+    }
+    under = -1;
+    listOfPairs = false;
+    if (inChpasswd >= 0 && line.trim() && indent <= inChpasswd) inChpasswd = -1;
+    if (CHPASSWD.test(line)) inChpasswd = indent;
+    const block = SECRET_BLOCK.exec(line);
+    if (block) {
+      out.push(block[1] ?? line);
+      under = keyIndent(line);
+      continue;
+    }
+    if (inChpasswd >= 0 && LIST_BLOCK.test(line)) {
+      out.push(LIST_BLOCK.exec(line)?.[1] ?? line);
+      under = keyIndent(line);
+      listOfPairs = true;
+      continue;
+    }
+    if (inChpasswd >= 0 && LIST_LINE.test(line)) {
+      out.push(line.replace(LIST_LINE, `$1${SHOWN}`));
+      // A value can run on below its key (round 2): those lines are hidden too.
+      under = keyIndent(line);
+      continue;
+    }
+    // chpasswd as a flow map or JSON, on one line or inside one: {list: 'root:x', expire: false}.
+    if (/\bchpasswd["']?\s*:\s*\{/i.test(line)) inFlow = true;
+    const flow = inFlow ? line.replace(LIST_FLOW, `$1${SHOWN}`) : line;
+    if (inFlow && /\}/.test(line) && !/\bchpasswd["']?\s*:\s*\{[^}]*$/i.test(line)) inFlow = false;
+    if (SECRET_LINE.test(flow)) {
+      out.push(flow.replace(SECRET_LINE, `$1${SHOWN}`));
+      under = keyIndent(flow);
+    } else out.push(flow.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
+  }
+  return out.join("\n");
 }
 
 export function readCloudInit(config: Config) {

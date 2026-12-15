@@ -20,9 +20,22 @@ import { show } from "../../core/windows.js";
  * the window that shows them is open. The first run, at sign-in, covers windows that aren't open yet.
  */
 export async function loadCpuTypes(node) {
-  if (my.cpuTypes || !node) return;
+  // Asked each time the Settings tab opens, so a processor type just made in Settings (0.3.8) is offered.
+  // Repeats within a few seconds (one render asking twice) aren't sent.
+  if (!node || (my.cpuTypes && Date.now() - (my.cpuTypesAt ?? 0) < 5_000)) return;
+  my.cpuTypesAt = Date.now();
   try {
     my.cpuTypes = (await signal(`api/cpu-types?server=${encodeURIComponent(node)}`)).types;
+    // An open Processor type list gains the new ones in place, so nothing being typed is lost.
+    const pick = document.querySelector("[data-set=cpu]");
+    if (pick)
+      for (const t of my.cpuTypes)
+        if (![...pick.options].some((o) => o.value === t)) {
+          const o = document.createElement("option");
+          o.value = t;
+          o.textContent = t;
+          pick.append(o);
+        }
   } catch {
     /* the common types are still offered */
   }
@@ -129,7 +142,7 @@ const CONTROLLER_WORDS = [
   ["pvscsi", "VMware PVSCSI"],
 ];
 
-const DISPLAY_WORDS = [
+export const DISPLAY_WORDS = [
   ["", "Default"],
   ["std", "Standard VGA"],
   ["virtio", "VirtIO GPU"],
@@ -200,6 +213,7 @@ export function settingsPane(v) {
     <div class="createrow">${setNumber("cores", "Cores", s.cores, 'min="1" max="128"')}${setNumber("sockets", "Sockets", s.sockets, 'min="1" max="4"')}</div>
     <p class="meta">Sockets: leave at 1 unless software inside is licensed per socket. Cores are what make it faster.</p>
     ${setPick("cpu", "Type", cpu, s.cpu)}
+    <div class="setbtnrow"><button type="button" class="btn" data-devopts="cpu" data-slot="cpu">Processor flags</button><span class="meta">Nested virtualization, AES and the Spectre fixes, each on, off or as the type has it.</span></div>
     <div class="createrow">${setNumber("cpuLimit", "Limit in cores, blank for none", s.cpuLimit, 'min="0" max="128" step="0.25"')}</div>
     ${setCheck("numa", "NUMA: only for a big VM on a node with more than one physical processor", s.numa)}
     <h3 class="sethead">Memory</h3>
@@ -218,6 +232,7 @@ export function settingsPane(v) {
     )}
     ${setPick("machine", "Machine type", MACHINE_WORDS, s.machine)}
     ${setPick("scsihw", "Disk controller", CONTROLLER_WORDS, s.scsihw)}
+    <div class="setbtnrow"><button type="button" class="btn" data-devopts="smbios" data-slot="smbios1">System information (SMBIOS)</button><span class="meta">The maker, model and serial number the system inside sees.</span></div>
     ${setPick("display", "Display", DISPLAY_WORDS, s.display)}
     ${setCheck("agent", "The guest agent is installed inside it", s.agent)}
     ${setCheck("tablet", "Tablet pointer, so the mouse tracks in the console", s.tablet)}
@@ -390,10 +405,18 @@ async function startToBootMenu(id) {
 const discName = (disc) => (disc === "" ? "Empty" : disc === "cdrom" ? "The node's own disc drive" : disc.split("/").pop());
 
 /** Every disc drive a VM has (ADR 0026). With none, the usual ide2 drive can still be given a disc. */
-export function discSection(v) {
+export function discSection(v, lock = "1") {
   const drives = v.discDrives ?? [];
-  if (!drives.length) return v.discLocked ? "" : `<div class="hwhead"><h3>Disc drive</h3><button class="btn" data-gdisc="ide2">Change disc</button></div><div class="snap"><div>Empty</div></div>`;
-  return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3></div>${drives.map((d) => `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div><div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button></div></div>`).join("")}`;
+  // A template's drives can't change (review 0.3.8): no buttons.
+  const add = lock ? `<button class="btn" data-discdriveadd="1">Add a disc drive</button>` : "";
+  if (!drives.length)
+    return `<div class="hwhead"><h3>Disc drive</h3><span class="actions">${v.discLocked || !lock ? "" : `<button class="btn" data-gdisc="ide2">Change disc</button>`}${add}</span></div><div class="snap"><div>${v.discLocked ? "None" : "Empty"}</div></div>`;
+  return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3>${add}</div>${drives
+    .map(
+      (d) =>
+        `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button><button class="btn" data-discdriveremove="${esc(d.slot)}">Remove</button></div>` : ""}</div>`,
+    )
+    .join("")}`;
 }
 
 export async function askGuestDisc(slot = "ide2") {

@@ -47,6 +47,11 @@ const FORMATS: Record<string, RegExp> = {
   "pve-hotplug-features": /^(0|1|(network|disk|cpu|memory|usb|cloudinit)(,(network|disk|cpu|memory|usb|cloudinit))*)$/,
   "pve-cpuset": /^\d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?)*$/,
   "pve-ct-timezone": /^(host|[A-Za-z][A-Za-z0-9_+/-]{0,63})$/,
+  // A VM's physical address bits: "host" or 8 to 64.
+  "pve-phys-bits": /^(host|[89]|[1-5]\d|6[0-4])$/,
+  // A folder on a node (dir mappings, review 0.3.8): absolute, no ".." step, none of ; ( ) as Proxmox's pve_verify_path
+  // refuses them. PIECE already keeps out "," and "=".
+  "pve-storage-path-in-property-string": /^\/(?!(.*\/)?\.\.(\/|$))[^\p{Cc};()]{1,4095}$/u,
 };
 
 /**
@@ -54,6 +59,8 @@ const FORMATS: Record<string, RegExp> = {
  * space and Unicode line breaks are refused too, so a note shows what it is. The joiners emoji and some scripts need stay.
  */
 const PLAIN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F}]*$/u;
+/** The same rule for text checked outside a schema field (SMBIOS words, replication notes; review 0.3.8). */
+export const plainText = (s: string) => PLAIN.test(s);
 /** A piece of a packed value can't carry the separators that would start another piece. */
 const PIECE = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F},=]*$/u;
 /** A number as a person types it: no hex, no exponent, no spaces. */
@@ -66,12 +73,13 @@ const fail = (line: string): never => {
 };
 
 /**
- * Proxmox writes its patterns in Perl. Three Perl forms it uses have a JavaScript twin: `(?^:` (a group with default
- * flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
+ * Proxmox writes its patterns in Perl. Three Perl forms it uses have a JavaScript twin: `(?^:` and `(?^u:` (a group with
+ * default flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
  */
 export function perlToJs(pattern: string) {
   return pattern
     .replaceAll("(?^:", "(?:")
+    .replaceAll("(?^u:", "(?:")
     .replaceAll("\\z", "$")
     .replace(/\{,(\d+)\}/g, "{0,$1}");
 }
@@ -162,7 +170,45 @@ export function checkField(field: SchemaField, value: unknown, label: string): s
   }
   // The part written without its key has to come first.
   out.sort((a, b) => Number(a.includes("=")) - Number(b.includes("=")));
-  return out.join(",");
+  return withinLength(field, out.join(","), label);
+}
+
+/** The whole packed value has its own limit (smbios1: 512), beyond each part's (review 0.3.8). */
+function withinLength(field: SchemaField, value: string, label: string): string {
+  if (field.maxLength !== undefined && value.length > field.maxLength) fail(`${label} is too long for Proxmox: ${field.maxLength} characters at most.`);
+  return value;
+}
+
+/**
+ * Changes some parts of a packed value and keeps the rest exactly as it was, in place (ADR 0056). Only the parts named
+ * in `allowed` can change; parts BossMox can't check (a volume, its size) are kept, never rewritten. An emptied part is
+ * removed if Proxmox lets it be missing.
+ */
+export function changeParts(field: SchemaField, current: string, changes: Record<string, unknown>, allowed: readonly string[], label: string): string {
+  if (!field.parts) return fail(`BossMox can't check ${label}, so it wasn't sent.`);
+  const parts = field.parts;
+  const keyless = Object.entries(parts).find(([, p]) => p.default_key)?.[0];
+  const pieces = current.split(",").filter(Boolean);
+  const keyOf = (piece: string) => (piece.includes("=") ? piece.slice(0, piece.indexOf("=")) : keyless);
+  for (const [key, value] of Object.entries(changes)) {
+    const part = allowed.includes(key) && Object.hasOwn(parts, key) ? parts[key] : undefined;
+    if (!part || part.alias !== undefined) fail(`${label} (${key}) can't be changed here.`);
+    const at = pieces.findIndex((piece) => keyOf(piece) === key);
+    if (value === "" || value === null || value === undefined) {
+      if (part?.default_key || (!part?.optional && part?.default === undefined)) fail(`${label} needs ${key}.`);
+      if (at >= 0) pieces.splice(at, 1);
+      continue;
+    }
+    const checked = checkPlain(part as SchemaField, value, `${label} (${key})`, true);
+    const piece = part?.default_key ? checked : `${key}=${checked}`;
+    // The part written without its key is read from the front, so it goes there even if it sat later (review 0.3.8).
+    if (part?.default_key) {
+      if (at >= 0) pieces.splice(at, 1);
+      pieces.unshift(piece);
+    } else if (at >= 0) pieces[at] = piece;
+    else pieces.push(piece);
+  }
+  return withinLength(field, pieces.join(","), label);
 }
 
 /** The most entries a list may have: a mapping names one device per node. */

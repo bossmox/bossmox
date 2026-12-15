@@ -18,9 +18,9 @@ onSignOut(() => {
 });
 
 /** A section for one type: its items, Add, and Change / Delete on each. Draws into #obj-<kind> once loaded. */
-export function objectSection(kind, title, intro) {
+export function objectSection(kind, title, intro, help = "usb-and-pci-devices") {
   if (!loaded[kind] || Date.now() - (loadedAt[kind] ?? 0) > FRESH_MS) queueMicrotask(() => loadObjects(kind));
-  return `<h3 class="sthd">${esc(title)}</h3><p class="meta">${esc(intro)} ${helpAppLink("usb-and-pci-devices")}</p><div class="stgroup objlist" id="obj-${esc(kind)}">${listHtml(kind)}</div>`;
+  return `<h3 class="sthd">${esc(title)}</h3><p class="meta">${esc(intro)} ${helpAppLink(help)}</p><div class="stgroup objlist" id="obj-${esc(kind)}">${listHtml(kind)}</div>`;
 }
 
 async function loadObjects(kind) {
@@ -34,7 +34,10 @@ async function loadObjects(kind) {
   if (box) box.innerHTML = listHtml(kind);
 }
 
-const summary = (item) => (Array.isArray(item.map) ? item.map.map((m) => `${m.node}${m.path ? ` ${m.path}` : ""}${m.id ? ` (${m.id})` : ""}`).join(", ") : "");
+const summary = (item) =>
+  Array.isArray(item.map)
+    ? item.map.map((m) => `${m.node}${m.path ? ` ${m.path}` : ""}${m.id ? ` (${m.id})` : ""}`).join(", ")
+    : [item["reported-model"] && `Reports itself as ${item["reported-model"]}`, item.flags].filter(Boolean).join(", ");
 
 function listHtml(kind) {
   const t = loaded[kind];
@@ -62,6 +65,13 @@ function fieldHtml(f, value, adding) {
   }
   if (f.type === "boolean")
     return `<label class="createcheck"><input type="checkbox" data-objf="${esc(f.name)}" ${value === 1 || value === "1" || value === true ? "checked" : ""}> ${esc(f.label)}</label>`;
+  if (f.choices)
+    return `<label class="field"><span>${esc(f.label)}</span><select data-objf="${esc(f.name)}">${f.required ? (value ? "" : `<option value="" selected disabled>Pick one</option>`) : `<option value="">Proxmox default</option>`}${[
+      ...f.choices,
+      ...(value && !f.choices.includes(value) ? [value] : []),
+    ]
+      .map((c) => `<option ${c === value ? "selected" : ""}>${esc(c)}</option>`)
+      .join("")}</select><small class="meta">${esc(f.help)}</small></label>`;
   return `<label class="field"><span>${esc(f.label)}</span><input data-objf="${esc(f.name)}" value="${esc(value ?? "")}" autocomplete="off" spellcheck="false"><small class="meta">${esc(f.help)}</small></label>`;
 }
 
@@ -75,6 +85,12 @@ function entryHtml(f, r) {
     ${others.map((p) => `<label class="field"><span>${esc(p.label ?? p.name)}</span><input data-part="${esc(p.name)}" value="${esc(r[p.name] ?? "")}" title="${esc(p.help)}" autocomplete="off" spellcheck="false"></label>`).join("")}
   </div>`;
 }
+
+/** What deleting one of each kind leaves alone, in its own words (review 0.3.8). */
+const DELETE_KEEPS = {
+  "dir-mapping": "The folder and its files stay where they are on the nodes.",
+  "cpu-model": "Nothing on the nodes changes; VMs set to another processor type aren't affected.",
+};
 
 function openForm(kind, id) {
   const t = loaded[kind];
@@ -190,7 +206,7 @@ onClick("objdel", (d) => {
   const id = d.objdel.slice(at + 1);
   confirmAction(
     `Delete ${id}?`,
-    `VMs that use ${id} can't start with it until it's added again. The devices themselves aren't touched.`,
+    `VMs that use ${id} can't start with it until it's added again. ${DELETE_KEEPS[kind] ?? "The devices themselves aren't touched."}`,
     `Delete ${id}`,
     async () => {
       const res = await post("api/action/object-delete", { server: cluster()?.nodes[0]?.name, kind, id, confirm: id });
