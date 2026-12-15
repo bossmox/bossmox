@@ -28,6 +28,19 @@ const KEYLESS = { disk: "file", nic: "model", display: "type", cpu: "cputype", s
 /** A packed value as its parts. A card's `virtio=BC:24:..` is its model and MAC. */
 export function unpackValue(kind, value) {
   const out = {};
+  // SMBIOS text is stored base64 when base64=1 is set; the form shows what it says.
+  const coded =
+    kind === "smbios" &&
+    String(value ?? "")
+      .split(",")
+      .includes("base64=1");
+  const decode = (s) => {
+    try {
+      return new TextDecoder().decode(Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0)));
+    } catch {
+      return s;
+    }
+  };
   String(value ?? "")
     .split(",")
     .filter(Boolean)
@@ -38,7 +51,7 @@ export function unpackValue(kind, value) {
         out.macaddr = piece.slice(at + 1);
       } else if (at < 0) {
         if (KEYLESS[kind]) out[KEYLESS[kind]] = piece;
-      } else out[piece.slice(0, at)] = piece.slice(at + 1);
+      } else out[piece.slice(0, at)] = coded && !["uuid", "base64"].includes(piece.slice(0, at)) ? decode(piece.slice(at + 1)) : piece.slice(at + 1);
     });
   return out;
 }
@@ -90,7 +103,7 @@ function partInput(p, now, kind, v, plan) {
   return `<input ${attrs} ${num ? `type="number" ${p.min !== undefined ? `min="${p.min}"` : ""} ${p.max !== undefined ? `max="${p.max}"` : ""} ${p.type === "number" ? 'step="any"' : ""}` : 'autocomplete="off" spellcheck="false"'} value="${esc(value)}" placeholder="${p.default !== undefined && p.default !== null ? esc(String(p.default)) : ""}">`;
 }
 
-const TITLES = { disk: (s) => `Disk ${s}`, nic: (s) => `Network card ${s}`, display: () => "Display", cpu: () => "Processor flags" };
+const TITLES = { disk: (s) => `Disk ${s}`, nic: (s) => `Network card ${s}`, display: () => "Display", cpu: () => "Processor flags", smbios: () => "System information (SMBIOS)" };
 
 /** One device's options, drawn from Proxmox's schema; only what the person changed is sent. */
 export async function askOptions(kind, slot) {
@@ -128,7 +141,9 @@ export async function askOptions(kind, slot) {
         ? "A new model or MAC looks like a new card to the system inside: it may need its address set again."
         : kind === "cpu"
           ? "Takes effect the next time the VM starts. A flag the node's processor doesn't have stops the VM from starting."
-          : "Takes effect the next time the VM starts.";
+          : kind === "smbios"
+            ? "What the system inside reads as its maker, model and serial number. Some software checks these. The VM's UUID stays as it is. Takes effect the next time the VM starts."
+            : "Takes effect the next time the VM starts.";
   dialog(`<h3>${esc(TITLES[kind](slot))} of ${esc(v.name)}</h3><p class="meta">${esc(note)}</p><p class="loginerr" id="formerr" hidden></p>
     <form id="devform" class="devform" autocomplete="off">${fields}</form>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-devoptsgo="1" data-forguest="${v.id}">Save</button></div>`);
@@ -251,7 +266,8 @@ export function deviceSections(v, lock) {
     ${others.map((d) => otherRow(v, d, lock)).join("")}`;
 }
 
-async function askFirmware(what) {
+/** `why` leads the dialog when BossMox offers it, as after switching a VM to UEFI. */
+export async function askFirmware(what, why = "") {
   const v = selected();
   let plan;
   try {
@@ -260,9 +276,9 @@ async function askFirmware(what) {
     return failDialog("Couldn't prepare that", err);
   }
   const efi = what === "efi";
-  dialog(`<h3>Add ${efi ? "an EFI disk" : "a TPM"} to ${esc(v.name)}</h3><p>${efi ? "UEFI keeps its settings and boot entries on it, with Microsoft's Secure Boot keys enrolled, as Create does. Without one a UEFI VM forgets its settings each time it stops." : "A TPM 2.0, which Windows 11 needs, kept on a small disk of its own."} It takes effect the next time ${esc(v.name)} starts.</p>
+  dialog(`<h3>Add ${efi ? "an EFI disk" : "a TPM"} to ${esc(v.name)}</h3>${why ? `<p>${esc(why)}</p>` : ""}<p>${efi ? "UEFI keeps its settings and boot entries on it, with Microsoft's Secure Boot keys enrolled, as Create does. Without one a UEFI VM forgets its settings each time it stops." : "A TPM 2.0, which Windows 11 needs, kept on a small disk of its own."} It takes effect the next time ${esc(v.name)} starts.</p>
     <label class="field"><span>Keep it on</span><select id="fwstore">${storageOptions(plan, v.node)}</select></label>
-    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-fwaddgo="${what}" data-forguest="${v.id}">Add</button></div>`);
+    <div class="row-end"><button class="btn" data-dlg="cancel">${why ? "Not now" : "Cancel"}</button><button class="btn primary" data-fwaddgo="${what}" data-forguest="${v.id}">Add</button></div>`);
 }
 
 function askFirmwareRemove(slot) {

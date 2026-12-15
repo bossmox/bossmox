@@ -183,7 +183,7 @@ export function buildOverview(resources: RawResource[], guests: Map<number, Gues
           config && r.type !== "lxc"
             ? Object.fromEntries(
                 Object.entries(config)
-                  .filter(([k]) => /^((scsi|virtio|sata|ide|net)\d+|vga|cpu)$/.test(k))
+                  .filter(([k]) => /^((scsi|virtio|sata|ide|net)\d+|vga|cpu|smbios1)$/.test(k))
                   .map(([k, v]) => [k, String(v)]),
               )
             : {},

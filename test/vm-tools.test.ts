@@ -142,3 +142,19 @@ test("Proxmox's refusal names the settings it refused, never what was sent", asy
   assert.equal(withFields("Not Found", [Buffer.from("not json")]), "Not Found");
   assert.equal(withFields("x", [Buffer.from(JSON.stringify({ errors: { "a b<script>": "y" } }))]), "x");
 });
+
+test("SMBIOS text is written base64, plain values before are encoded too, and the uuid never changes", () => {
+  const uuid = "uuid=3c8f6a5e-1d2b-4c3a-9e8f-0123456789ab";
+  const b = (s: string) => Buffer.from(s).toString("base64").replace(/=+$/, "");
+  // A VM with only Proxmox's uuid: the new value is encoded and base64=1 set.
+  assert.deepEqual(changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { manufacturer: "Dell Inc." }), { smbios1: `${uuid},base64=1,manufacturer=${b("Dell Inc.")}` });
+  // Plain values written before are encoded so every part reads the same way.
+  const old = `${uuid},product=Box`;
+  assert.deepEqual(changeDevice("smbios", { smbios1: old }, "smbios1", old, { serial: "SN 1" }), { smbios1: `${uuid},product=${b("Box")},base64=1,serial=${b("SN 1")}` });
+  // Already base64: only the change moves; emptying a part removes it.
+  const coded = `${uuid},base64=1,product=${b("Box")}`;
+  assert.deepEqual(changeDevice("smbios", { smbios1: coded }, "smbios1", coded, { product: "" }), { smbios1: `${uuid},base64=1` });
+  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { uuid: "00000000-0000-0000-0000-000000000000" }), /isn't|can't|not/i);
+  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "a\nb" }), /plain text/);
+  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "x".repeat(201) }), /plain text/);
+});

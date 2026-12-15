@@ -75,6 +75,19 @@ export const KINDS: Record<string, Kind> = {
       ["clipboard", "Clipboard sharing"],
     ],
   },
+  smbios: {
+    slot: /^smbios1$/,
+    field: () => "smbios1",
+    // uuid isn't here: Windows activation and some licences are tied to it, so it is never changed or dropped.
+    parts: [
+      ["manufacturer", "Manufacturer"],
+      ["product", "Product"],
+      ["version", "Version"],
+      ["serial", "Serial number"],
+      ["sku", "SKU"],
+      ["family", "Family"],
+    ],
+  },
   cpu: {
     slot: /^cpu$/,
     field: () => "cpu",
@@ -143,6 +156,31 @@ function plainNic(value: string): string {
 /** A MAC address Proxmox would accept on a card: not a multicast one, so the first byte's lowest bit is clear. */
 const unicastMac = (mac: string) => /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/.test(mac) && (Number.parseInt(mac.slice(0, 2), 16) & 1) === 0;
 
+// Unpadded: BossMox never sends "=" inside a part's value, and Proxmox's pattern ({0,2}) and its decoder both take it without.
+const base64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/=+$/, "");
+
+/**
+ * SMBIOS text is written base64 (Proxmox's own pattern allows nothing else past a plain word), so the page sends what a
+ * person typed and it is encoded here. A value written plain before is encoded too, and base64=1 set, so every part
+ * reads the same way. The uuid is left exactly as it was.
+ */
+function smbiosBase64(now: string, changes: Record<string, unknown>): [string, Record<string, unknown>] {
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(changes)) {
+    if (typeof value !== "string" || value.length > 200 || /[\u0000-\u001f]/.test(value)) throw new HardwareError("Each SMBIOS value is plain text, up to 200 characters.");
+    out[name] = value ? base64(value) : "";
+  }
+  const pieces = now.split(",").filter(Boolean);
+  if (pieces.includes("base64=1")) return [now, out];
+  const encoded = pieces
+    .filter((p) => !p.startsWith("base64="))
+    .map((p) => {
+      const at = p.indexOf("=");
+      return at > 0 && p.slice(0, at) !== "uuid" ? `${p.slice(0, at)}=${base64(p.slice(at + 1))}` : p;
+    });
+  return [[...encoded, "base64=1"].join(","), out];
+}
+
 /**
  * The new value for one slot. `shown` is the value the page drew; if the VM has something else now, nothing changes.
  * Disc drives and the cloud-init drive aren't disks here.
@@ -150,13 +188,13 @@ const unicastMac = (mac: string) => /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/.test(
 export function changeDevice(kind: string, config: Config, slot: string, shown: unknown, changes: unknown): Record<string, string> {
   const k = kindOf(kind);
   // A VM with no display or processor line uses Proxmox's defaults; those two can be set from nothing.
-  const optional = kind === "cpu" || kind === "display";
+  const optional = kind === "cpu" || kind === "display" || kind === "smbios";
   if (!k.slot.test(slot) || (config[slot] === undefined && !optional)) throw new HardwareError("That isn't on this VM any more.");
   const now = String(config[slot] ?? "");
   if (shown !== now) throw new HardwareError("It changed since BossMox looked. Check again, then change it.");
   if (kind === "disk" && (now.includes("media=cdrom") || /cloudinit/.test(now.split(",")[0] ?? ""))) throw new HardwareError("That's a drive, not a disk.");
   if (!changes || typeof changes !== "object" || Array.isArray(changes) || !Object.keys(changes).length) throw new HardwareError("Nothing changed.");
-  const c = changes as Record<string, unknown>;
+  let c = changes as Record<string, unknown>;
   if (kind === "nic" && typeof c.macaddr === "string" && !unicastMac(c.macaddr)) throw new HardwareError("That MAC address can't be used on a card: its first number has to be even, like BC:24:11:…");
   const field = fieldFor(k, slot);
   const allowed = allowedFor(k, field).map(([name]) => name);
@@ -168,6 +206,7 @@ export function changeDevice(kind: string, config: Config, slot: string, shown: 
     const type = config.arch === "aarch64" ? (kvm ? "host" : "max") : kvm ? "kvm64" : "qemu64";
     start = start ? `${type},${start}` : type;
   }
+  if (kind === "smbios") [start, c] = smbiosBase64(start, c);
   try {
     const value = changeParts(field, start, c, allowed, slot);
     if (value === now) throw new HardwareError("Nothing changed.");
