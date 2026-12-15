@@ -547,7 +547,7 @@ async function openSpice(res: http.ServerResponse, body: Record<string, unknown>
   // own interface sends the address the browser used; behind BossMox that is the node's cluster address.
   const nodes = await pve.get<{ type?: string; name?: string; ip?: string }[]>("/cluster/status", session.ticket).catch(() => []);
   const ip = nodes.find((n) => n.type === "node" && n.name === name)?.ip ?? "";
-  const proxy = /^[\d.]{7,15}$/.test(ip) || /^[\da-f:]{2,39}$/i.test(ip) ? { proxy: ip } : {};
+  const proxy = /^[\d.]{7,15}$/.test(ip) || /^[\da-f:]{2,39}$/i.test(ip) ? { proxy: ip } : undefined;
   const ticket = await pve.post<Record<string, unknown>>(`${path}/spiceproxy`, session, proxy);
   return json(res, 200, { file: spiceFile(ticket) });
 }
