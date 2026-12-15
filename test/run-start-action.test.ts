@@ -14,7 +14,13 @@ function start(body: Record<string, unknown>, adding: string | null = null, remo
       return "run:1";
     },
   };
-  const action = clusterActions({ jobs, addNode: { running: () => adding }, removeNode: { running: () => removing }, shutdownAll: { running: () => shutting }, clusterChanging: () => adding ?? removing ?? shutting } as never)["run-start"];
+  const action = clusterActions({
+    jobs,
+    addNode: { running: () => adding },
+    removeNode: { running: () => removing },
+    shutdownAll: { running: () => shutting },
+    clusterChanging: () => adding ?? removing ?? shutting,
+  } as never)["run-start"];
   assert.ok(action);
   const who = { username: "root@pam", ticket: "t" } as unknown as Session;
   return { calls, roots, done: Promise.resolve().then(() => action("n1", who, body, "1.2.3.4")) };

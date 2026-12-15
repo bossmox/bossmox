@@ -34,10 +34,7 @@ async function loadObjects(kind) {
   if (box) box.innerHTML = listHtml(kind);
 }
 
-const summary = (item) =>
-  Array.isArray(item.map)
-    ? item.map.map((m) => `${m.node}${m.path ? ` ${m.path}` : ""}${m.id ? ` (${m.id})` : ""}`).join(", ")
-    : "";
+const summary = (item) => (Array.isArray(item.map) ? item.map.map((m) => `${m.node}${m.path ? ` ${m.path}` : ""}${m.id ? ` (${m.id})` : ""}`).join(", ") : "");
 
 function listHtml(kind) {
   const t = loaded[kind];
@@ -137,7 +134,16 @@ function readForm() {
 // The same value as Proxmox keeps it: a box ticked is 1, an entry's parts in any order.
 const same = (now, was) => {
   if (typeof now === "boolean") return now === (was === 1 || was === "1" || was === true);
-  const norm = (v) => (Array.isArray(v) ? v.map((e) => JSON.stringify(Object.keys(e).sort().map((k) => [k, String(e[k])]))) : String(v ?? ""));
+  const norm = (v) =>
+    Array.isArray(v)
+      ? v.map((e) =>
+          JSON.stringify(
+            Object.keys(e)
+              .sort()
+              .map((k) => [k, String(e[k])]),
+          ),
+        )
+      : String(v ?? "");
   return JSON.stringify(norm(now)) === JSON.stringify(norm(was ?? (Array.isArray(now) ? [] : "")));
 };
 let saving = false;

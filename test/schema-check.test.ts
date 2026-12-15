@@ -70,7 +70,7 @@ test("Advanced changes: only offered fields get through; empty goes back to Prox
   assert.deepEqual(advancedChanges("qemu", { cpuunits: 300, localtime: "" }), { form: { cpuunits: "300" }, remove: ["localtime"] });
   assert.throws(() => advancedChanges("qemu", { args: "-device foo" }), /can't be changed here/);
   assert.throws(() => advancedChanges("qemu", { hookscript: "local:snippets/x.sh" }), /can't be changed here/);
-  assert.throws(() => advancedChanges("lxc", { "mp0": "/x" }), /can't be changed here/);
+  assert.throws(() => advancedChanges("lxc", { mp0: "/x" }), /can't be changed here/);
   assert.throws(() => advancedChanges("qemu", { constructor: 1 }), /can't be changed here/);
 });
 
@@ -102,20 +102,49 @@ test("Proxmox's Perl patterns: the three forms it uses are translated, nothing e
 test("a mapping's list of per-node devices: each entry checked, written in Proxmox's form", async () => {
   const { checkList } = await import("../src/schema-check.js");
   const map = fieldsOf(PVE_SCHEMA, "POST /cluster/mapping/usb").map as SchemaField;
-  assert.deepEqual(checkList(map, [{ node: "n1", id: "0781:5581" }, { node: "n2", id: "0781:5581", path: "1-2" }], "map"), [
-    "id=0781:5581,node=n1",
-    "id=0781:5581,node=n2,path=1-2",
-  ]);
+  assert.deepEqual(
+    checkList(
+      map,
+      [
+        { node: "n1", id: "0781:5581" },
+        { node: "n2", id: "0781:5581", path: "1-2" },
+      ],
+      "map",
+    ),
+    ["id=0781:5581,node=n1", "id=0781:5581,node=n2,path=1-2"],
+  );
   assert.throws(() => checkList(map, [{ node: "n1", id: "nope" }], "map"), /isn't valid/);
   assert.throws(() => checkList(map, [{ node: "n1" }], "map"), /needs id/);
   assert.throws(() => checkList(map, "node=n1,id=0781:5581", "map"), /isn't valid/);
 });
 
 test("Advanced offers exactly this list: a schema refresh that adds a field fails here until someone decides", () => {
-  const offered = (kind: "qemu" | "lxc") => advancedFields(kind).map(([n]) => n).sort();
+  const offered = (kind: "qemu" | "lxc") =>
+    advancedFields(kind)
+      .map(([n]) => n)
+      .sort();
   assert.deepEqual(offered("qemu"), [
-    "affinity", "allow-ksm", "audio0", "autostart", "cpuunits", "freeze", "hotplug", "hugepages", "ivshmem", "keephugepages", "keyboard",
-    "localtime", "migrate_downtime", "migrate_speed", "reboot", "shares", "spice_enhancements", "startdate", "tdf", "vcpus", "vmstatestorage",
+    "affinity",
+    "allow-ksm",
+    "audio0",
+    "autostart",
+    "cpuunits",
+    "freeze",
+    "hotplug",
+    "hugepages",
+    "ivshmem",
+    "keephugepages",
+    "keyboard",
+    "localtime",
+    "migrate_downtime",
+    "migrate_speed",
+    "reboot",
+    "shares",
+    "spice_enhancements",
+    "startdate",
+    "tdf",
+    "vcpus",
+    "vmstatestorage",
   ]);
   assert.deepEqual(offered("lxc"), ["cmode", "console", "cpuunits", "debug", "timezone", "tty"]);
   // Proxmox's old name for sockets got around the Settings screen's limit.
@@ -142,7 +171,8 @@ test("invisible and direction-changing characters are refused in free text", () 
 });
 
 test("Perl forms JavaScript would misread are refused; every pattern in the pinned schema still compiles", () => {
-  for (const p of ["\\g1", "\\a", "\\p{L}+", "\\Qa.b\\E", "\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"]) assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
+  for (const p of ["\\g1", "\\a", "\\p{L}+", "\\Qa.b\\E", "\\Afoo", "foo\\Z", "\\h+", "\\x{41}", "[[:alpha:]]+", "(?i)abc"])
+    assert.equal(checkable({ description: "", type: "string", pattern: p }), false, p);
   assert.equal(checkable({ description: "", type: "string", pattern: "(?:a|b)(?=c)" }), true);
   assert.equal(checkable({ description: "", type: "string", format: "constructor" }), false);
   const patterns: string[] = [];

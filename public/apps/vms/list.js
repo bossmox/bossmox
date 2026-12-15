@@ -129,7 +129,13 @@ onClick("pickone", (d) => {
   renderList();
 });
 onClick("pickall", (d) => {
-  my.picked = new Set(d.pickall === "all" ? shownList().filter((v) => !v.template).map((v) => v.id) : []);
+  my.picked = new Set(
+    d.pickall === "all"
+      ? shownList()
+          .filter((v) => !v.template)
+          .map((v) => v.id)
+      : [],
+  );
   renderList();
 });
 onClick("several", (d) => {

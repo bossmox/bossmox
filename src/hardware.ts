@@ -403,7 +403,8 @@ export function cloudInitForm(config: Config, v: CloudInitChange): Record<string
   }
   if (v.dns !== undefined) {
     const dns = str(v.dns, "DNS").replace(/[\s,]+/g, " ");
-    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => (a.includes(":") ? !isIPv6(a) : ipv4(a) === null)))) throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
+    if (dns && (!DNS_LIST.test(dns) || dns.split(" ").some((a) => (a.includes(":") ? !isIPv6(a) : ipv4(a) === null))))
+      throw new HardwareError("Enter up to 3 DNS servers as addresses separated by spaces.");
     set("nameserver", dns);
   }
   if (v.search !== undefined) {

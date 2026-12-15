@@ -83,7 +83,12 @@ test("a node: shut down what was chosen, move the rest, install, restart, start,
 
 test("discs taken out for the move go back once the VM is home; one that couldn't is named in the node's note", async () => {
   const disc = { slot: "ide2", value: "local:iso/virtio-win.iso,media=cdrom" };
-  const r = run([node("n1", [{ ...vm(1, "web"), discs: [disc] }, { ...vm(3, "db"), discs: [disc] }])]);
+  const r = run([
+    node("n1", [
+      { ...vm(1, "web"), discs: [disc] },
+      { ...vm(3, "db"), discs: [disc] },
+    ]),
+  ]);
   const { deps, log } = fake({
     at: r,
     moveHome: async () => ({ 3: { on: "n2", why: "its home had no room" } }),

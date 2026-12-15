@@ -275,7 +275,11 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
         if (type === "lxc" || params.get("inside") !== "1") return json(res, 200, { addresses: pickAddresses(type, raw), known: true });
         // The agent answered, so the inside of the VM is asked for too; each piece may be missing.
         const [os, host, fs] = await Promise.allSettled(["get-osinfo", "get-host-name", "get-fsinfo"].map((q) => pve.get<unknown>(`${path}/agent/${q}`, session.ticket)));
-        return json(res, 200, { addresses: pickAddresses(type, raw), known: true, inside: agentInside(os as PromiseSettledResult<unknown>, host as PromiseSettledResult<unknown>, fs as PromiseSettledResult<unknown>) });
+        return json(res, 200, {
+          addresses: pickAddresses(type, raw),
+          known: true,
+          inside: agentInside(os as PromiseSettledResult<unknown>, host as PromiseSettledResult<unknown>, fs as PromiseSettledResult<unknown>),
+        });
       } catch (err) {
         if (err instanceof PveError && err.status !== 401) return json(res, 200, { addresses: [], known: false });
         throw err;

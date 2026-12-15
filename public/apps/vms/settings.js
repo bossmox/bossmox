@@ -44,9 +44,7 @@ export async function loadAdvanced(type) {
 
 // Proxmox writes a boolean's default as 0/1, "0"/"1" or true/false, and some fields list a default of null (none).
 const advDefault = (f) =>
-  f.default === undefined || f.default === null || f.default === ""
-    ? "Proxmox default"
-    : `Proxmox default (${f.type === "boolean" ? ([1, "1", true].includes(f.default) ? "on" : "off") : f.default})`;
+  f.default === undefined || f.default === null || f.default === "" ? "Proxmox default" : `Proxmox default (${f.type === "boolean" ? ([1, "1", true].includes(f.default) ? "on" : "off") : f.default})`;
 function advInput(f, now, attrs) {
   const value = now ?? "";
   if (f.type === "boolean")
@@ -80,7 +78,7 @@ function advancedInputs(v) {
  * unrelated save (review 0.3.7).
  */
 // A select drawn with no option marked shows its first one, so that is what it was drawn with.
-const drawnValue = (el) => (el.tagName === "SELECT" ? ([...el.options].find((o) => o.defaultSelected) ?? el.options[0])?.value ?? "" : el.defaultValue);
+const drawnValue = (el) => (el.tagName === "SELECT" ? (([...el.options].find((o) => o.defaultSelected) ?? el.options[0])?.value ?? "") : el.defaultValue);
 const touched = (el) => el.value !== drawnValue(el);
 function advancedChanges() {
   const out = {};

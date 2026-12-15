@@ -4,7 +4,23 @@ import { SettingsError, settingsForm } from "../guest-settings.js";
 import { checkField, fieldsOf, SchemaError, type SchemaField } from "../schema-check.js";
 import { PVE_SCHEMA } from "../pve-schema.js";
 import { passwordForm } from "../guest-agent.js";
-import { addCloudInitForm, addDeviceForm, bootOrderForm, addDiskForm, addNicForm, cloudInitForm, removeCloudInitForm, removeDeviceForm, addressForm, growForm, HardwareError, type MoveTarget, moveDiskForm, removeDiskForm, removeNicForm } from "../hardware.js";
+import {
+  addCloudInitForm,
+  addDeviceForm,
+  bootOrderForm,
+  addDiskForm,
+  addNicForm,
+  cloudInitForm,
+  removeCloudInitForm,
+  removeDeviceForm,
+  addressForm,
+  growForm,
+  HardwareError,
+  type MoveTarget,
+  moveDiskForm,
+  removeDiskForm,
+  removeNicForm,
+} from "../hardware.js";
 import type { RawTaskStatus } from "../server-detail.js";
 import { STORAGE, text } from "../checks.js";
 import type { ActionContext } from "../server.js";

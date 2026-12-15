@@ -148,8 +148,7 @@ export function createSeveral(deps: SeveralDeps) {
     // now, the guests changed under the person: nothing is done, and they look again.
     const acting = guests.filter((g) => g.state === "waiting").map((g) => g.id);
     const named = new Set(confirm);
-    if (acting.length !== named.size || !acting.every((id) => named.has(id)))
-      throw new HttpError(409, "The guests changed since you looked. Look again, then try once more.");
+    if (acting.length !== named.size || !acting.every((id) => named.has(id))) throw new HttpError(409, "The guests changed since you looked. Look again, then try once more.");
     const mine: SeveralJob = { id: randomBytes(6).toString("hex"), action: what, by: session.username, started: deps.now(), finished: null, guests };
     job = mine;
     jobSession = session;

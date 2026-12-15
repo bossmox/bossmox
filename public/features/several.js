@@ -51,13 +51,31 @@ export function askSeveral(what, guests, server) {
   const noun = (n) => `${n} ${n === 1 ? "guest" : "guests"}`;
   if (!acting.length) {
     const why = severalSkip(what, guests[0]);
-    dialog(`<h3>Nothing to ${esc(w.verb.toLowerCase())}</h3><p>${skipped === 1 ? `That guest doesn't need it now: ${esc(why ?? "")}.` : "None of those guests need it now."}</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`);
+    dialog(
+      `<h3>Nothing to ${esc(w.verb.toLowerCase())}</h3><p>${skipped === 1 ? `That guest doesn't need it now: ${esc(why ?? "")}.` : "None of those guests need it now."}</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`,
+    );
     return;
   }
-  const names = acting.slice(0, 8).map((g) => g.name).join(", ") + (acting.length > 8 ? ` and ${acting.length - 8} more` : "");
+  const names =
+    acting
+      .slice(0, 8)
+      .map((g) => g.name)
+      .join(", ") + (acting.length > 8 ? ` and ${acting.length - 8} more` : "");
   const skip = skipped ? ` ${skipped === 1 ? "1 guest is skipped: it doesn't need it now" : `${skipped} guests are skipped: they don't need it now`}.` : "";
   const count = noun(acting.length);
-  confirmAction(`${w.verb} ${count}?`, `${names}. ${LINES[what]}${skip}`, `${w.verb} ${count}`, () => startSeveral(what, guests, acting.map((g) => g.id), server), what === "hibernate" || what === "shutdown");
+  confirmAction(
+    `${w.verb} ${count}?`,
+    `${names}. ${LINES[what]}${skip}`,
+    `${w.verb} ${count}`,
+    () =>
+      startSeveral(
+        what,
+        guests,
+        acting.map((g) => g.id),
+        server,
+      ),
+    what === "hibernate" || what === "shutdown",
+  );
 }
 
 async function startSeveral(what, guests, acting, server) {
@@ -108,10 +126,15 @@ export function showSeveral() {
   if (!job) return;
   const w = SEVERAL_WORDS[job.action];
   const n = (s) => job.guests.filter((g) => g.state === s).length;
-  const head = job.finished === null ? `${w.doing} ${job.guests.length} ${job.guests.length === 1 ? "guest" : "guests"}` : `${w.verb}: ${n("done")} done${n("failed") ? `, ${n("failed")} didn't work` : ""}${n("skipped") ? `, ${n("skipped")} skipped` : ""}`;
-  dialog(`<h3>${esc(head)}</h3><ul class="severallist" id="severallist">${job.guests
-    .map((g) => `<li class="${g.state}"><b>${esc(g.name)}</b><small>${esc(g.node || "")}</small><span>${esc(STATE[g.state] ?? g.state)}${g.why ? `: ${esc(g.why)}` : ""}</span></li>`)
-    .join("")}</ul>${job.finished === null ? `<p class="meta">You can close this. It carries on, and the VMs window shows the way back.</p>` : ""}${closeRow}`);
+  const head =
+    job.finished === null
+      ? `${w.doing} ${job.guests.length} ${job.guests.length === 1 ? "guest" : "guests"}`
+      : `${w.verb}: ${n("done")} done${n("failed") ? `, ${n("failed")} didn't work` : ""}${n("skipped") ? `, ${n("skipped")} skipped` : ""}`;
+  dialog(
+    `<h3>${esc(head)}</h3><ul class="severallist" id="severallist">${job.guests
+      .map((g) => `<li class="${g.state}"><b>${esc(g.name)}</b><small>${esc(g.node || "")}</small><span>${esc(STATE[g.state] ?? g.state)}${g.why ? `: ${esc(g.why)}` : ""}</span></li>`)
+      .join("")}</ul>${job.finished === null ? `<p class="meta">You can close this. It carries on, and the VMs window shows the way back.</p>` : ""}${closeRow}`,
+  );
 }
 
 /** One line for the VMs window while a job is going or just finished, with the way back to it. */

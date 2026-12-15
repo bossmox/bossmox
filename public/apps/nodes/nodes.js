@@ -261,7 +261,11 @@ onClick("nodeguestsdo", (d) => {
   const at = d.nodeguestsdo.indexOf(":");
   const what = d.nodeguestsdo.slice(0, at);
   const node = d.nodeguestsdo.slice(at + 1);
-  askSeveral(what, (cluster()?.vms ?? []).filter((v) => v.node === node && !v.template), node);
+  askSeveral(
+    what,
+    (cluster()?.vms ?? []).filter((v) => v.node === node && !v.template),
+    node,
+  );
 });
 onClick("server", (d) => {
   if (d.server) {

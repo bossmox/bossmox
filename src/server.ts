@@ -740,7 +740,13 @@ const actionContext = {
 export type ActionContext = typeof actionContext;
 
 /** Everything BossMox can change on Proxmox is listed in src/actions. There is no general pass-through. */
-const ACTIONS: Record<string, Action> = { ...clusterActions(actionContext), ...guestActions(actionContext), ...storageActions(actionContext), ...backupActions(actionContext), ...objectActions(actionContext) };
+const ACTIONS: Record<string, Action> = {
+  ...clusterActions(actionContext),
+  ...guestActions(actionContext),
+  ...storageActions(actionContext),
+  ...backupActions(actionContext),
+  ...objectActions(actionContext),
+};
 
 async function openNodeTerminal(res: http.ServerResponse, name: string, session: Session, form: Record<string, string>) {
   const proxy = await pve.post<TermProxy>(`/nodes/${encodeURIComponent(name)}/termproxy`, session, form);

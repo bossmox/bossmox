@@ -72,7 +72,13 @@ test("the drive goes in a free slot and is removed only when named", () => {
 });
 
 test("only Proxmox's own cloud-init volume counts as the drive: a storage or an ISO with the word in its name doesn't", () => {
-  const disks = { scsi0: "cloudinit:vm-100-disk-0,size=8G", sata0: "nfs-cloudinit:100/vm-100-disk-1.qcow2", ide2: "local:iso/ubuntu-cloudinit-seed.iso,media=cdrom", ide1: "local:iso/cloudinit.iso,media=cdrom", net0: "virtio=BC:24:11:00:00:01" };
+  const disks = {
+    scsi0: "cloudinit:vm-100-disk-0,size=8G",
+    sata0: "nfs-cloudinit:100/vm-100-disk-1.qcow2",
+    ide2: "local:iso/ubuntu-cloudinit-seed.iso,media=cdrom",
+    ide1: "local:iso/cloudinit.iso,media=cdrom",
+    net0: "virtio=BC:24:11:00:00:01",
+  };
   assert.deepEqual(readCloudInit(disks), { drive: null });
   assert.throws(() => removeCloudInitForm(disks, "scsi0"), /confirmed|no cloud-init/);
   assert.deepEqual(addCloudInitForm(disks, "local"), { ide0: "local:cloudinit" });

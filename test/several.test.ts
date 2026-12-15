@@ -58,7 +58,10 @@ test("start: only the guests that are off are started; the rest say why", async 
 test("pause and hibernate are for VMs only; resume starts a hibernated VM", async () => {
   const { several, posted, forms } = setup();
   const paused = await done(await several.start(who, "suspend", [101, 103], [101]));
-  assert.deepEqual(paused.guests.map((g) => g.state), ["done", "skipped"]);
+  assert.deepEqual(
+    paused.guests.map((g) => g.state),
+    ["done", "skipped"],
+  );
   assert.equal(paused.guests[1]?.why, "VMs only");
   await done(await several.start(who, "resume", [104], [104]));
   await done(await several.start(who, "hibernate", [101], [101]));
@@ -69,7 +72,13 @@ test("pause and hibernate are for VMs only; resume starts a hibernated VM", asyn
 test("a failure is that guest's line, not the whole job's", async () => {
   const { several } = setup({ failOn: 101 });
   const job = await done(await several.start(who, "shutdown", [101, 103], [101, 103]));
-  assert.deepEqual(job.guests.map((g) => [g.id, g.state]), [[101, "failed"], [103, "done"]]);
+  assert.deepEqual(
+    job.guests.map((g) => [g.id, g.state]),
+    [
+      [101, "failed"],
+      [103, "done"],
+    ],
+  );
   assert.match(job.guests[0]?.why ?? "", /guest refused/);
 });
 
@@ -143,7 +152,10 @@ test("someone who signs out part way: the guests not yet started are skipped, no
   const job = await done(await several.start(session, "shutdown", [101, 102, 103, 104, 105], [101, 102, 103, 104, 105]));
   // The sign-out landed with the first one sent: the other four never are.
   assert.equal(posted.length, 1);
-  assert.deepEqual(job.guests.filter((g) => g.state === "skipped").map((g) => g.why), Array(4).fill("you signed out"));
+  assert.deepEqual(
+    job.guests.filter((g) => g.state === "skipped").map((g) => g.why),
+    Array(4).fill("you signed out"),
+  );
 });
 
 test("two starts at the same moment: one runs, the other is refused; other cluster actions see it going", async () => {

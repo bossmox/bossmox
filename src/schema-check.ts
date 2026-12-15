@@ -70,7 +70,10 @@ const fail = (line: string): never => {
  * flags), `\z` (end of input) and `{,n}` (up to n). Anything else JavaScript can't compile is refused.
  */
 export function perlToJs(pattern: string) {
-  return pattern.replaceAll("(?^:", "(?:").replaceAll("\\z", "$").replace(/\{,(\d+)\}/g, "{0,$1}");
+  return pattern
+    .replaceAll("(?^:", "(?:")
+    .replaceAll("\\z", "$")
+    .replace(/\{,(\d+)\}/g, "{0,$1}");
 }
 
 /**

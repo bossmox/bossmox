@@ -80,7 +80,11 @@ export function objectForm(type: ObjectType) {
       type: shape.parts ? "parts" : (shape.type ?? "string"),
       ...(f.pickFrom ? { pickFrom: f.pickFrom } : {}),
       ...(shape.parts
-        ? { parts: Object.entries(shape.parts).filter(([, p]) => p.alias === undefined).map(([name, p]) => ({ name, label: f.parts?.[name] ?? name, type: p.type ?? "string", required: !p.optional, help: p.description })) }
+        ? {
+            parts: Object.entries(shape.parts)
+              .filter(([, p]) => p.alias === undefined)
+              .map(([name, p]) => ({ name, label: f.parts?.[name] ?? name, type: p.type ?? "string", required: !p.optional, help: p.description })),
+          }
         : {}),
     };
   });
@@ -132,7 +136,10 @@ export function objectFormFor(type: ObjectType, values: unknown, adding: boolean
   return form;
 }
 
-const hex = (v: unknown) => String(v ?? "").replace(/^0x/i, "").toLowerCase();
+const hex = (v: unknown) =>
+  String(v ?? "")
+    .replace(/^0x/i, "")
+    .toLowerCase();
 /** A node's USB or PCI devices as a mapping names them. USB hubs (class 9) and PCI bridges (class 0x06...) are left out. */
 export function nodeDevices(bus: "usb" | "pci", raw: Record<string, unknown>[]) {
   if (bus === "usb")
