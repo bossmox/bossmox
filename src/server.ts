@@ -46,7 +46,7 @@ import type { Action } from "./actions/action.js";
 import { clusterActions } from "./actions/cluster.js";
 import { guestActions } from "./actions/guests.js";
 import { objectActions } from "./actions/objects.js";
-import { vmToolActions } from "./actions/vm-tools.js";
+import { vmToolActions, vmToolAudit } from "./actions/vm-tools.js";
 import { replicationActions } from "./actions/replication.js";
 import { hasSpice, spiceFile } from "./spice.js";
 import { storageActions } from "./actions/storage.js";
@@ -540,7 +540,8 @@ async function openSpice(res: http.ServerResponse, body: Record<string, unknown>
   const name = text(body.server, 64);
   if (!NODE_NAME.test(name) || kindOf(body) !== "qemu") return json(res, 400, { error: "That request isn't valid." });
   const { path } = guestPath(name, body);
-  const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config`, session.ticket), pve.get<{ status?: string }>(`${path}/status/current`, session.ticket)]);
+  // The running settings, not ones waiting for a restart (review 0.3.8).
+  const [config, status] = await Promise.all([pve.get<RawConfig>(`${path}/config?current=1`, session.ticket), pve.get<{ status?: string }>(`${path}/status/current`, session.ticket)]);
   if (status.status !== "running") return json(res, 409, { error: "Start it first: a SPICE viewer connects to a running VM." });
   if (!hasSpice(config.vga)) return json(res, 409, { error: "Its display isn't SPICE. Set Display to SPICE (qxl) in Settings, then shut it down and start it." });
   // Proxmox would name the proxy by the node's own host name, which the viewer's computer often can't resolve. Its
@@ -780,9 +781,12 @@ async function openConsole(res: http.ServerResponse, body: Record<string, unknow
   if (!NODE_NAME.test(name)) return json(res, 400, { error: "That server name isn't valid." });
   const { path } = guestPath(name, body);
   // A VM's serial port (0.3.8) is a text console, like a container's.
-  const serial = body.serial === undefined ? "" : text(body.serial, 8);
-  if (serial) {
+  // A serial port named at all has to be a real one: a bad name is refused, not opened as the screen (review 0.3.8).
+  if (body.serial !== undefined) {
+    const serial = typeof body.serial === "string" ? body.serial : "";
     if (!/^serial[0-3]$/.test(serial) || body.type === "lxc") return json(res, 400, { error: "That request isn't valid." });
+    const running = await pve.get<RawConfig>(`${path}/config?current=1`, session.ticket);
+    if (running[serial] === undefined) return json(res, 409, { error: `${serial} is waiting for the VM's next start. Shut it down and start it, then open its console.` });
     const proxy = await pve.post<TermProxy>(`${path}/termproxy`, session, { serial });
     return json(res, 200, { terminal: terminals.prepare(name, session, proxy, { path }) });
   }
@@ -874,15 +878,9 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
       ...(action === "device-add" ? { bus: text(body.bus, 4), mapping: text(body.mapping, 64) } : {}),
       ...(action === "device-remove" ? { slot: text(body.slot, 12) } : {}),
       // Every VM tool (0.3.8): which slot, and the kind, bus or what where the action has one.
-      ...(VM_TOOLS.has(action)
-        ? {
-            slot: text(body.slot ?? body.disk ?? body.unused, 16),
-            ...(text(body.kind, 12) ? { kind: text(body.kind, 12) } : {}),
-            ...(text(body.bus, 8) ? { bus: text(body.bus, 8) } : {}),
-            ...(text(body.what, 8) ? { what: text(body.what, 8) } : {}),
-          }
-        : {}),
-      ...(action.startsWith("replication-") ? { job: text(body.job, 24), ...(text(body.target, 64) ? { target: text(body.target, 64) } : {}) } : {}),
+      ...(VM_TOOLS.has(action) ? vmToolAudit(action, body) : {}),
+      // An add's job ID is the server's to pick, so the request's isn't logged (review 0.3.8).
+      ...(action.startsWith("replication-") ? { ...(action === "replication-add" ? {} : { job: text(body.job, 24) }), ...(text(body.target, 64) ? { target: text(body.target, 64) } : {}) } : {}),
       // Whose password was reset, never the password.
       ...(action === "guest-password" ? { account: text(body.username, 64) } : {}),
       // Several at once names what and which guests (ADR 0055).
@@ -890,6 +888,9 @@ async function runAction(req: http.IncomingMessage, res: http.ServerResponse, ac
     });
     return json(res, 200, { task });
   } catch (err) {
+    // A bus change that detached the disk but couldn't attach it changed the VM: that is recorded too (review 0.3.8).
+    if (action === "disk-bus" && err instanceof HttpError && err.status === 502)
+      audit("disk-bus", session.username, addressOf(req), { node: text(body.server, 64), guest: text(body.guest, 12), ...vmToolAudit(action, body), result: "detached-only" });
     if (answerPveError(res, id, err) === false) throw err;
   }
 }

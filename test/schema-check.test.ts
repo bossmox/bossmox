@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { advancedChanges, advancedFields, LEFT_OUT } from "../src/guest-advanced.js";
 import { PVE_SCHEMA } from "../src/pve-schema.js";
-import { checkable, checkField, fieldsOf, SchemaError, type SchemaField } from "../src/schema-check.js";
+import { changeParts, checkable, checkField, fieldsOf, SchemaError, type SchemaField } from "../src/schema-check.js";
 
 const vm = fieldsOf(PVE_SCHEMA, "PUT /nodes/{node}/qemu/{vmid}/config");
 const f = (name: string) => vm[name] as SchemaField;
@@ -208,10 +208,12 @@ test("settings the published schema only names (0.3.8): checked from the node's 
   assert.throws(() => advancedChanges("qemu", { rng0: { source: "/etc/shadow" } }), /one of/);
   assert.throws(() => advancedChanges("qemu", { watchdog: { action: "explode" } }), /one of/);
   assert.throws(() => advancedChanges("qemu", { smbios1: { serial: "QUJD" } }), /can't be changed here/);
-  // The CPU line's flags: a pattern written with Perl's (?^u: groups, which compiles.
+  // The CPU line's type is checked by Proxmox's own code, so the whole line can't be written from parts (review 0.3.8);
+  // its flags and the rest still change in place: a pattern written with Perl's (?^u: groups, which compiles.
   const cpu = f("cpu");
-  assert.equal(checkField(cpu, { cputype: "host", flags: "+aes;-pcid" }, "cpu"), "host,flags=+aes;-pcid");
-  assert.throws(() => checkField(cpu, { cputype: "host", flags: "+aes;rm -rf" }, "cpu"), /isn't valid|characters/);
-  assert.equal(checkField(cpu, { cputype: "host", "phys-bits": "host" }, "cpu"), "host,phys-bits=host");
-  assert.throws(() => checkField(cpu, { cputype: "host", "phys-bits": "99" }, "cpu"), /isn't valid/);
+  assert.throws(() => checkField(cpu, { cputype: "anything at all", flags: "+aes" }, "cpu"), /can't check/);
+  assert.equal(changeParts(cpu, "host", { flags: "+aes;-pcid" }, ["flags", "phys-bits"], "cpu"), "host,flags=+aes;-pcid");
+  assert.throws(() => changeParts(cpu, "host", { flags: "+aes;rm -rf" }, ["flags"], "cpu"), /isn't valid|characters/);
+  assert.equal(changeParts(cpu, "host", { "phys-bits": "host" }, ["phys-bits"], "cpu"), "host,phys-bits=host");
+  assert.throws(() => changeParts(cpu, "host", { "phys-bits": "99" }, ["phys-bits"], "cpu"), /isn't valid/);
 });

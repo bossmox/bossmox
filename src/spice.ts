@@ -6,8 +6,10 @@
 
 /** A VM's display is SPICE when its type is qxl, qxl2, qxl3 or qxl4. */
 export function hasSpice(vga: unknown): boolean {
-  const first = String(vga ?? "").split(",")[0] ?? "";
-  return /^(type=)?qxl[2-4]?$/.test(first);
+  // The type may sit after other pieces (memory=32,qxl) or be written type=qxl (review 0.3.8).
+  return String(vga ?? "")
+    .split(",")
+    .some((p) => /^(type=)?qxl[2-4]?$/.test(p));
 }
 
 /** The .vv file: one key=value a line under [virt-viewer]. Line breaks in a value (the CA) are written as \n. */

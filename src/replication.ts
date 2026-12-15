@@ -4,6 +4,7 @@
  * target node has too; that is checked here first, in plain words, rather than left to a Proxmox error at the first run.
  */
 import { HardwareError } from "./hardware.js";
+import { plainText } from "./schema-check.js";
 
 type Config = Record<string, string | number | undefined>;
 
@@ -49,7 +50,8 @@ export const SCHEDULES: [string, string][] = [
 
 /** A job's ID is the VM's ID, a dash and a number: 191-0. */
 export const JOB = /^([1-9]\d{2,8})-(\d{1,9})$/;
-const DISK = /^((scsi|virtio|sata|ide)\d+|efidisk0|tpmstate0)$/;
+// Unused disks count too (review 0.3.8, unverified that Proxmox copies them): better a warning than a failed first run.
+const DISK = /^((scsi|virtio|sata|ide|unused)\d+|efidisk0|tpmstate0)$/;
 
 /** The storages a VM's disks are on, leaving out drives and disks marked not to be replicated. */
 function storagesOf(config: Config): string[] {
@@ -60,13 +62,15 @@ function storagesOf(config: Config): string[] {
 }
 
 /** Whether a VM can be replicated, which of its storages aren't ZFS, and the nodes it could be copied to. */
-export function replicationPlan(node: string, config: Config, storages: RawStorage[], nodes: string[]) {
+export function replicationPlan(node: string, config: Config, storages: RawStorage[], nodes: string[], taken: readonly string[] = []) {
   const used = storagesOf(config);
   const find = (s: string) => storages.find((x) => x.storage === s);
   const notZfs = used.filter((s) => find(s)?.type !== "zfspool");
   const targets = nodes.filter(
     (n) =>
       n !== node &&
+      // A node it's already copied to isn't offered again (review 0.3.8).
+      !taken.includes(n) &&
       used.every((s) => {
         const st = find(s);
         return st && String(st.disable ?? "0") !== "1" && (!st.nodes || st.nodes.split(",").includes(n));
@@ -115,25 +119,28 @@ function rate(v: unknown): string {
   return String(n);
 }
 function comment(v: unknown): string {
-  if (typeof v !== "string" || v.length > 200 || [...v].some((ch) => ch.charCodeAt(0) < 32)) throw new HardwareError("Notes are one line, up to 200 characters.");
+  // The same plain-text rule as everywhere else in BossMox (review 0.3.8).
+  if (typeof v !== "string" || v.length > 200 || !plainText(v)) throw new HardwareError("Notes are one line of plain text, up to 200 characters.");
   return v.trim();
 }
 
 /** The form for a new job: the next free job number, and one job per target, as Proxmox allows. */
 export function addJobForm(guest: string, node: string, plan: ReturnType<typeof replicationPlan>, jobs: RawJob[], body: Record<string, unknown>) {
+  // The same shape a job ID takes, so "0191" can't make a job "0191-0" (review 0.3.8).
+  if (!/^[1-9]\d{2,8}$/.test(guest)) throw new HardwareError("That request isn't valid.");
   if (plan.noDisks) throw new HardwareError("It has no disks to copy.");
   if (!plan.ready) throw new HardwareError(`Replication needs every disk on ZFS storage. ${plan.notZfs.join(", ")} ${plan.notZfs.length === 1 ? "isn't" : "aren't"} ZFS: move those disks first.`);
   const target = typeof body.target === "string" ? body.target : "";
   if (target === node) throw new HardwareError("Pick another node: it already runs there.");
-  if (!plan.targets.includes(target)) throw new HardwareError("That node doesn't have the same ZFS storage, so it can't take the copy.");
   const own = jobs.filter((j) => ownJob(guest, j));
   if (own.some((j) => j.target === target)) throw new HardwareError(`It's already copied to ${target}.`);
+  if (!plan.targets.includes(target)) throw new HardwareError("That node doesn't have the same ZFS storage, so it can't take the copy.");
   const used = new Set(own.map((j) => Number(JOB.exec(j.id)?.[2])));
   let n = 0;
   while (used.has(n)) n++;
   const form: Record<string, string> = { id: `${guest}-${n}`, type: "local", target, schedule: schedule(body.schedule) };
   if (body.rate !== undefined && body.rate !== "") form.rate = rate(body.rate);
-  if (body.comment !== undefined && body.comment !== "") form.comment = comment(body.comment);
+  if (body.comment !== undefined && body.comment !== "" && comment(body.comment)) form.comment = comment(body.comment);
   return form;
 }
 
@@ -144,7 +151,8 @@ export function editJobForm(job: RawJob, body: Record<string, unknown>) {
   if (body.schedule !== undefined) form.schedule = schedule(body.schedule);
   if (body.rate === "") remove.push("rate");
   else if (body.rate !== undefined) form.rate = rate(body.rate);
-  if (body.comment === "") remove.push("comment");
+  // Notes of only spaces are no notes (review 0.3.8).
+  if (body.comment !== undefined && (body.comment === "" || comment(body.comment) === "")) remove.push("comment");
   else if (body.comment !== undefined) form.comment = comment(body.comment);
   if (body.disable !== undefined) {
     if (typeof body.disable !== "boolean") throw new HardwareError("That request isn't valid.");

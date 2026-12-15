@@ -186,7 +186,19 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
         pve.get<RawStatus[]>(`/nodes/${node}/replication?guest=${guest}`, t),
       ]);
       const online = nodes.filter((n) => n.status === "online").map((n) => n.node);
-      return json(res, 200, { jobs: jobsFor(guest, jobs, statuses), ...replicationPlan(name, config, storages, online), schedules: SCHEDULES });
+      const own = jobsFor(guest, jobs, statuses);
+      // Nodes it's already copied to aren't offered again (review 0.3.8).
+      return json(res, 200, {
+        jobs: own,
+        ...replicationPlan(
+          name,
+          config,
+          storages,
+          online,
+          own.map((j) => j.target ?? ""),
+        ),
+        schedules: SCHEDULES,
+      });
     },
     "/api/cloudinit-dump": async (_route, session, params, _req, res) => {
       // What cloud-init gets: the user, network and meta parts Proxmox builds from the VM's setup (0.3.8).

@@ -49,6 +49,8 @@ const FORMATS: Record<string, RegExp> = {
   "pve-ct-timezone": /^(host|[A-Za-z][A-Za-z0-9_+/-]{0,63})$/,
   // A VM's physical address bits: "host" or 8 to 64.
   "pve-phys-bits": /^(host|[89]|[1-5]\d|6[0-4])$/,
+  // A folder on a node (dir mappings, review 0.3.8): absolute, no ".." step. PIECE already keeps out "," and "=".
+  "pve-storage-path-in-property-string": /^\/(?!(.*\/)?\.\.(\/|$))[^\p{Cc}]{0,4095}$/u,
 };
 
 /**
@@ -56,6 +58,8 @@ const FORMATS: Record<string, RegExp> = {
  * space and Unicode line breaks are refused too, so a note shows what it is. The joiners emoji and some scripts need stay.
  */
 const PLAIN = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F}]*$/u;
+/** The same rule for text checked outside a schema field (SMBIOS words, replication notes; review 0.3.8). */
+export const plainText = (s: string) => PLAIN.test(s);
 /** A piece of a packed value can't carry the separators that would start another piece. */
 const PIECE = /^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200B\u2028\u2029\uFEFF\u2060-\u2064\u00AD\u180E\u206A-\u206F\u{E0001}\u{E0020}-\u{E007F},=]*$/u;
 /** A number as a person types it: no hex, no exponent, no spaces. */
@@ -165,7 +169,13 @@ export function checkField(field: SchemaField, value: unknown, label: string): s
   }
   // The part written without its key has to come first.
   out.sort((a, b) => Number(a.includes("=")) - Number(b.includes("=")));
-  return out.join(",");
+  return withinLength(field, out.join(","), label);
+}
+
+/** The whole packed value has its own limit (smbios1: 512), beyond each part's (review 0.3.8). */
+function withinLength(field: SchemaField, value: string, label: string): string {
+  if (field.maxLength !== undefined && value.length > field.maxLength) fail(`${label} is too long for Proxmox: ${field.maxLength} characters at most.`);
+  return value;
 }
 
 /**
@@ -190,11 +200,14 @@ export function changeParts(field: SchemaField, current: string, changes: Record
     }
     const checked = checkPlain(part as SchemaField, value, `${label} (${key})`, true);
     const piece = part?.default_key ? checked : `${key}=${checked}`;
-    if (at >= 0) pieces[at] = piece;
-    else if (part?.default_key) pieces.unshift(piece);
+    // The part written without its key is read from the front, so it goes there even if it sat later (review 0.3.8).
+    if (part?.default_key) {
+      if (at >= 0) pieces.splice(at, 1);
+      pieces.unshift(piece);
+    } else if (at >= 0) pieces[at] = piece;
     else pieces.push(piece);
   }
-  return pieces.join(",");
+  return withinLength(field, pieces.join(","), label);
 }
 
 /** The most entries a list may have: a mapping names one device per node. */

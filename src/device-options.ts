@@ -3,8 +3,8 @@
  * Each kind names the parts a person may change; everything else in the value stays as Proxmox has it.
  */
 import { PVE_SCHEMA } from "./pve-schema.js";
-import { changeParts, checkable, fieldsOf, SchemaError, type SchemaField } from "./schema-check.js";
-import { HardwareError } from "./hardware.js";
+import { changeParts, checkable, fieldsOf, plainText, SchemaError, type SchemaField } from "./schema-check.js";
+import { cloudInitDrive, HardwareError } from "./hardware.js";
 
 type Config = Record<string, string | number | undefined>;
 
@@ -171,9 +171,10 @@ export function defaultCpuType(config: Config): string {
  * reads the same way. The uuid is left exactly as it was.
  */
 function smbiosBase64(now: string, changes: Record<string, unknown>): [string, Record<string, unknown>] {
-  const out: Record<string, unknown> = {};
+  // No prototype: a "__proto__" key stays a key, so the allow-list refuses it like any other (review 0.3.8).
+  const out: Record<string, unknown> = Object.create(null);
   for (const [name, value] of Object.entries(changes)) {
-    if (typeof value !== "string" || value.length > 200 || [...value].some((ch) => ch.charCodeAt(0) < 32)) throw new HardwareError("Each SMBIOS value is plain text, up to 200 characters.");
+    if (typeof value !== "string" || value.length > 200 || !plainText(value)) throw new HardwareError("Each SMBIOS value is plain text, up to 200 characters.");
     out[name] = value ? base64(value) : "";
   }
   const pieces = now.split(",").filter(Boolean);
@@ -191,23 +192,29 @@ function smbiosBase64(now: string, changes: Record<string, unknown>): [string, R
  * The new value for one slot. `shown` is the value the page drew; if the VM has something else now, nothing changes.
  * Disc drives and the cloud-init drive aren't disks here.
  */
-export function changeDevice(kind: string, config: Config, slot: string, shown: unknown, changes: unknown): Record<string, string> {
+export function changeDevice(kind: string, config: Config, slot: string, shown: unknown, changes: unknown, bridges?: readonly string[]): Record<string, string> {
   const k = kindOf(kind);
   // A VM with no display or processor line uses Proxmox's defaults; those two can be set from nothing.
   const optional = kind === "cpu" || kind === "display" || kind === "smbios";
   if (!k.slot.test(slot) || (config[slot] === undefined && !optional)) throw new HardwareError("That isn't on this VM any more.");
   const now = String(config[slot] ?? "");
   if (shown !== now) throw new HardwareError("It changed since BossMox looked. Check again, then change it.");
-  if (kind === "disk" && (now.includes("media=cdrom") || /cloudinit/.test(now.split(",")[0] ?? ""))) throw new HardwareError("That's a drive, not a disk.");
+  if (kind === "disk" && (now.includes("media=cdrom") || slot === cloudInitDrive(config))) throw new HardwareError("That's a drive, not a disk.");
   if (!changes || typeof changes !== "object" || Array.isArray(changes) || !Object.keys(changes).length) throw new HardwareError("Nothing changed.");
   let c = changes as Record<string, unknown>;
-  if (kind === "nic" && typeof c.macaddr === "string" && !unicastMac(c.macaddr)) throw new HardwareError("That MAC address can't be used on a card: its first number has to be even, like BC:24:11:…");
+  // A card keeps its MAC: clearing it would give the card a new one and break any DHCP reservation (Rocky 2026-12-15).
+  if (kind === "nic" && Object.hasOwn(c, "macaddr") && (typeof c.macaddr !== "string" || !unicastMac(c.macaddr)))
+    throw new HardwareError("That MAC address can't be used on a card: its first number has to be even, like BC:24:11:…");
+  // Only one of the node's own bridges; the page never offers none (review 0.3.8).
+  if (kind === "nic" && Object.hasOwn(c, "bridge") && (typeof c.bridge !== "string" || !(bridges ?? []).includes(c.bridge))) throw new HardwareError("Pick one of this node's bridges.");
   const field = fieldFor(k, slot);
   const allowed = allowedFor(k, field).map(([name]) => name);
   // Proxmox won't take flags without a processor type. With no type set a VM runs as Proxmox's default for its
   // architecture (get_default_cpu_type), so that is written, and the processor stays what it was.
   let start = kind === "nic" ? plainNic(now) : now;
-  if (kind === "cpu" && (start === "" || start.split(",")[0]?.includes("="))) start = start ? `${defaultCpuType(config)},${start}` : defaultCpuType(config);
+  // A type written either way (`host,...` or `cputype=host,...`) counts (review 0.3.8).
+  const typed = start.split(",").some((p) => p && (!p.includes("=") || p.startsWith("cputype=")));
+  if (kind === "cpu" && !typed) start = start ? `${defaultCpuType(config)},${start}` : defaultCpuType(config);
   if (kind === "smbios") [start, c] = smbiosBase64(start, c);
   try {
     const value = changeParts(field, start, c, allowed, slot);

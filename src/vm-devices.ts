@@ -20,7 +20,7 @@ const volumeOf = (v: unknown) => String(v ?? "").split(",")[0] ?? "";
 
 /** The first free slot on a bus. ide2 is where a VM's disc usually is, so a disk goes there last. */
 function freeSlot(bus: string, config: Config): string {
-  const limit = BUSES[bus];
+  const limit = Object.hasOwn(BUSES, bus) ? BUSES[bus] : undefined;
   if (!limit) throw new HardwareError("Pick scsi, virtio, sata or ide.");
   const order = Array.from({ length: limit }, (_, i) => `${bus}${i}`);
   if (bus === "ide") order.push(...order.splice(2, 1));
@@ -36,10 +36,28 @@ function aDisk(config: Config, slot: string) {
   if (slot === cloudInitDrive(config)) throw new HardwareError("That's the cloud-init drive, not a disk.");
 }
 
+/**
+ * The slot still holds what the page showed (review 0.3.8): if someone else swapped the device meanwhile, the confirm
+ * named the old one, so nothing is done.
+ */
+function sameAsShown(config: Config, slot: string, shown: unknown) {
+  if (shown !== String(config[slot] ?? "")) throw new HardwareError("That changed since BossMox looked. Check again.");
+}
+
+/**
+ * Proxmox's config digest goes with a write, so Proxmox itself refuses it if the config changed after BossMox read it
+ * (review 0.3.8). A digest that isn't one is left off rather than sent.
+ */
+export function withDigest(form: Record<string, string>, config: Config): Record<string, string> {
+  const digest = String(config.digest ?? "");
+  return /^[0-9a-f]{40,64}$/.test(digest) ? { ...form, digest } : form;
+}
+
 /** Detach: Proxmox keeps the disk as an unused disk of this VM, so it can be attached again. */
-export function detachDiskForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+export function detachDiskForm(config: Config, slot: string, confirm: unknown, shown: unknown): Record<string, string> {
   aDisk(config, slot);
   if (confirm !== slot) throw new HardwareError("That wasn't confirmed.");
+  sameAsShown(config, slot, shown);
   if (slot === bootDisk("qemu", config)) throw new HardwareError("That's the disk it starts from. Change what it starts from first, on the Hardware tab.");
   return { delete: slot };
 }
@@ -62,11 +80,9 @@ export function busPlan(config: Config, slot: string, bus: string, shown: unknow
   if (shown !== String(config[slot])) throw new HardwareError("That disk changed since BossMox looked. Check again.");
   if (slot.replace(/\d+$/, "") === bus) throw new HardwareError(`It's already on ${bus}.`);
   const to = freeSlot(bus, config);
-  const fields = fieldsOf(PVE_SCHEMA, "PUT /nodes/{node}/qemu/{vmid}/config");
-  const target = fields[`${bus}[n]`] as SchemaField;
+  const dropped = busDrops(String(config[slot]), bus);
   const pieces = String(config[slot]).split(",");
-  const kept = pieces.filter((p, i) => i === 0 || Object.hasOwn(target.parts ?? {}, p.split("=")[0] ?? ""));
-  const dropped = pieces.slice(1).filter((p) => !kept.includes(p));
+  const kept = pieces.filter((p, i) => i === 0 || !dropped.includes(p.split("=")[0] ?? ""));
   const boot = String(config.boot ?? "");
   const order = /(^|,)order=([^,]*)/.exec(boot)?.[2];
   const newBoot = order?.split(";").includes(slot)
@@ -81,6 +97,20 @@ export function busPlan(config: Config, slot: string, bus: string, shown: unknow
   return { from: slot, to, volume: volumeOf(config[slot]), value: kept.join(","), dropped, boot: newBoot };
 }
 
+/**
+ * The options of a disk's value that another bus doesn't have, by name: the dialog says them before the move
+ * (review 0.3.8). Names only, never their values.
+ */
+export function busDrops(value: string, bus: string): string[] {
+  if (!Object.hasOwn(BUSES, bus)) throw new HardwareError("Pick scsi, virtio, sata or ide.");
+  const target = fieldsOf(PVE_SCHEMA, "PUT /nodes/{node}/qemu/{vmid}/config")[`${bus}[n]`] as SchemaField;
+  return value
+    .split(",")
+    .slice(1)
+    .map((p) => p.split("=")[0] ?? "")
+    .filter((k) => k && !Object.hasOwn(target.parts ?? {}, k));
+}
+
 /** A new, empty disc drive. */
 export function addDiscDriveForm(config: Config, bus: string): Record<string, string> {
   if (bus !== "ide" && bus !== "sata" && bus !== "scsi") throw new HardwareError("A disc drive goes on ide, sata or scsi.");
@@ -88,9 +118,10 @@ export function addDiscDriveForm(config: Config, bus: string): Record<string, st
   return { [slot]: "none,media=cdrom" };
 }
 
-export function removeDiscDriveForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+export function removeDiscDriveForm(config: Config, slot: string, confirm: unknown, shown: unknown): Record<string, string> {
   if (!DISK.test(slot) || !isDisc(config[slot]) || slot === cloudInitDrive(config)) throw new HardwareError("That disc drive isn't on this VM any more.");
   if (confirm !== slot) throw new HardwareError("That wasn't confirmed.");
+  sameAsShown(config, slot, shown);
   return { delete: slot };
 }
 
@@ -109,10 +140,11 @@ export function addTpmForm(config: Config, storage: string, fileStorage: boolean
 }
 
 /** Removing the EFI disk or TPM erases it: the action clears the unused disk Proxmox leaves. */
-export function removeFirmwareForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+export function removeFirmwareForm(config: Config, slot: string, confirm: unknown, shown: unknown): Record<string, string> {
   if (slot !== "efidisk0" && slot !== "tpmstate0") throw new HardwareError("That request isn't valid.");
   if (config[slot] === undefined) throw new HardwareError(`This VM has no ${slot === "efidisk0" ? "EFI disk" : "TPM"}.`);
   if (confirm !== "erase") throw new HardwareError("That wasn't confirmed.");
+  sameAsShown(config, slot, shown);
   return { delete: slot };
 }
 
@@ -124,9 +156,10 @@ export function addSerialForm(config: Config): Record<string, string> {
   return { [free]: "socket" };
 }
 
-export function removeSerialForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+export function removeSerialForm(config: Config, slot: string, confirm: unknown, shown: unknown): Record<string, string> {
   if (!SERIAL.test(slot) || config[slot] === undefined) throw new HardwareError("That serial port isn't on this VM any more.");
   if (confirm !== slot) throw new HardwareError("That wasn't confirmed.");
+  sameAsShown(config, slot, shown);
   return { delete: slot };
 }
 
@@ -148,9 +181,10 @@ export function addSharedFolderForm(config: Config, v: unknown): Record<string, 
   }
 }
 
-export function removeSharedFolderForm(config: Config, slot: string, confirm: unknown): Record<string, string> {
+export function removeSharedFolderForm(config: Config, slot: string, confirm: unknown, shown: unknown): Record<string, string> {
   if (!/^virtiofs\d$/.test(slot) || config[slot] === undefined) throw new HardwareError("That shared folder isn't on this VM any more.");
   if (confirm !== slot) throw new HardwareError("That wasn't confirmed.");
+  sameAsShown(config, slot, shown);
   return { delete: slot };
 }
 

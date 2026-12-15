@@ -14,7 +14,11 @@ import { UPGRADE_HELP } from "./upgrade-check.js";
  */
 export const HELP_TOPICS: readonly { id: string; title: string; keys: readonly string[] }[] = [
   { id: "updates", title: "Updating and restarting nodes", keys: ["update-all-nodes", "restart-a-node", "move-everything-back"] },
-  { id: "guests", title: "VMs and containers", keys: ["several-at-once", "pause-and-hibernate", "advanced-settings", "usb-and-pci-devices", "guest-agent", "cloud-init", "boot-order", "vm-hardware", "replication"] },
+  {
+    id: "guests",
+    title: "VMs and containers",
+    keys: ["several-at-once", "pause-and-hibernate", "advanced-settings", "usb-and-pci-devices", "guest-agent", "cloud-init", "boot-order", "vm-hardware", "replication"],
+  },
   { id: "moves", title: "Moving VMs and containers", keys: ["moving-a-guest", "move-network", "move-a-disk"] },
   { id: "ha", title: "High availability (HA)", keys: ["ha-basics", "ha-and-restarts", "ha-rules"] },
   { id: "shutdown", title: "Shut down everything", keys: ["shut-down-everything", "start-them-again"] },

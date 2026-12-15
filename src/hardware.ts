@@ -329,15 +329,62 @@ export function cloudInitDrive(config: Config): string | undefined {
   return Object.keys(config).find((k) => CI_DRIVE.test(k) && /[:/](vm-\d+-)?cloudinit(\.(raw|qcow2|vmdk))?$/.test(String(config[k]).split(",")[0] ?? ""));
 }
 
+const SECRET_KEY = "(?:password|passwd|hashed_passwd|plain_text_passwd|admin_pass|crypted_password)";
+/** A secret key anywhere on a line, quoted or not (YAML, a JSON document, a flow map), and its value. */
+const SECRET_INLINE = new RegExp(`(["']?\\b${SECRET_KEY}["']?\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s,}\\]][^,}\\]\\n]*)`, "gi");
+/** A secret key whose value starts on the lines below it (`password: |`, `password:` alone). */
+const SECRET_BLOCK = new RegExp(`^(\\s*-?\\s*["']?${SECRET_KEY}["']?\\s*:)\\s*([|>][-+]?\\d*)?\\s*$`, "i");
+/** A key at the start of a YAML line: the whole rest of the line is its value, commas and all. */
+const SECRET_LINE = new RegExp(`^(\\s*-?\\s*${SECRET_KEY}\\s*:\\s*)\\S.*$`, "i");
+/** OpenNebula's form (unverified that Proxmox's dump ever uses it): PASSWORD=..., CRYPTED_PASSWORD=... */
+const SECRET_SHELL = /^(\s*(?:export\s+)?(?:CRYPTED_)?PASSWORD\s*=\s*).*$/i;
+const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
+const SHOWN = "(set, not shown)";
+
 /**
- * What Proxmox hands a VM's cloud-init (0.3.8), for reading. A password line keeps its key and loses its value: even
- * hashed, it isn't something to show on a screen anyone can look over.
+ * What Proxmox hands a VM's cloud-init (0.3.8), for reading. A secret keeps its key and loses its value: even hashed,
+ * it isn't something to show on a screen anyone can look over. Review 0.3.8: wherever the key sits (a Windows VM's
+ * JSON `admin_pass`, a flow map), a value on the lines below it, and the `user:password` lines of a chpasswd list.
  */
 export function maskCloudInit(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => line.replace(/^(\s*-?\s*(password|passwd|hashed_passwd|plain_text_passwd)\s*:\s*)\S.*$/i, "$1(set, not shown)"))
-    .join("\n");
+  const out: string[] = [];
+  // While inside a block that holds secrets: lines indented past `under` are masked.
+  let under = -1;
+  let listOfPairs = false;
+  let inChpasswd = -1;
+  for (const line of text.split("\n")) {
+    const indent = indentOf(line);
+    if (under >= 0 && (line.trim() === "" || indent > under)) {
+      if (line.trim() === "") out.push(line);
+      else if (listOfPairs) out.push(line.replace(/^(\s*-?\s*[^:\s]+:).*$/, `$1${SHOWN}`));
+      else out.push(`${" ".repeat(indent)}${SHOWN}`);
+      continue;
+    }
+    under = -1;
+    listOfPairs = false;
+    if (inChpasswd >= 0 && line.trim() && indent <= inChpasswd) inChpasswd = -1;
+    if (/^\s*chpasswd\s*:\s*$/i.test(line)) inChpasswd = indent;
+    const block = SECRET_BLOCK.exec(line);
+    if (block) {
+      out.push(block[1] ?? line);
+      under = indent;
+      continue;
+    }
+    // chpasswd's list, as a block of `user:password` lines or one string.
+    const list = inChpasswd >= 0 ? /^(\s*list\s*:)\s*([|>][-+]?)?\s*(.*)$/i.exec(line) : null;
+    if (list) {
+      if (list[3]) out.push(`${list[1]} ${SHOWN}`);
+      else {
+        out.push(line);
+        under = indent;
+        listOfPairs = true;
+      }
+      continue;
+    }
+    if (SECRET_LINE.test(line)) out.push(line.replace(SECRET_LINE, `$1${SHOWN}`));
+    else out.push(line.replace(SECRET_SHELL, `$1${SHOWN}`).replace(SECRET_INLINE, `$1${SHOWN}`));
+  }
+  return out.join("\n");
 }
 
 export function readCloudInit(config: Config) {

@@ -76,7 +76,7 @@ export function readSettings(kind: Kind, c: Config) {
     machine: first(c.machine),
     bios: String(c.bios ?? "seabios"),
     scsihw: String(c.scsihw ?? "lsi"),
-    display: first(c.vga),
+    display: vgaType(c.vga),
     agent: agentOn(c.agent),
     tablet: onByDefault(c.tablet),
     acpi: onByDefault(c.acpi),
@@ -93,6 +93,22 @@ function whole(v: unknown, low: number, high: number, line: string) {
   return v !== null && v !== "" && Number.isInteger(n) && n >= low && n <= high ? n : wrong(line);
 }
 const swapFirst = (value: unknown, next: string) => [next, ...rest(value)].join(",");
+/**
+ * A display line's type is its keyless piece or type=..., wherever it sits; `memory=32` alone has none (review 0.3.8).
+ * The other pieces are kept as they are.
+ */
+const isVgaType = (p: string) => !p.includes("=") || p.startsWith("type=");
+const vgaType = (value: unknown) => {
+  const t =
+    String(value ?? "")
+      .split(",")
+      .find((p) => p && isVgaType(p)) ?? "";
+  return t.startsWith("type=") ? t.slice(5) : t;
+};
+const vgaRest = (value: unknown) =>
+  String(value ?? "")
+    .split(",")
+    .filter((p) => p && !isVgaType(p));
 
 /**
  * Turns the changed values into what Proxmox expects. Only named settings get through, each checked for its
@@ -174,8 +190,8 @@ export function changesForm(kind: Kind, c: Config, changes: Record<string, unkno
     },
     scsihw: (v) => (form.scsihw = CONTROLLERS.includes(String(v)) ? String(v) : wrong("That disk controller isn't valid.")),
     display: (v) => {
-      if (v === "") return on("vga", rest(c.vga).length ? swapFirst(c.vga, "std") : "");
-      form.vga = swapFirst(c.vga, DISPLAYS.includes(String(v)) ? String(v) : wrong("That display isn't valid."));
+      if (v === "") return on("vga", vgaRest(c.vga).length ? ["std", ...vgaRest(c.vga)].join(",") : "");
+      form.vga = [DISPLAYS.includes(String(v)) ? String(v) : wrong("That display isn't valid."), ...vgaRest(c.vga)].join(",");
     },
     agent: (v) => {
       const keep = String(c.agent ?? "")

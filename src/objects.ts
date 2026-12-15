@@ -30,6 +30,8 @@ export interface ObjectType {
   fields: ObjectField[];
   /** Proxmox's name for the ID field when it isn't `id` (a CPU model's is `cputype`). The page always says `id`. */
   idField?: string;
+  /** The longest name an add may take, when Proxmox lists it longer than it was given (custom-<name>; review 0.3.8). */
+  idMax?: number;
 }
 
 /** The field's name as Proxmox has it. */
@@ -90,8 +92,10 @@ export const OBJECT_TYPES: Record<string, ObjectType> = {
     add: "POST /cluster/qemu/custom-cpu-models",
     edit: "PUT /cluster/qemu/custom-cpu-models/{cputype}",
     idField: "cputype",
+    // Listed as custom-<name>: 7 more characters, and a listed ID can be 40 at most to be changed or deleted.
+    idMax: 33,
     fields: [
-      { name: "id", label: "Name", help: "VMs pick it as custom-<name> in Processor type. Letters, numbers, - and _." },
+      { name: "id", label: "Name", help: "VMs pick it as custom-<name> in Processor type. Letters, numbers, - and _, up to 33." },
       { name: "reported-model", label: "Reports itself as", help: "The processor the system inside sees. Pick the oldest one every node has, so VMs can move between them." },
       { name: "flags", label: "Processor flags", help: "Added or taken away, like +aes;-pcid. Any flag QEMU knows works here." },
       { name: "hidden", label: "Hide that it's a VM" },
@@ -164,6 +168,7 @@ export function objectFormFor(type: ObjectType, values: unknown, adding: boolean
       const f = allowed.get(name);
       const s = Object.hasOwn(schema, pveName(type, name)) ? schema[pveName(type, name)] : undefined;
       if (!f || !s || (!adding && name === "id")) throw new SchemaError(`${name} can't be set here.`);
+      if (adding && name === "id" && type.idMax !== undefined && typeof value === "string" && value.length > type.idMax) throw new SchemaError(`${f.label} can be ${type.idMax} characters at most.`);
       if (value === "" || value === null || (Array.isArray(value) && !value.length)) {
         if (adding) continue;
         // What adding needs can't be emptied by a change either (a PCI mapping with no devices; review 0.3.7).

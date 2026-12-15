@@ -253,6 +253,7 @@ export const PVE_SCHEMA: PveSchema = {
               default: "kvm64",
               default_key: 1,
               format_description: "string",
+              format: "checked-by-proxmox-code",
             },
             flags: {
               description:

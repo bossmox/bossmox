@@ -73,10 +73,10 @@ test("the processor's flags and the display can be set on a VM that has neither 
 });
 
 test("detach keeps the disk as unused; the boot disk and an unconfirmed detach are refused", () => {
-  assert.deepEqual(detachDiskForm(vm(), "scsi1", "scsi1"), { delete: "scsi1" });
-  assert.throws(() => detachDiskForm(vm(), "scsi0", "scsi0"), /starts from/);
-  assert.throws(() => detachDiskForm(vm(), "scsi1", "scsi2"), /confirmed/);
-  assert.throws(() => detachDiskForm(vm(), "ide2", "ide2"), /disc drive/);
+  assert.deepEqual(detachDiskForm(vm(), "scsi1", "scsi1", DISK), { delete: "scsi1" });
+  assert.throws(() => detachDiskForm(vm(), "scsi0", "scsi0", vm().scsi0), /starts from/);
+  assert.throws(() => detachDiskForm(vm(), "scsi1", "scsi2", DISK), /confirmed/);
+  assert.throws(() => detachDiskForm(vm(), "ide2", "ide2", vm().ide2), /disc drive/);
 });
 
 test("attach takes the volume the person saw, on the first free slot of the bus asked for", () => {
@@ -92,7 +92,7 @@ test("changing bus carries the options the new bus has, and its place in the boo
   const plan = busPlan({ ...vm(), scsi0: "local-lvm:vm-100-disk-0,iothread=1,ssd=1,cache=none,size=8G" }, "scsi0", "sata", "local-lvm:vm-100-disk-0,iothread=1,ssd=1,cache=none,size=8G");
   assert.equal(plan.to, "sata0");
   assert.equal(plan.value, "local-lvm:vm-100-disk-0,ssd=1,cache=none,size=8G");
-  assert.deepEqual(plan.dropped, ["iothread=1"]);
+  assert.deepEqual(plan.dropped, ["iothread"]);
   assert.equal(plan.boot, "order=sata0;ide2;net0");
   assert.equal(busPlan(vm(), "scsi1", "virtio", DISK).boot, null);
   assert.throws(() => busPlan(vm(), "scsi1", "scsi", DISK), /already on scsi/);
@@ -103,9 +103,9 @@ test("disc drives: a new empty one, and only a disc drive can be removed this wa
   assert.deepEqual(addDiscDriveForm({ ...vm(), ide2: undefined }, "ide"), { ide2: "none,media=cdrom" });
   assert.deepEqual(addDiscDriveForm(vm(), "sata"), { sata0: "none,media=cdrom" });
   assert.throws(() => addDiscDriveForm(vm(), "virtio"), /ide, sata or scsi/);
-  assert.deepEqual(removeDiscDriveForm(vm(), "ide2", "ide2"), { delete: "ide2" });
-  assert.throws(() => removeDiscDriveForm(vm(), "scsi1", "scsi1"), /isn't on this VM/);
-  assert.throws(() => removeDiscDriveForm(vm(), "ide0", "ide0"), /isn't on this VM/);
+  assert.deepEqual(removeDiscDriveForm(vm(), "ide2", "ide2", vm().ide2), { delete: "ide2" });
+  assert.throws(() => removeDiscDriveForm(vm(), "scsi1", "scsi1", DISK), /isn't on this VM/);
+  assert.throws(() => removeDiscDriveForm(vm(), "ide0", "ide0", vm().ide0), /isn't on this VM/);
 });
 
 test("the EFI disk and TPM: added as Create adds them, removed only with the typed erase", () => {
@@ -113,15 +113,15 @@ test("the EFI disk and TPM: added as Create adds them, removed only with the typ
   assert.deepEqual(addTpmForm(vm(), "local", true), { tpmstate0: "local:1,version=v2.0,format=qcow2" });
   assert.throws(() => addEfiDiskForm({ efidisk0: "x" }, "local-lvm", false), /already/);
   assert.throws(() => addTpmForm(vm(), "../etc", false), /Pick where/);
-  assert.deepEqual(removeFirmwareForm({ tpmstate0: "local-lvm:vm-100-disk-3,size=4M" }, "tpmstate0", "erase"), { delete: "tpmstate0" });
-  assert.throws(() => removeFirmwareForm({ tpmstate0: "x" }, "tpmstate0", "tpmstate0"), /confirmed/);
-  assert.throws(() => removeFirmwareForm(vm(), "scsi1", "erase"), /isn't valid/);
+  assert.deepEqual(removeFirmwareForm({ tpmstate0: "local-lvm:vm-100-disk-3,size=4M" }, "tpmstate0", "erase", "local-lvm:vm-100-disk-3,size=4M"), { delete: "tpmstate0" });
+  assert.throws(() => removeFirmwareForm({ tpmstate0: "x" }, "tpmstate0", "tpmstate0", "x"), /confirmed/);
+  assert.throws(() => removeFirmwareForm(vm(), "scsi1", "erase", DISK), /isn't valid/);
 });
 
 test("serial ports are sockets BossMox can open a console on; shared folders come from a mapping, once", () => {
   assert.deepEqual(addSerialForm({ serial0: "socket" }), { serial1: "socket" });
   assert.throws(() => addSerialForm({ serial0: "socket", serial1: "socket", serial2: "socket", serial3: "socket" }), /all four/);
-  assert.deepEqual(removeSerialForm({ serial0: "socket" }, "serial0", "serial0"), { delete: "serial0" });
+  assert.deepEqual(removeSerialForm({ serial0: "socket" }, "serial0", "serial0", "socket"), { delete: "serial0" });
   assert.deepEqual(addSharedFolderForm({}, { dirid: "media", cache: "auto" }), { virtiofs0: "media,cache=auto" });
   assert.throws(() => addSharedFolderForm({ virtiofs0: "media" }, { dirid: "media" }), /already shared/);
   assert.throws(() => addSharedFolderForm({}, { dirid: "media", cache: "turbo" }), /one of/);
@@ -154,7 +154,7 @@ test("SMBIOS text is written base64, plain values before are encoded too, and th
   // Already base64: only the change moves; emptying a part removes it.
   const coded = `${uuid},base64=1,product=${b("Box")}`;
   assert.deepEqual(changeDevice("smbios", { smbios1: coded }, "smbios1", coded, { product: "" }), { smbios1: `${uuid},base64=1` });
-  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { uuid: "00000000-0000-0000-0000-000000000000" }), /isn't|can't|not/i);
+  assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { uuid: "00000000-0000-0000-0000-000000000000" }), /can't be changed here/);
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "a\nb" }), /plain text/);
   assert.throws(() => changeDevice("smbios", { smbios1: uuid }, "smbios1", uuid, { serial: "x".repeat(201) }), /plain text/);
 });

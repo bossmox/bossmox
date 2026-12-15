@@ -3,7 +3,7 @@
  * the person's own rights on every call. Each request names a job of the VM its dialog was drawn for.
  */
 import type { RawConfig } from "../model.js";
-import { addJobForm, editJobForm, jobOf, replicationPlan, type RawJob, type RawStorage } from "../replication.js";
+import { addJobForm, editJobForm, JOB, jobOf, replicationPlan, type RawJob, type RawStorage } from "../replication.js";
 import { HardwareError } from "../hardware.js";
 import type { ActionContext } from "../server.js";
 import type { Action } from "./action.js";
@@ -14,6 +14,13 @@ export function replicationActions(c: ActionContext): Record<string, Action> {
   const vm = (name: string, body: Record<string, unknown>) => {
     if (kindOf(body) !== "qemu") throw new HttpError(400, "That's for VMs only.");
     return guestPath(name, body);
+  };
+  /** VMs only, checked against Proxmox rather than the request's word (review 0.3.8). */
+  const aVm = async (name: string, who: Parameters<Action>[1], body: Record<string, unknown>) => {
+    const g = vm(name, body);
+    const all = await pve.get<{ vmid?: number; type?: string }[]>("/cluster/resources?type=vm", who.ticket);
+    if (all.find((r) => String(r.vmid) === g.id)?.type !== "qemu") throw new HttpError(400, "That's for VMs only.");
+    return g;
   };
   const jobs = (who: Parameters<Action>[1]) => pve.get<RawJob[]>("/cluster/replication", who.ticket);
   /** A refusal in plain words is the person's to read, as a 400. */
@@ -35,12 +42,13 @@ export function replicationActions(c: ActionContext): Record<string, Action> {
         jobs(who),
       ]);
       const online = nodes.filter((n) => n.status === "online").map((n) => n.node);
-      const form = plain(() => addJobForm(id, name, replicationPlan(name, config, storages, online), all, body));
+      const taken = all.filter((j) => JOB.exec(j.id)?.[1] === id).map((j) => j.target ?? "");
+      const form = plain(() => addJobForm(id, name, replicationPlan(name, config, storages, online, taken), all, body));
       await pve.post<null>("/cluster/replication", who, form);
       return null;
     },
     "replication-edit": async (name, who, body) => {
-      const { id } = vm(name, body);
+      const { id } = await aVm(name, who, body);
       const all = await jobs(who);
       const job = plain(() => jobOf(id, body.job, all));
       await pve.put<null>(
@@ -51,7 +59,7 @@ export function replicationActions(c: ActionContext): Record<string, Action> {
       return null;
     },
     "replication-remove": async (name, who, body) => {
-      const { id } = vm(name, body);
+      const { id } = await aVm(name, who, body);
       const all = await jobs(who);
       const job = plain(() => jobOf(id, body.job, all));
       // The confirm names the job (rule 3). Proxmox removes the copy on the target too, at the job's next run.
@@ -60,7 +68,7 @@ export function replicationActions(c: ActionContext): Record<string, Action> {
       return null;
     },
     "replication-now": async (name, who, body) => {
-      const { id } = vm(name, body);
+      const { id } = await aVm(name, who, body);
       const all = await jobs(who);
       const job = plain(() => jobOf(id, body.job, all));
       await pve.post<string>(`/nodes/${encodeURIComponent(name)}/replication/${encodeURIComponent(job.id)}/schedule_now`, who);

@@ -68,7 +68,13 @@ function field(raw) {
   if (typeof raw.format === "string" && Object.hasOwn(named, raw.format)) {
     // A format the published schema only names: its parts come from the node's own definition.
     out.parts = {};
-    for (const [name, sub] of Object.entries(named[raw.format])) out.parts[name] = field(sub);
+    for (const [name, sub] of Object.entries(named[raw.format])) {
+      out.parts[name] = field(sub);
+      // A named format can be checked by Proxmox's own code, which the dump can't carry. A text part with no enum,
+      // pattern or format of its own would pass as any text, so it is marked as one BossMox can't check (review 0.3.8).
+      const p = out.parts[name];
+      if ((p.type ?? "string") === "string" && !p.enum && !p.pattern && !p.format && p.alias === undefined) p.format = "checked-by-proxmox-code";
+    }
   } else if (typeof raw.format === "string") out.format = raw.format;
   else if (raw.format && typeof raw.format === "object") {
     out.parts = {};
