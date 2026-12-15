@@ -6,6 +6,7 @@ import { HELP_TOPICS } from "../help.js";
 import type http from "node:http";
 import { advancedForm } from "../guest-advanced.js";
 import { deviceForm } from "../device-options.js";
+import { busDrops } from "../vm-devices.js";
 import { agentInside } from "../guest-agent.js";
 import { nodeDevices, objectForm, objectType, objectView } from "../objects.js";
 import { waitingChanges } from "../guest-settings.js";
@@ -220,6 +221,15 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
       // The parts of one VM device a person may change (ADR 0056), from the pinned schema. The same for everyone.
       try {
         return json(res, 200, { parts: deviceForm(params.get("kind") ?? "", params.get("slot") ?? "") });
+      } catch (err) {
+        if (err instanceof HardwareError) return json(res, 400, { error: err.message });
+        throw err;
+      }
+    },
+    "/api/bus-drops": async (_route, _session, params, _req, res) => {
+      // The options of a disk's value another bus doesn't have, by name (review 0.3.8): said before a bus change.
+      try {
+        return json(res, 200, { dropped: busDrops((params.get("value") ?? "").slice(0, 2000), params.get("bus") ?? "") });
       } catch (err) {
         if (err instanceof HardwareError) return json(res, 400, { error: err.message });
         throw err;

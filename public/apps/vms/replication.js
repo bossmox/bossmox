@@ -15,24 +15,37 @@ import { my } from "./state.js";
 
 const scheduleWord = (s) => (my.repl?.schedules ?? []).find(([k]) => k === s)?.[1]?.toLowerCase() ?? `on the schedule ${s}`;
 
-/** The section's frame; what's in it comes from Proxmox each time the tab is drawn. */
+/** How long what was read stays good enough to draw from, rather than asking Proxmox again on every refresh. */
+const FRESH_MS = 30_000;
+
+/**
+ * The section. The tab is redrawn every few seconds; what was read in the last 30 seconds is drawn straight away, so
+ * the buttons don't vanish while it's read again (review 0.3.8). After an action it's always read again.
+ */
 export function replicationSection(v) {
   if (v.type !== "qemu" || v.template) return "";
-  queueMicrotask(() => loadReplication(v));
-  return `<div class="hwhead"><h3>Replication ${helpAppLink("replication")}</h3><span class="actions" id="vmrepladd"></span></div><div id="vmrepl"><p class="meta">Looking…</p></div>`;
+  const r = my.repl?.guest === v.id ? my.repl : null;
+  if (!r || Date.now() - r.at > FRESH_MS) queueMicrotask(() => loadReplication(v));
+  const [add, body] = r ? replicationHtml(v, r) : ["", `<p class="meta">Looking…</p>`];
+  return `<div class="hwhead"><h3>Replication ${helpAppLink("replication")}</h3><span class="actions" id="vmrepladd">${add}</span></div><div id="vmrepl">${body}</div>`;
 }
 
 async function loadReplication(v) {
   try {
     const r = await signal(`api/replication?server=${encodeURIComponent(v.node)}&guest=${v.id}`);
     if (selected()?.id !== v.id) return;
-    my.repl = { ...r, guest: v.id };
+    my.repl = { ...r, guest: v.id, at: Date.now() };
     drawReplication(v);
   } catch (err) {
+    // Only on the VM it was read for (review 0.3.8).
+    if (selected()?.id !== v.id) return;
     const box = $("#vmrepl");
     if (box) box.innerHTML = `<p class="loginerr">${esc(err.message || "BossMox couldn't read replication.")}</p>`;
   }
 }
+
+/** Nodes it could be copied to and isn't yet (the server leaves those out too). */
+const freeTargets = (r) => r.targets.filter((n) => !r.jobs.some((j) => j.target === n));
 
 function jobLine(j) {
   if (j.removing) return "Being removed, with its copy on the other node.";
@@ -46,14 +59,20 @@ function drawReplication(v) {
   const box = $("#vmrepl");
   const add = $("#vmrepladd");
   if (!box || !my.repl) return;
-  const r = my.repl;
-  if (add) add.innerHTML = r.ready && r.targets.length ? `<button class="btn" data-repladd="1">Copy to another node</button>` : "";
+  const [addHtml, body] = replicationHtml(v, my.repl);
+  if (add) add.innerHTML = addHtml;
+  box.innerHTML = body;
+}
+
+/** The section's button and body, as HTML. */
+function replicationHtml(v, r) {
+  const addHtml = r.ready && freeTargets(r).length ? `<button class="btn" data-repladd="1">Copy to another node</button>` : "";
   const intro = `<p class="meta">Proxmox copies ${esc(v.name)}'s disks to another node on a schedule. If this node is lost, it can start there with at most one schedule's worth of changes missing. HA uses the copy when it moves the VM.</p>`;
   const advice = r.noDisks
     ? `<p class="meta">It has no disks to copy.</p>`
     : !r.ready
       ? `<div class="advice"><div><b>Replication needs ZFS</b>Every disk has to be on ZFS storage that the other node has too. ${esc(r.notZfs.join(", "))} ${r.notZfs.length === 1 ? "isn't" : "aren't"} ZFS. Move those disks from the Hardware tab first.</div></div>`
-      : !r.targets.length
+      : !r.targets.length && !r.jobs.length
         ? `<p class="meta">No other node has the same ZFS storage, so there's nowhere to copy to.</p>`
         : "";
   const rows = r.jobs
@@ -63,13 +82,23 @@ function drawReplication(v) {
       ${j.removing ? "" : `<div class="actions"><button class="btn" data-replnow="${esc(j.id)}">Copy now</button><button class="btn" data-repledit="${esc(j.id)}">Change</button><button class="btn" data-repllog="${esc(j.id)}">Log</button><button class="btn" data-repldel="${esc(j.id)}">Remove</button></div>`}</div>`,
     )
     .join("");
-  box.innerHTML = `${intro}${advice}${rows || (r.ready ? `<p class="empty">It isn't copied anywhere yet.</p>` : "")}`;
+  return [addHtml, `${intro}${advice}${rows || (r.ready ? `<p class="empty">It isn't copied anywhere yet.</p>` : "")}`];
 }
 
-const after = () => loadReplication(selected());
+/** After an action: read again, for the VM still selected, if any (review 0.3.8). */
+const after = () => {
+  const v = selected();
+  if (v) loadReplication(v);
+};
 
+/**
+ * The schedule list. A schedule set in Proxmox that isn't on BossMox's list is kept as the selected choice, so saving
+ * another change doesn't turn it into the first one on the list (review 0.3.8).
+ */
 function scheduleOptions(now) {
-  return (my.repl?.schedules ?? []).map(([k, l]) => `<option value="${esc(k)}" ${k === now ? "selected" : ""}>${esc(l)}</option>`).join("");
+  const list = my.repl?.schedules ?? [];
+  const own = now && !list.some(([k]) => k === now) ? `<option value="${esc(now)}" selected>As set in Proxmox (${esc(now)})</option>` : "";
+  return own + list.map(([k, l]) => `<option value="${esc(k)}" ${k === now ? "selected" : ""}>${esc(l)}</option>`).join("");
 }
 
 /** The add and change dialog. A change shows the job as it is and sends only what's different. */
@@ -82,7 +111,13 @@ function askJob(id) {
   my.replShown = job;
   dialog(`<h3>${job ? `Change the copy to ${esc(job.target)}` : `Copy ${esc(v.name)} to another node`}</h3>
     <p class="meta">${job ? "" : "The first copy sends the whole disk; after that only what changed is sent. "}A copy that's running finishes before a change applies.</p><p class="loginerr" id="formerr" hidden></p>
-    ${job ? "" : `<label class="field"><span>Copy to</span><select id="repltarget">${r.targets.map((n) => `<option>${esc(n)}</option>`).join("")}</select></label>`}
+    ${
+      job
+        ? ""
+        : `<label class="field"><span>Copy to</span><select id="repltarget">${freeTargets(r)
+            .map((n) => `<option>${esc(n)}</option>`)
+            .join("")}</select></label>`
+    }
     <label class="field"><span>How often</span><select id="replsched">${scheduleOptions(job?.schedule ?? "*/15")}</select></label>
     <label class="field"><span>Speed limit, MB/s. Blank for none</span><input id="replrate" type="number" min="1" max="10000" step="any" value="${esc(job?.rate ?? "")}"></label>
     <label class="field"><span>Notes</span><input id="replnote" maxlength="200" autocomplete="off" value="${esc(job?.comment ?? "")}"></label>
@@ -126,11 +161,13 @@ onClick("replgo", (d) => saveJob(d));
 onClick("repllog", (d) => showLog(d.repllog));
 onClick("replnow", (d) => {
   const v = selected();
+  if (!v || my.repl?.guest !== v.id) return;
   const job = my.repl?.jobs.find((j) => j.id === d.replnow);
   if (v && job) runAction("replication-now", v.node, `Copying ${v.name} to ${job.target} now`, { ...guestBody(v), job: job.id }, after);
 });
 onClick("repldel", (d) => {
   const v = selected();
+  if (!v || my.repl?.guest !== v.id) return;
   const job = my.repl?.jobs.find((j) => j.id === d.repldel);
   if (!v || !job) return;
   confirmAction(

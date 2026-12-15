@@ -7,6 +7,7 @@ import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { closeRow, confirmAction, dialog, failDialog, formError } from "../../core/dialog.js";
+import { showLogin } from "../../core/session.js";
 import { runAction } from "../../core/tasks.js";
 import { bridgeOptions, guestBody, planFor, storageOptions } from "../../features/forms.js";
 import { onClick } from "../../core/events.js";
@@ -25,7 +26,10 @@ function displayWords(vga) {
 }
 
 /** A SPICE display is qxl, qxl2, qxl3 or qxl4 (src/spice.ts says the same). */
-export const spiceDisplay = (v) => /^(type=)?qxl[2-4]?$/.test(String(v.raw?.vga ?? "").split(",")[0] ?? "");
+export const spiceDisplay = (v) =>
+  String(v.raw?.vga ?? "")
+    .split(",")
+    .some((p) => /^(type=)?qxl[2-4]?$/.test(p));
 
 /**
  * A SPICE viewer file for the VM. It carries a one-time ticket good for about 30 seconds, so it's fetched when asked
@@ -36,6 +40,8 @@ async function openSpice(id) {
   if (!v || v.id !== Number(id)) return;
   try {
     const res = await post("api/action/guest-spice", { server: v.node, ...guestBody(v) });
+    // Signed out: the sign-in screen, as the console does (review 0.3.8).
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
     const body = await res.json().catch(() => ({ error: "BossMox didn't answer properly. Try again." }));
     if (!res.ok) return dialog(`<h3>Couldn't open SPICE</h3><p class="loginerr">${esc(body.error)}</p>${closeRow}`);
     const a = document.createElement("a");
@@ -130,11 +136,13 @@ function partInput(p, now, kind, v, plan) {
       ? "Proxmox default"
       : `Proxmox default (${p.type === "boolean" ? ([1, "1", true].includes(p.default) ? "on" : "off") : esc(String(p.default))})`;
   if (kind === "nic" && p.name === "bridge" && plan)
-    return `<select ${attrs}>${[...new Set([...(value ? [value] : []), ...plan.bridges])].map((b) => bridgeOptions(v.node, [b]).replace("<option ", `<option ${b === value ? "selected " : ""}`)).join("")}</select>`;
+    return `<select ${attrs}>${value ? "" : '<option value="" selected>No bridge (as it is now)</option>'}${[...new Set([...(value ? [value] : []), ...plan.bridges])].map((b) => bridgeOptions(v.node, [b]).replace("<option ", `<option ${b === value ? "selected " : ""}`)).join("")}</select>`;
   if (p.type === "boolean")
     return `<select ${attrs}><option value="">${dflt}</option><option value="1" ${value === "1" ? "selected" : ""}>On</option><option value="0" ${value === "0" ? "selected" : ""}>Off</option></select>`;
   if (p.choices)
-    return `<select ${attrs}>${p.name === KEYLESS[kind] ? "" : `<option value="">${dflt}</option>`}${[...p.choices, ...(value && !p.choices.includes(value) ? [value] : [])].map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    // The keyless part (a display's type) gets a blank too when it isn't set, so the form never claims a type the VM
+    // doesn't have (review 0.3.8). Once set it can only be changed, not emptied.
+    return `<select ${attrs}>${p.name === KEYLESS[kind] && value ? "" : `<option value="">${dflt}</option>`}${[...p.choices, ...(value && !p.choices.includes(value) ? [value] : [])].map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
   const num = p.type === "integer" || p.type === "number";
   return `<input ${attrs} ${num ? `type="number" ${p.min !== undefined ? `min="${p.min}"` : ""} ${p.max !== undefined ? `max="${p.max}"` : ""} ${p.type === "number" ? 'step="any"' : ""}` : 'autocomplete="off" spellcheck="false"'} value="${esc(value)}" placeholder="${p.default !== undefined && p.default !== null ? esc(String(p.default)) : ""}">`;
 }
@@ -192,6 +200,8 @@ function saveOptions(d) {
   if (!v) return;
   const { kind, slot, shown } = my.devShown;
   const changes = {};
+  const unreadable = [...document.querySelectorAll("#devform input[type=number]")].find((el) => el.validity.badInput);
+  if (unreadable) return formError("One of the numbers isn't a number. Fix it or clear it.");
   document.querySelectorAll("#devform [data-devpart]").forEach((el) => {
     if (el.value !== drawnValue(el)) changes[el.dataset.devpart] = el.value;
   });
@@ -208,11 +218,13 @@ function saveOptions(d) {
 /* Detach, attach and change bus. */
 function askDetach(slot) {
   const v = selected();
+  // What the page showed goes with the request: if the slot holds another disk by then, nothing happens (review 0.3.8).
+  const shown = v.raw?.[slot] ?? "";
   confirmAction(
     `Detach ${slot} from ${v.name}?`,
     `The disk is kept, as an unused disk of ${v.name}, with its data. Attach it again from Unused disks below. Its options (cache and so on) aren't kept.`,
     "Detach",
-    () => runAction("disk-detach", v.node, `Detaching ${slot} from ${v.name}`, { ...guestBody(v), disk: slot, confirm: slot }, after),
+    () => runAction("disk-detach", v.node, `Detaching ${slot} from ${v.name}`, { ...guestBody(v), disk: slot, confirm: slot, shown }, after),
   );
 }
 
@@ -230,15 +242,25 @@ function askAttach(unused, volume) {
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-attachgo="${esc(unused)}" data-volume="${esc(volume)}" data-forguest="${v.id}">Attach</button></div>`);
 }
 
-function askBus(slot) {
+async function askBus(slot) {
   const v = selected();
   if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>A disk can't change bus while the VM runs.</p>${closeRow}`);
   const now = slot.replace(/\d+$/, "");
   const boot = v.disks.find((d) => d.slot === slot)?.boot;
-  dialog(`<h3>Change the bus of ${esc(slot)}</h3><p>The disk keeps its data and its place in what ${esc(v.name)} starts from. Options the new bus doesn't have are dropped.</p>
+  // The value as the dialog is drawn: a refresh while it's open doesn't change what the server checks (review 0.3.8).
+  const shown = v.raw?.[slot] ?? "";
+  const buses = BUS_WORDS.filter(([b]) => b !== now);
+  let drops;
+  try {
+    drops = await Promise.all(buses.map(([b]) => signal(`api/bus-drops?bus=${b}&value=${encodeURIComponent(shown)}`).then((r) => r.dropped ?? [])));
+  } catch (err) {
+    return failDialog("Couldn't prepare that", err);
+  }
+  my.busShown = { slot, shown };
+  dialog(`<h3>Change the bus of ${esc(slot)}</h3><p>The disk keeps its data and its place in what ${esc(v.name)} starts from. Options the new bus doesn't have are dropped: each choice below says which.</p>
     ${boot ? `<p class="setwarn">This is the disk ${esc(v.name)} starts from. A system installed on ${esc(now)} may not start from another bus until its drivers are installed: Windows needs the VirtIO drivers before moving to SCSI or VirtIO.</p>` : ""}
-    <label class="field"><span>Move it to</span><select id="busto">${BUS_WORDS.filter(([b]) => b !== now)
-      .map(([b, w]) => `<option value="${b}">${esc(w)}</option>`)
+    <label class="field"><span>Move it to</span><select id="busto">${buses
+      .map(([b, w], i) => `<option value="${b}">${esc(w)}${drops[i].length ? `. Drops: ${esc(drops[i].join(", "))}` : ""}</option>`)
       .join("")}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-busgo="${esc(slot)}" data-forguest="${v.id}">Change bus</button></div>`);
 }
@@ -272,7 +294,7 @@ function otherRow(v, d, lock) {
         : (OTHER_WORDS[d.slot]?.(d.value) ?? [d.slot, d.value]);
   const buttons = [
     serial && d.value === "socket" && v.running ? `<button class="btn" data-serialcon="${esc(d.slot)}">Open console</button>` : "",
-    lock && (d.slot === "efidisk0" || d.slot === "tpmstate0") ? `<button class="btn" data-fwremove="${esc(d.slot)}">Remove</button>` : "",
+    lock && (d.slot === "efidisk0" || d.slot === "tpmstate0") ? `<button class="btn" data-fwremove="${esc(d.slot)}">Erase</button>` : "",
     lock && serial ? `<button class="btn" data-serialremove="${esc(d.slot)}">Remove</button>` : "",
     lock && folder ? `<button class="btn" data-folderremove="${esc(d.slot)}">Remove</button>` : "",
   ].join("");
@@ -319,6 +341,9 @@ async function askFirmware(what) {
 function askFirmwareRemove(slot) {
   const v = selected();
   const efi = slot === "efidisk0";
+  // On a running VM Proxmox only queues the removal and keeps the volume (review 0.3.8).
+  if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>${efi ? "The EFI disk" : "The TPM"} can only be erased while the VM is off.</p>${closeRow}`);
+  my.fwShown = { slot, shown: v.raw?.[slot] ?? "" };
   dialog(`<h3>Erase ${esc(v.name)}'s ${efi ? "EFI disk" : "TPM"}?</h3><p>${
     efi
       ? "UEFI's settings and boot entries are lost. A system installed with UEFI may not start until its boot entry is made again."
@@ -352,7 +377,8 @@ onClick("diskdetach", (d) => askDetach(d.diskdetach));
 onClick("diskbus", (d) => askBus(d.diskbus));
 onClick("busgo", (d) => {
   const v = guestFor(d);
-  if (v) runAction("disk-bus", v.node, `Moving ${d.busgo} of ${v.name} to another bus`, { ...guestBody(v), disk: d.busgo, bus: $("#busto").value, shown: v.raw?.[d.busgo] ?? "" }, after);
+  if (v && my.busShown?.slot === d.busgo)
+    runAction("disk-bus", v.node, `Moving ${d.busgo} of ${v.name} to another bus`, { ...guestBody(v), disk: d.busgo, bus: $("#busto").value, shown: my.busShown.shown }, after);
 });
 onClick("attach", (d) => askAttach(d.attach, d.volume));
 onClick("attachgo", (d) => {
@@ -376,8 +402,9 @@ onClick("discaddgo", (d) => {
 });
 onClick("discdriveremove", (d) => {
   const v = selected();
+  const shown = v.raw?.[d.discdriveremove] ?? "";
   confirmAction(`Remove disc drive ${d.discdriveremove}?`, `The drive goes from ${v.name}. The disc file in it stays where it is.`, "Remove", () =>
-    runAction("disc-drive-remove", v.node, `Removing a disc drive from ${v.name}`, { ...guestBody(v), slot: d.discdriveremove, confirm: d.discdriveremove }, after),
+    runAction("disc-drive-remove", v.node, `Removing a disc drive from ${v.name}`, { ...guestBody(v), slot: d.discdriveremove, confirm: d.discdriveremove, shown }, after),
   );
 });
 onClick("fwadd", (d) => askFirmware(d.fwadd));
@@ -390,7 +417,14 @@ onClick("fwremovego", (d) => {
   const v = guestFor(d);
   if (!v) return;
   if ($("#fwconfirm").value.trim() !== "erase") return formError("Type erase to confirm.");
-  runAction("firmware-remove", v.node, `Erasing ${d.fwremovego === "efidisk0" ? "the EFI disk" : "the TPM"} of ${v.name}`, { ...guestBody(v), slot: d.fwremovego, confirm: "erase" }, after);
+  if (my.fwShown?.slot !== d.fwremovego) return;
+  runAction(
+    "firmware-remove",
+    v.node,
+    `Erasing ${d.fwremovego === "efidisk0" ? "the EFI disk" : "the TPM"} of ${v.name}`,
+    { ...guestBody(v), slot: d.fwremovego, confirm: "erase", shown: my.fwShown.shown },
+    after,
+  );
 });
 onClick("serialadd", () => {
   const v = selected();
@@ -403,8 +437,9 @@ onClick("serialadd", () => {
 });
 onClick("serialremove", (d) => {
   const v = selected();
-  confirmAction(`Remove serial port ${d.serialremove.slice(6)}?`, `A system using it as its console loses that console the next time it starts.`, "Remove", () =>
-    runAction("serial-remove", v.node, `Removing a serial port from ${v.name}`, { ...guestBody(v), slot: d.serialremove, confirm: d.serialremove }, after),
+  const shown = v.raw?.[d.serialremove] ?? "";
+  confirmAction(`Remove serial port ${d.serialremove.slice(6)} from ${v.name}?`, `A system using it as its console loses that console the next time it starts.`, "Remove", () =>
+    runAction("serial-remove", v.node, `Removing a serial port from ${v.name}`, { ...guestBody(v), slot: d.serialremove, confirm: d.serialremove, shown }, after),
   );
 });
 onClick("serialcon", (d) => show("console", { guest: selected().id, serial: d.serialcon }));
@@ -417,7 +452,9 @@ onClick("folderaddgo", (d) => {
 });
 onClick("folderremove", (d) => {
   const v = selected();
-  confirmAction(`Stop sharing this folder with ${v.name}?`, "The folder and its files stay where they are on the nodes. The VM no longer sees it after its next start.", "Stop sharing", () =>
-    runAction("folder-remove", v.node, `Removing a shared folder from ${v.name}`, { ...guestBody(v), slot: d.folderremove, confirm: d.folderremove }, after),
+  const shown = v.raw?.[d.folderremove] ?? "";
+  const name = shown.split(",")[0].replace(/^dirid=/, "");
+  confirmAction(`Stop sharing ${name} with ${v.name}?`, "The folder and its files stay where they are on the nodes. The VM no longer sees it after its next start.", "Stop sharing", () =>
+    runAction("folder-remove", v.node, `Removing a shared folder from ${v.name}`, { ...guestBody(v), slot: d.folderremove, confirm: d.folderremove, shown }, after),
   );
 });

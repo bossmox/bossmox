@@ -405,15 +405,16 @@ async function startToBootMenu(id) {
 const discName = (disc) => (disc === "" ? "Empty" : disc === "cdrom" ? "The node's own disc drive" : disc.split("/").pop());
 
 /** Every disc drive a VM has (ADR 0026). With none, the usual ide2 drive can still be given a disc. */
-export function discSection(v) {
+export function discSection(v, lock = "1") {
   const drives = v.discDrives ?? [];
-  const add = `<button class="btn" data-discdriveadd="1">Add a disc drive</button>`;
+  // A template's drives can't change (review 0.3.8): no buttons.
+  const add = lock ? `<button class="btn" data-discdriveadd="1">Add a disc drive</button>` : "";
   if (!drives.length)
-    return `<div class="hwhead"><h3>Disc drive</h3><span class="actions">${v.discLocked ? "" : `<button class="btn" data-gdisc="ide2">Change disc</button>`}${add}</span></div><div class="snap"><div>${v.discLocked ? "None" : "Empty"}</div></div>`;
+    return `<div class="hwhead"><h3>Disc drive</h3><span class="actions">${v.discLocked || !lock ? "" : `<button class="btn" data-gdisc="ide2">Change disc</button>`}${add}</span></div><div class="snap"><div>${v.discLocked ? "None" : "Empty"}</div></div>`;
   return `<div class="hwhead"><h3>${drives.length > 1 ? "Disc drives" : "Disc drive"}</h3>${add}</div>${drives
     .map(
       (d) =>
-        `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div><div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button><button class="btn" data-discdriveremove="${esc(d.slot)}">Remove</button></div></div>`,
+        `<div class="snap"><div>${esc(discName(d.disc))}<small>${esc(d.slot)}</small></div>${lock ? `<div class="actions"><button class="btn" data-gdisc="${esc(d.slot)}">Change disc</button><button class="btn" data-discdriveremove="${esc(d.slot)}">Remove</button></div>` : ""}</div>`,
     )
     .join("")}`;
 }

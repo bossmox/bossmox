@@ -12,7 +12,15 @@ import { NEXT, onChange, onClick } from "../../core/events.js";
 import { signal } from "../../core/api.js";
 import { my } from "./state.js";
 
-export const after = () => refresh().then(renderDetail);
+/**
+ * After an action: fresh data, and the tab drawn again, unless the Settings form has changes not saved yet, which a
+ * redraw would throw away (a dialog opened from inside it, like Processor flags; review 0.3.8).
+ */
+export const after = () =>
+  refresh().then(() => {
+    if ($("#setundo") && !$("#setundo").disabled) return;
+    renderDetail();
+  });
 
 export function askGrow(slot) {
   const v = selected();
