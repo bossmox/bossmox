@@ -6,6 +6,7 @@ import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { drawConsoleActions } from "../console/console.js";
 import { emit, onSignOut } from "../../core/bus.js";
+import { refresh } from "../../core/live.js";
 
 /* Update terminal */
 let term = null;
@@ -47,7 +48,13 @@ export async function openTerminal(server) {
 
 export function showTerminal(server, id, title, help, guest = null, typed = null) {
   const isConsole = guest !== null;
-  const buttons = typeof guest === "number" ? `<div class="actions conacts" data-guest="${guest}"></div>` : "";
+  // A node's shell can move to its own tab too (0.3.10); the update terminal, which types its command, can't.
+  const buttons =
+    typeof guest === "number"
+      ? `<div class="actions conacts" data-guest="${guest}"></div>`
+      : guest === "node" && !typed
+        ? `<div class="actions"><button class="btn" data-newtab="node:${esc(server)}" hidden>Open in new tab</button></div>`
+        : "";
   setTitle("terminal", title);
   {
     openWin("terminal");
@@ -66,7 +73,13 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
       fit.fit();
       if (socket.readyState === 1) socket.send(`1:${xterm.cols}:${xterm.rows}:`);
     };
+    // A node's shell offers its own tab only while connected (review 0.3.10 D, round 1).
+    const tabButton = (on) => {
+      const b = windowOf("terminal")?.querySelector(`[data-newtab="node:${CSS.escape(server)}"]`);
+      if (b) b.hidden = !on;
+    };
     socket.onopen = () => {
+      tabButton(socket === term?.socket);
       resize();
       xterm.focus();
       drawConsoleActions();
@@ -103,13 +116,22 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
       if (term?.socket === socket) {
         term.done = true;
         xterm.write("\r\n\r\nThe session has ended. You can close this window.\r\n");
+        // Signed out elsewhere cuts the connection first: check now, so a 401 closes the window (review 0.3.10 E).
+        if (isConsole) refresh();
+        tabButton(false);
       }
       drawConsoleActions();
     };
     xterm.onData((d) => {
       if (socket.readyState === 1) socket.send(`0:${utf8.encode(d).length}:${d}`);
     });
-    const observer = new ResizeObserver(resize);
+    // Refit on the next frame: refitting inside the observer's own call changes the box it watches, and the browser
+    // reports a loop on every step of a window resize (0.3.10).
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(resize);
+    });
     observer.observe($("#termbox"));
     const ping = setInterval(() => (socket.readyState === 1 ? socket.send("2") : clearInterval(ping)), 30000);
     term = { socket, xterm, observer, server, done: isConsole, guest };
@@ -130,6 +152,7 @@ registerApp("terminal", {
   w: 860,
   h: 560,
   noIcon: true,
+  resizable: true,
   view: () => "",
   close: () => {
     if (term && !term.done) confirmAction("Close this window?", "If updates are installing, closing may interrupt them. Close it only if the install has finished.", "Close anyway", closeTerminal);
