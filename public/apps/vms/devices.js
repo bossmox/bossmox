@@ -3,6 +3,7 @@
  * (ADR 0056); detach, attach and move disks between buses; disc drives; the EFI disk, TPM, serial ports and shared
  * folders.
  */
+import { haRestartNote } from "../../features/ha.js";
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
@@ -340,6 +341,7 @@ async function askFirmware(what) {
   }
   const efi = what === "efi";
   dialog(`<h3>Add ${efi ? "an EFI disk" : "a TPM"} to ${esc(v.name)}</h3><p>${efi ? "UEFI keeps its settings and boot entries on it, with Microsoft's Secure Boot keys enrolled, as Create does. Without one a UEFI VM forgets its settings each time it stops." : "A TPM 2.0, which Windows 11 needs, kept on a small disk of its own."} It takes effect the next time ${esc(v.name)} starts.</p>
+    ${v.running && haRestartNote(v, false) ? `<p class="meta">${haRestartNote(v, false)}</p>` : ""}
     <label class="field"><span>Keep it on</span><select id="fwstore">${storageOptions(plan, v.node)}</select></label>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-fwaddgo="${what}" data-forguest="${v.id}">Add</button></div>`);
 }

@@ -561,3 +561,24 @@ i.s1{background:var(--series1)}i.s2{background:var(--series2)}
 .helpbox ul,.helpbox ol,.helpdoc ul,.helpdoc ol{margin:0 0 10px;padding-left:22px}
 #helplist .meta{padding:6px 12px 2px}
 .pickrow:disabled{opacity:.45;cursor:not-allowed}
+/* High availability (ADR 0057): the badge, the guest's section, the app's lists. */
+.habadge{display:inline-block;font-size:12px;font-weight:650;line-height:1.5;padding:0 7px;margin-left:6px;border-radius:999px;background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ink);vertical-align:1px;white-space:nowrap}
+.habadge.paused{background:var(--warn-bg)}
+.habadge.bad{background:color-mix(in srgb,var(--bad) 18%,transparent)}
+.row.guest small .habadge{font-size:11px;margin-left:4px}
+.hapanel{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.hapanel > small{display:block;color:var(--muted);margin:4px 0 10px}
+.hapanel .actions{flex-wrap:wrap}
+.hahead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.hahead .habadge{margin-left:0}
+.hahead .linkbtn{margin-left:auto;font-size:13px}
+#hanotice .advice{margin:6px 0 10px}
+.advice .haline{display:block;margin-top:8px}
+.haline .habtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hapick{display:grid;gap:2px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-s);padding:6px 10px;margin:10px 0}
+.hapick legend{font-size:13px;color:var(--muted);padding:0 4px}
+.hapick small{color:var(--muted)}
+.hanode .hrpri{width:5em;margin-left:auto}
+.hapolicy{align-items:flex-start}
+.hapolicy small{display:block;color:var(--muted)}
+.haevent.own b::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-left:8px;vertical-align:2px}

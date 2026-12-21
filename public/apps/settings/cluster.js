@@ -2,17 +2,16 @@
 import { setServerNow, stepRow } from "../../features/wait-bar.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
-import { closeDialog, closeRow, confirmAction, dialog, formError } from "../../core/dialog.js";
+import { closeDialog, closeRow, dialog, formError } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { onlineNodes } from "../../core/live.js";
 import { loadSettings } from "./settings.js";
 
 import { onClick } from "../../core/events.js";
-import { runAction, setAfterTask, setTaskRunning } from "../../core/tasks.js";
+import { setAfterTask, setTaskRunning } from "../../core/tasks.js";
 import { my } from "./state.js";
 import { show } from "../../core/windows.js";
 import { emit } from "../../core/bus.js";
-import { HA_WORDS } from "../../features/forms.js";
 
 /* Redundancy (ADR 0035): a backup network for the cluster heartbeat, set up here when every node has a second port. */
 const HB_WHY =
@@ -22,7 +21,8 @@ export function redundancySection() {
   const v = my.heartbeat?.view;
   if (!v || v.state === "single") return "";
   const guests = my.haList ?? [];
-  const haRows = `<div class="setrow"><div class="hctext"><b>Guests HA keeps running</b><small>${guests.length ? "If a node fails, HA starts these on another node. Turn it on for a guest from its page." : "None yet. Turn it on for a guest from its page, under Keep this guest running."}</small>${guests.map((g) => `<div class="snap"><div>${esc(g.name)}<small>On ${esc(g.node)}. ${esc(HA_WORDS[g.state] ?? g.state)}</small></div><div class="actions"><button class="btn" data-haoff="${g.id}">Stop protecting</button></div></div>`).join("")}</div></div>`;
+  // The list itself lives in the High availability app now (ADR 0057).
+  const haRows = `<div class="setrow"><div class="hctext"><b>Guests HA keeps running</b><small>${guests.length === 1 ? "One guest is protected." : guests.length ? `${guests.length} guests are protected.` : "None yet."} The High availability app has them, with HA's status, rules and what it did.</small></div><div class="actions"><button class="btn" data-open="ha">Open High availability</button></div></div>`;
   const job = my.heartbeat.job;
   let detail = "";
   let action = "";
@@ -256,15 +256,6 @@ export async function watchHeartbeat() {
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
-onClick("haoff", (d, _t) => {
-  if (d.haoff) {
-    const g = (my.haList ?? []).find((x) => x.id === Number(d.haoff));
-    if (!g) return;
-    return confirmAction(`Stop protecting ${g.name}?`, `HA won't restart ${g.name} on another node any more if ${g.node} fails. It keeps running where it is.`, "Stop protecting", () =>
-      runAction("ha-unprotect", g.node, `Stop protecting ${g.name}`, { id: g.id }, () => loadSettings()),
-    );
-  }
-});
 onClick("tbsetup", () => openTieBreakerSetup());
 onClick("tbgo", () => startTieBreaker());
 onClick("tbwatch", () => watchTieBreaker());

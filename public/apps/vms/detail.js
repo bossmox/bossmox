@@ -1,4 +1,5 @@
 /* VMs and Containers: one guest's page. */
+import { haBadge, loadHaNotice } from "../../features/ha.js";
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { when } from "../../core/format.js";
@@ -30,7 +31,7 @@ export function renderDetail() {
   box.innerHTML = `
     <div class="head"><div><h2>${esc(v.name)}</h2>
       <div class="state">${typeIcon(v, false)}${guestTypeWord(v)}</div>
-      <div class="state"><span class="dot ${dotClass(v)}"></span>${esc(stateWord(v))}</div></div>
+      <div class="state"><span class="dot ${dotClass(v)}"></span>${esc(stateWord(v))}${haBadge(v.ha)}</div></div>
       <div class="actions">${
         v.template
           ? `<button class="btn primary" data-clone="${v.id}">New from template</button>`
@@ -46,6 +47,7 @@ export function renderDetail() {
   if (my.tab === "snapshots") checkSnapshots(v);
   if (my.tab === "overview" && v.running) loadAddress(v);
   if (my.tab === "overview") loadUsage();
+  if (my.tab === "overview" && v.ha) loadHaNotice(v, "#hanotice");
   if (my.tab === "settings") {
     loadCpuTypes(v.node);
     loadAdvanced(v.type);

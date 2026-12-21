@@ -82,9 +82,14 @@ export function askPower(power, id = my.sel) {
           failed: `${v.name} didn't respond, so it's still running. Some systems ignore this request. Force off cuts the power, and anything unsaved is lost.`,
         }
       : null;
+  // On a guest HA keeps running, BossMox's Shut down goes through HA, so it stays off; a shutdown from inside doesn't (ADR 0057).
+  const ha =
+    (power === "shutdown" || power === "stop") && v.ha && v.ha !== "ignored"
+      ? ` ${v.name} is under HA: BossMox turns it off through HA, so HA keeps it off until it's started again. A shutdown from inside the guest doesn't tell HA, and HA starts it again.`
+      : "";
   confirmAction(
     `${w.title} ${v.name}?`,
-    w.line(v),
+    w.line(v) + ha,
     `${w.title} ${v.name}`,
     () => runAction("guest-power", v.node, `${w.title} ${v.name}`, { ...guestBody(v), power, confirm: String(v.id) }, () => refresh(), help),
     power === "stop",
