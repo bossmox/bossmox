@@ -43,6 +43,7 @@ const con = (await load("apps", "console", "console.js")) as {
   windowLeft: (t: unknown, inScreen: boolean) => string;
 };
 const win = (await load("core", "windows.js")) as {
+  fitsAgain: (was: unknown, vw: number, vh: number) => boolean;
   sizeFor: (edge: string, start: { w: number; h: number; left: number; top: number }, dx: number, dy: number, view: { w: number; h: number }) => { w: number; h: number };
   MIN_W: number;
   MIN_H: number;
@@ -115,4 +116,13 @@ test("review 0.3.10 A (round 1): Reconnect closes the old terminal only after th
   const closed = body.indexOf("closeTerminal()");
   assert.ok(asked > 0 && closed > 0, "both are in openConsole");
   assert.ok(closed > asked, "the old terminal closes after the request, in the same step as the new one opens");
+});
+
+test("review 0.3.10 K (round 2): a window comes back at its own size and place only if that still fits", () => {
+  const was = { w: 600, h: 400, left: 1500, top: 700 };
+  assert.equal(win.fitsAgain(was, 1920, 1080), true);
+  assert.equal(win.fitsAgain(was, 1280, 720), false, "its title bar would be off screen");
+  assert.equal(win.fitsAgain({ w: 600, h: 400, left: 100, top: 80 }, 1919, 1080), true, "a smaller browser it still fits");
+  assert.equal(win.fitsAgain({ w: 0, h: 0, left: 0, top: 0 }, 1920, 1080), false, "nothing known");
+  assert.equal(win.fitsAgain(null, 1920, 1080), false);
 });

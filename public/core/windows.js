@@ -35,9 +35,10 @@ const placed = {};
 export function closeWindow(app) {
   if (!wins[app]) return;
   const el = wins[app];
-  // Not while minimized: it has no size then (round 1).
-  if (apps.get(app).resizable && !el.classList.contains("hidden"))
-    placed[app] = { css: el.style.cssText, max: el.classList.contains("max"), w: el.offsetWidth, h: el.offsetHeight, left: el.offsetLeft, top: el.offsetTop };
+  // Its own size and place as set on it, not as laid out: maximized, minimized or on a phone those are the browser's (round 2).
+  const px = (v) => Number.parseFloat(v) || 0;
+  if (apps.get(app).resizable)
+    placed[app] = { css: el.style.cssText, max: el.classList.contains("max"), w: px(el.style.width), h: px(el.style.height), left: px(el.style.left), top: px(el.style.top) };
   wins[app].remove();
   delete wins[app];
 }
@@ -75,7 +76,7 @@ export function openWin(app) {
   el.style.cssText = `width:${w}px;height:${h}px;left:${Math.max(20, (vw - w) / 2 - 120 + n * 30)}px;top:${Math.max(58, (vh - h) / 2 - 10 + n * 26)}px`;
   // Put back where it last was, if that still fits the browser and its title bar is in reach (the limits drag keeps).
   const was = a.resizable ? placed[app] : null;
-  if (was && was.w <= vw && was.h <= vh - 46 && was.left <= vw - 120 && was.top <= vh - 60) el.style.cssText = was.css;
+  if (fitsAgain(was, vw, vh)) el.style.cssText = was.css;
   const title = esc(a.title);
   const named = esc(a.label ?? a.title);
   const max = a.resizable ? `<button class="wbtn wmax" data-max="${app}" aria-label="Maximize ${named}" title="Maximize"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>` : "";
@@ -119,6 +120,9 @@ export function renderTasks(active) {
     .map((k) => `<button class="task ${k === top ? "on" : ""}" data-open="${k}">${esc(apps.get(k).title)}</button>`)
     .join("");
 }
+
+/** Whether a window's last size and place still fit the browser, with its title bar in reach (the limits drag keeps). */
+export const fitsAgain = (was, vw, vh) => Boolean(was && was.w > 0 && was.h > 0 && was.w <= vw && was.h <= vh - 46 && was.left <= vw - 120 && was.top <= vh - 60);
 
 /** The smallest a resizable window gets, and how a drag on an edge changes its size, kept inside the browser. */
 export const MIN_W = 420;
