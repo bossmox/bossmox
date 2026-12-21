@@ -47,7 +47,8 @@ function askRule(rule) {
   const s = my.status;
   if (!s?.rules) return;
   const r = rule ?? draft ?? { rule: "", type: "node-affinity", resources: [], nodes: [], strict: false, affinity: "positive", comment: "", disabled: false };
-  editing = { adding: !rule, rule: r.rule };
+  // The rules' digest as this dialog read them: a background read while it's open mustn't refresh it (review 0.3.9 round 2).
+  editing = { adding: !rule, rule: r.rule, digest: s.rulesDigest || undefined };
   const nodes = (cluster()?.nodes ?? []).map((n) => n.name);
   const pri = new Map(r.nodes.map((n) => [n.name, n.priority]));
   const type = (k, label) => `<option value="${k}" ${r.type === k ? "selected" : ""}>${label}</option>`;
@@ -88,11 +89,11 @@ function saveRule() {
   if (type === "resource-affinity" && rule.resources.length < 2) return formError("Keeping guests together or apart needs at least two of them.");
   if (type === "node-affinity" && !rule.nodes.length) return formError("Pick at least one node.");
   if (rule.nodes.some((n) => !Number.isInteger(n.priority) || n.priority < 0 || n.priority > 1000)) return formError("A node's priority is a whole number from 0 to 1000.");
-  const adding = editing.adding;
+  const { adding, digest } = editing;
   editing = null;
   if (adding) draft = rule;
   // The rules as the page read them: Proxmox refuses a change made over someone else's.
-  const sent = adding ? rule : { ...rule, digest: my.status?.rulesDigest || undefined };
+  const sent = adding ? rule : { ...rule, digest };
   runAction("ha-rule-save", onlineNodes()[0], `${adding ? "Adding" : "Saving"} the rule ${rule.rule}`, { rule: sent, adding }, () => {
     draft = null;
     emit("ha-changed");

@@ -146,12 +146,16 @@ export function createHa(deps: HaDeps) {
     problems.push(...diskProblems(type, config, shared, node));
     // Where it could go, once its disks are fine: a disk problem would only be said twice.
     if (!problems.length) {
-      const why = await deps.cantMove(t, node, id).catch((err: Error) => `BossMox couldn't check where it could go: ${err.message}`);
+      const why = await deps.cantMove(t, node, id).catch((err: unknown) => {
+        // A sign-in that ran out signs out; anything else in plain words, never a connection error's address.
+        if (err instanceof PveError && err.status === 401) throw err;
+        return err instanceof HttpError ? `BossMox couldn't check where it could go: ${err.message}` : "BossMox couldn't check where it could go.";
+      });
       if (why) problems.push({ text: why });
     }
     const firstTime = !resources.some((x) => /^(vm|ct):/.test(x.sid ?? ""));
     const { lines, safe } = firstTime ? fencingWarnings(await deps.heartbeat(session).catch(() => null), await deps.netCheck(t).catch(() => null)) : { lines: [], safe: true };
-    return { id, type, name: r.name ?? `VM ${id}`, node, running: r.status === "running", state: r.hastate ?? null, problems, firstTime, warnings: lines, safe };
+    return { id, type, name: r.name ?? `VM ${id}`, node, running: r.status === "running" || r.status === "paused", state: r.hastate ?? null, problems, firstTime, warnings: lines, safe };
   }
 
   async function protect(session: Session, id: number) {

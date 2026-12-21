@@ -122,11 +122,18 @@ test("history: root@pam's own start of a paused guest is not HA's; it still coun
   const hand = t(1000, "n1", "qmstart", "100", "root@pam");
   const ev = haEvents([hand, t(2000, "n1", "qmstart", "100", "root@pam")], GUESTS, new Set([hand.upid]));
   assert.deepEqual(
-    ev.map((e) => [e.at, e.kind]),
-    [[2000, "restarted"]],
-    "the hand start isn't listed, and the later HA start after it is a restart",
+    ev.map((e) => [e.at, e.kind, e.who]),
+    [
+      [2000, "unasked-start", ""],
+      [1000, "hand-start", "root@pam"],
+    ],
+    "the hand start is root's own; HA didn't have it running then, so HA's next start isn't called a restart",
   );
-  assert.deepEqual(haEvents([hand], GUESTS, new Set([hand.upid])), []);
+  // Round 2: a person started it, it was shut down inside (no task), then protected while off: HA's start isn't "again".
+  assert.deepEqual(
+    haEvents([t(10, "n1", "qmstart", "100", "rocky@pve"), t(5000, "n1", "qmstart", "100", "root@pam")], GUESTS).map((e) => e.kind),
+    ["unasked-start", "hand-start"],
+  );
 });
 
 test("history: a start, stop or move someone asked for is theirs, not HA's (lab 2026-12-21, hastart 13 s before qmstart)", () => {
@@ -197,6 +204,7 @@ test("history: a start long after the request, a move nobody asked for, a failed
   assert.deepEqual(
     ev.map((e) => [e.at, e.kind, e.from, e.to, e.problem]),
     [
+      [7000, "hand-start", "", "", ""],
       [5000, "start-failed", "", "", "start failed: no space"],
       [4000, "recovered", "n1", "", ""],
       [3000, "moved", "", "", ""],
@@ -204,7 +212,7 @@ test("history: a start long after the request, a move nobody asked for, a failed
       [2000, "asked-start", "", "", ""],
       [1000, "unasked-start", "", "", ""],
     ],
-    "a guest not in HA (999) and a task not run by HA's service are left out",
+    "a guest not in HA (999) is left out; a person's own start is theirs",
   );
   // Lab 2026-12-21: lab_down set HA to stopped (qmshutdown by HA, no request), lab_up set it to started: not a restart.
   const setting = haEvents([t(100, "n1", "qmshutdown", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam"), t(900, "n1", "qmstart", "100", "root@pam")], GUESTS);
@@ -220,6 +228,43 @@ test("history: a start long after the request, a move nobody asked for, a failed
   assert.deepEqual(
     own.map((e) => e.kind),
     ["restarted", "unasked-start"],
+  );
+  // Round 2: a live move that failed leaves it where it was: a later restart there isn't a recovery from the other node.
+  const failedMove = haEvents(
+    [
+      t(10, "n1", "qmstart", "100", "root@pam"),
+      t(100, "n1", "qmigrate", "100", "root@pam", "migration aborted"),
+      t(105, "n2", "qmstart", "100", "root@pam"),
+      t(5000, "n1", "qmstart", "100", "root@pam"),
+    ],
+    GUESTS,
+  );
+  assert.deepEqual(
+    failedMove.map((e) => [e.kind, e.problem]),
+    [
+      ["restarted", ""],
+      ["moved", "migration aborted"],
+      ["unasked-start", ""],
+    ],
+    "the failed move is listed with its problem; HA's restart on n1 afterwards is a restart",
+  );
+  // Round 2: an asked relocate whose shutdown took over two minutes (Windows) is still the request's.
+  assert.deepEqual(
+    haEvents(
+      [
+        t(100, "n1", "harelocate", "100", "rocky@pve"),
+        { ...t(104, "n1", "qmshutdown", "100", "root@pam"), endtime: 400 },
+        t(410, "n1", "qmigrate", "100", "root@pam"),
+        t(420, "n2", "qmstart", "100", "root@pam"),
+      ],
+      GUESTS,
+    ).map((e) => e.kind),
+    ["asked-move"],
+  );
+  // Round 2: a person's own stop (paused) is theirs, and it settles what came before.
+  assert.deepEqual(
+    haEvents([t(10, "n1", "qmstop", "100", "rocky@pve")], GUESTS).map((e) => [e.kind, e.who]),
+    [["hand-stop", "rocky@pve"]],
   );
 });
 
@@ -454,10 +499,9 @@ test("readHistory: root@pam's own tasks found by their log, a month read before 
   const old = task(now - 10 * 86400, "n1", "qmstart");
   const hand = task(now - 3000, "n1", "qmstart");
   const haRestart = task(now - 600, "n1", "qmstart");
-  const asked: string[] = [];
+  const logs: string[] = [];
   const pve = {
     get: async (path: string) => {
-      asked.push(path.split("?")[0] as string);
       if (path === "/cluster/resources?type=node")
         return [
           { node: "n1", status: "online" },
@@ -478,6 +522,7 @@ test("readHistory: root@pam's own tasks found by their log, a month read before 
       }
       if (path.startsWith("/nodes/n2/tasks?"))
         return Array.from({ length: 1000 }, (_, i) => ({ upid: `UPID:n2:0:0:1:vncproxy:${i}:rocky@pve:`, type: "vncproxy", id: String(i), user: "rocky@pve", starttime: now - 100 }));
+      if (path.endsWith("/log?limit=5")) logs.push(decodeURIComponent(path.split("/")[4] ?? ""));
       if (path === `/nodes/n1/tasks/${encodeURIComponent(hand.upid)}/log?limit=5`) return [{ n: 1, t: "TASK OK" }];
       if (path.startsWith("/nodes/n1/tasks/") && path.endsWith("/log?limit=5"))
         return [
@@ -487,14 +532,16 @@ test("readHistory: root@pam's own tasks found by their log, a month read before 
       throw new Error(`unexpected ${path}`);
     },
   } as unknown as PveClient;
-  const realNow = Date.now;
   const h = await readHistory(pve, "t", now - 86400, 101);
-  Date.now = realNow;
   assert.deepEqual(
     h.events.map((e) => [e.at, e.kind, e.node]),
-    [[now - 600, "restarted", "n1"]],
-    "the hand start isn't HA's, it still says it was running; the start ten days ago is outside the window",
+    [
+      [now - 600, "unasked-start", "n1"],
+      [now - 3000, "hand-start", "n1"],
+    ],
+    "the hand start is root's own, found by its log; the start ten days ago is outside the window",
   );
+  assert.deepEqual(logs.sort(), [hand.upid, haRestart.upid].sort(), "only the window's root@pam starts have their log read, not the one before it");
   assert.deepEqual(h.unreachable, ["n3"]);
   assert.deepEqual(h.cut, ["n2"]);
 });

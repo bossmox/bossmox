@@ -74,8 +74,10 @@ export function askPower(power, id = my.sel) {
   if (!v) return;
   // Starting a hibernated VM resumes it, so it's offered and worded as Resume.
   const w = power === "start" && v.hibernated ? { title: "Resume", line: (g) => `${g.name} starts from where it was hibernated, with everything it had open.` } : POWER_WORDS[power];
+  const underHa = Boolean(v.ha && v.ha !== "ignored");
+  // HA's own stop request ends at once, so there's nothing to wait on and no "didn't respond" to say (review 0.3.9 round 2).
   const help =
-    power === "shutdown" || power === "reboot"
+    (power === "shutdown" || power === "reboot") && !(underHa && power === "shutdown")
       ? {
           guest: v.id,
           waiting: `Waiting for ${v.name} to respond. Some systems ignore this request. If it doesn't answer, Proxmox gives up, or you can force it off now.`,
@@ -84,8 +86,10 @@ export function askPower(power, id = my.sel) {
       : null;
   // On a guest HA keeps running, BossMox's Shut down goes through HA, so it stays off; a shutdown from inside doesn't (ADR 0057).
   const ha =
-    (power === "shutdown" || power === "stop") && v.ha && v.ha !== "ignored"
-      ? ` ${v.name} is under HA: BossMox turns it off through HA, so HA keeps it off until it's started again. A shutdown from inside the guest doesn't tell HA, and HA starts it again.`
+    (power === "shutdown" || power === "stop") && underHa
+      ? ` ${v.name} is under HA: BossMox turns it off through HA, so HA keeps it off until it's started again. A shutdown from inside the guest doesn't tell HA, and HA starts it again.${
+          power === "shutdown" ? " If it hasn't shut down within a minute, HA cuts its power; Turn off in its High availability section lets you pick a longer wait." : ""
+        }`
       : "";
   confirmAction(
     `${w.title} ${v.name}?`,

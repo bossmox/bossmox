@@ -1,7 +1,7 @@
 /* High availability on a guest and in the HA app (ADR 0057): the badge, the buttons, their dialogs, and the notice. */
 import { $, esc } from "../core/dom.js";
 import { signal } from "../core/api.js";
-import { confirmAction, dialog, formError, setPending } from "../core/dialog.js";
+import { closeRow, confirmAction, dialog, formError, setPending } from "../core/dialog.js";
 import { runAction } from "../core/tasks.js";
 import { cluster, generation, onlineNodes, refresh } from "../core/live.js";
 import { onClick } from "../core/events.js";
@@ -62,6 +62,8 @@ export function haRestartNote(v, withButtons = true) {
 
 const guestOf = (id) => cluster()?.vms.find((g) => g.id === Number(id));
 const changed = () => {
+  // What it shows next is read again, not the minute-old notice from before the change.
+  notices.clear();
   refresh();
   emit("ha-changed");
 };
@@ -71,14 +73,14 @@ const notices = new Map();
 const TURN_OFF = "To switch it off and keep it off, use Turn off; to work on it, Pause HA.";
 const NOTICE_WORDS = {
   restarted: (e, v) =>
-    `HA started ${v.name} again ${when(e.at)}, on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does, and HA keeps it running. ${TURN_OFF}`,
+    `HA started ${v.name} again ${when(e.at)}, on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does (or its node losing power for a moment), and HA keeps it running. ${TURN_OFF}`,
   "unasked-start": (e, v) =>
     `HA started ${v.name} ${when(e.at)}, on ${e.node}, with nobody asking. That's what HA does when a guest it keeps running goes off without HA being told, as a shutdown from inside the guest does, and right after a guest is protected or its HA setting is turned on. ${TURN_OFF}`,
   recovered: (e, v) => `HA started ${v.name} on ${e.node} ${when(e.at)}, after ${e.from} stopped answering.`,
   "start-failed": (e, v) => `HA tried to start ${v.name} on ${e.node} ${when(e.at)} and it failed: ${e.problem}`,
 };
 /** Events that mean the notice's start was dealt with after it: someone asked HA, or HA's setting changed. */
-const SETTLED = new Set(["asked-start", "asked-stop", "asked-move", "started", "stopped"]);
+const SETTLED = new Set(["asked-start", "asked-stop", "asked-move", "started", "stopped", "hand-start", "hand-stop"]);
 
 export function haNotice(v) {
   // Paused or kept off: HA isn't starting it, so a start it made earlier isn't news (review 0.3.9 A).
@@ -88,6 +90,8 @@ export function haNotice(v) {
   const at = events.findIndex((e) => NOTICE_WORDS[e.kind] || SETTLED.has(e.kind));
   const e = events[at];
   if (!e || !NOTICE_WORDS[e.kind]) return "";
+  // A failed start that HA's next try got past isn't news on a guest that's running now.
+  if (e.kind === "start-failed" && v.running) return "";
   const gaps = [...(n.unreachable ?? []), ...(n.cut ?? [])];
   const gap =
     gaps.length && (e.kind === "restarted" || e.kind === "unasked-start")
@@ -107,7 +111,7 @@ export async function loadHaNotice(v, box) {
     if (run !== generation()) return;
     notices.set(v.id, { at: Date.now(), events: h.events, unreachable: h.unreachable, cut: h.cut });
     const el = $(box);
-    if (el && el.dataset.forguest === String(v.id)) el.innerHTML = haNotice(v);
+    if (el && el.dataset.forguest === String(v.id)) el.innerHTML = haNotice(guestOf(v.id) ?? v);
   } catch {
     // The notice is extra: without it the panel still says what HA does.
   }
@@ -215,19 +219,27 @@ function saveLimits() {
 
 /** Names the rules the guest leaves with it: Proxmox takes it out of each, and deletes a rule left with no guest (review 0.3.9 N). */
 async function askDrop(v) {
+  // A dialog first, so nothing else can be clicked while its rules are read (review 0.3.9 round 2).
+  dialog(`<h3>Stop protecting ${esc(v.name)}?</h3><p>Reading its HA rules from Proxmox.</p>${closeRow}`);
+  const run = generation();
+  let leaves = "";
   let rules = [];
   try {
-    rules = (await signal("api/ha-status")).guests.find((x) => x.id === v.id)?.rules ?? [];
+    const s = await signal("api/ha-status");
+    // Proxmox 8's groups stay when emptied; only Proxmox 9's rules are deleted.
+    rules = s.rules ? (s.guests.find((x) => x.id === v.id)?.rules ?? []) : [];
+    if (rules.length) leaves = ` It also comes out of ${rules.length === 1 ? "the rule" : "the rules"} ${rules.join(", ")}; a rule left with no guest in it is deleted.`;
   } catch (err) {
     if (err.message === "signed out") return;
+    leaves = " BossMox couldn't read its HA rules: it also comes out of any rule it's in, and a rule left with no guest in it is deleted.";
   }
-  const leaves = rules.length ? ` It also comes out of ${rules.length === 1 ? "the rule" : "the rules"} ${rules.join(", ")}; a rule left with no guest in it is deleted.` : "";
+  if (run !== generation() || !document.querySelector("#dialog")?.textContent?.includes("Reading its HA rules")) return;
   confirmAction(
     `Stop protecting ${v.name}?`,
     `HA won't look after ${v.name} any more: it won't start it on another node if ${v.node} fails. It stays as it is now.${leaves}`,
     "Stop protecting",
     () => runAction("ha-unprotect", v.node, `Stop protecting ${v.name}`, { id: v.id }, changed),
-    rules.length > 0,
+    leaves !== "",
   );
 }
 

@@ -52,7 +52,8 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
   const notWhileNodesChange = () => {
     const other = c.clusterChanging();
     if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
-  }; /** A run or move of BossMox's own plans where guests go; HA changing under it would undo that (R5, review 0.3.9 R). */
+  };
+  /** A run or move of BossMox's own plans where guests go; HA changing under it would undo that (R5, review 0.3.9 R). */
   const notWhileMoving = () => {
     const moving = c.jobs.busy();
     if (moving) throw new HttpError(409, `${moving} Wait for that to finish.`);
@@ -67,11 +68,13 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
   return {
     "ha-protect": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       await c.ha.protect(who, guestId(body.id));
       return null;
     },
     "ha-unprotect": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       await c.ha.unprotect(who, guestId(body.id));
       return null;
     },
@@ -90,6 +93,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     },
     "ha-settings": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : null;
       if (!values) throw new HttpError(400, "That request isn't valid.");
       await c.ha.settings(who, guestId(body.id), values);
@@ -109,6 +113,7 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     },
     "ha-protect-many": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(guestId))] : [];
       if (!ids.length || ids.length > 100) throw new HttpError(400, "Pick between 1 and 100 guests.");
       return await c.ha.protectMany(who, ids);

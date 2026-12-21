@@ -2,7 +2,7 @@
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
 import { showLogin } from "../../core/session.js";
-import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
+import { closeDialog, closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { cluster, generation, onlineNodes, refresh } from "../../core/live.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
@@ -50,7 +50,9 @@ const FENCING_WORDS = {
 };
 
 const EVENT_WORDS = {
-  restarted: (e) => `HA started it again on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does.`,
+  restarted: (e) => `HA started it again on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does (or its node losing power for a moment).`,
+  "hand-start": (e) => `${e.who} started it themselves, not through HA.`,
+  "hand-stop": (e) => `${e.who} shut it down themselves, not through HA.`,
   "unasked-start": (e) =>
     `HA started it on ${e.node} with nobody asking: it had gone off without HA being told (as a shutdown from inside does), or it had just been protected or its HA setting turned on.`,
   started: (e) => `HA started it on ${e.node}: its HA setting was changed to keep it running.`,
@@ -107,7 +109,7 @@ function historyPane() {
   return `${missing}${h.events
     .map(
       (e) =>
-        `<div class="snap haevent ${e.kind.startsWith("asked") ? "" : "own"}"><div><b>${esc(e.name)}</b><small>${esc(when(e.at))}. ${esc(EVENT_WORDS[e.kind]?.(e) ?? e.kind)}</small></div><div class="actions"><button class="btn" data-taskview="${esc(e.upid)}" data-tasknode="${esc(e.node)}">Log</button></div></div>`,
+        `<div class="snap haevent ${e.kind.startsWith("asked") ? "" : "own"}"><div><b>${esc(e.name)}</b><small>${esc(when(e.at))}. ${esc(EVENT_WORDS[e.kind]?.(e) ?? e.kind)}${e.problem && e.kind !== "start-failed" ? ` It failed: ${esc(e.problem)}` : ""}</small></div><div class="actions"><button class="btn" data-taskview="${esc(e.upid)}" data-tasknode="${esc(e.node)}">Log</button></div></div>`,
     )
     .join("")}`;
 }
@@ -183,7 +185,10 @@ async function protectPicked() {
   dialog(`<h3>Protecting ${ids.length === 1 ? "1 guest" : `${ids.length} guests`}</h3><p>Checking each one, then handing it to HA.</p>`);
   try {
     const res = await post("api/action/ha-protect-many", { server, ids });
-    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
+    if (res.status === 401) {
+      closeDialog();
+      return showLogin("You've been signed out. Sign in again to continue.");
+    }
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
     const { done, refused } = body.task;
@@ -209,7 +214,7 @@ function savePolicy() {
       my.policyPick = null;
       loadHa();
       // Health check and Settings read the same cluster option.
-      emit("health-changed", { drop: true });
+      emit("health-changed", { drop: true, load: true });
     }),
   );
 }
@@ -245,6 +250,7 @@ registerApp("ha", {
   glyph: '<path d="M16 4l10 4v7c0 6.5-4.3 11-10 13-5.7-2-10-6.5-10-13V8z"/><path d="M11 16.5l3.5 3.5 6.5-7"/>',
   view: () => `<div id="habox" class="bkbox"></div>`,
   opened: () => {
+    my.policyPick = null;
     drawHa();
     loadHa();
     if (my.tab === "history") loadHistory();

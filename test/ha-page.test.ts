@@ -68,3 +68,13 @@ test("the notice: with nothing known before the start it's said neutrally, and a
   assert.doesNotMatch(html, /<b>web<\/b>/);
   assert.match(html, /&lt;b&gt;web&lt;\/b&gt;/);
 });
+
+test("the notice (round 2): a person's own start or stop settles it, and a failed start isn't news once it runs", async () => {
+  assert.equal((await noticeFor(8, "started", [ev("hand-start", 200), ev("restarted", 100)])).html, "");
+  assert.equal((await noticeFor(9, "started", [ev("hand-stop", 200), ev("restarted", 100)])).html, "");
+  history = { events: [ev("start-failed", 100, { problem: "no memory" })], unreachable: [], cut: [] };
+  boxes.set("#hanotice", { dataset: { forguest: "10" } });
+  await page.loadHaNotice({ id: 10, name: "web", node: "n1", ha: "started", running: true }, "#hanotice");
+  assert.equal(page.haNotice({ id: 10, name: "web", node: "n1", ha: "started", running: true }), "");
+  assert.match(page.haNotice({ id: 10, name: "web", node: "n1", ha: "started", running: false }), /couldn&#39;t start it|couldn't start it/);
+});
