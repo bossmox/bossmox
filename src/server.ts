@@ -65,6 +65,7 @@ import { createNodeUpgrade, createRunUpgrade } from "./upgrade-node.js";
 import { rebootAndWait } from "./reboot.js";
 import { X509Certificate } from "node:crypto";
 import { createHa } from "./ha.js";
+import { createHaRules } from "./ha-rules.js";
 import { createTieBreaker } from "./qdevice.js";
 import { createHeartbeat, nodeConsole } from "./heartbeat.js";
 import { getRoutes, type GetRoute } from "./routes/get.js";
@@ -249,6 +250,9 @@ const ha = createHa({
     return clusterChanging();
   },
 });
+
+/** HA rules (ADR 0057). */
+const haRules = createHaRules({ pve, audit: (event, who, detail) => audit(event, who, "settings", detail) });
 
 /** Moves and runs (ADR 0025, 0027), in their own module; the server hands them Proxmox and its settings. */
 const jobs = createJobs({
@@ -709,6 +713,7 @@ const actionContext = {
   shutdownAll,
   heartbeat,
   ha,
+  haRules,
   tieBreaker,
   alerts,
   email,

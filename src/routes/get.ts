@@ -3,6 +3,7 @@
  * route that isn't listed here doesn't exist. Moved out of server.ts's if-chain, which listed each one twice.
  */
 import { HELP_TOPICS } from "../help.js";
+import { readHistory, readStatus } from "../ha-status.js";
 import type http from "node:http";
 import { advancedForm } from "../guest-advanced.js";
 import { deviceForm } from "../device-options.js";
@@ -103,6 +104,16 @@ export function getRoutes(c: RouteContext): Record<string, GetRoute> {
         return json(res, 200, await c.ha.check(session, id));
       }
       return json(res, 200, { guests: await c.ha.list(session.ticket) });
+    },
+    // The High availability app (ADR 0057): HA's status, guests and rules in one read.
+    "/api/ha-status": async (_route, session, _params, _req, res) => json(res, 200, await readStatus(pve, session.ticket)),
+    // What HA did: 7 days for the app, the last day for one guest's notice.
+    "/api/ha-history": async (_route, session, params, _req, res) => {
+      const raw = params.get("id");
+      const id = raw === null ? undefined : Number(raw);
+      if (id !== undefined && (!Number.isInteger(id) || id < 1)) return json(res, 400, { error: "That guest isn't valid." });
+      const days = id === undefined ? 7 : 1;
+      return json(res, 200, await readHistory(pve, session.ticket, Date.now() / 1000 - days * 86400, id));
     },
     "/api/alerts": async (_route, session, _params, _req, res) => json(res, 200, await c.alerts.view(session)),
     // Only root@pam can run the checker, and its findings name storage and guests, so only root@pam sees them.
