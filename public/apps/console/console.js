@@ -1,18 +1,80 @@
 /* A guest's or node's console. */
 import { $, esc } from "../../core/dom.js";
 import { post } from "../../core/api.js";
-import { closeWindow, openWin, registerApp, setTitle, windowOf } from "../../core/windows.js";
+import { closeWindow, openWin, registerApp, renderTasks, setTitle, windowOf } from "../../core/windows.js";
 import { closeRow, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 
 import { closeTerminal, openTerm, showTerminal } from "./terminal.js";
 import { onClick } from "../../core/events.js";
-import { cluster, onRefresh } from "../../core/live.js";
+import { cluster, onNewData, onRefresh } from "../../core/live.js";
 import { guestBody } from "../../features/forms.js";
 import { onSignOut } from "../../core/bus.js";
 
 /** What this module remembers while the page is open. */
 const my = {};
+
+/**
+ * A console on a page of its own (0.3.10, ADR 0058): ?console=<guest number>, with &serial=serialN for a VM's serial
+ * port, or ?shell=<node>. Only those shapes; anything else is the normal desktop. The server checks them again.
+ */
+export function aloneTarget(search) {
+  const q = new URLSearchParams(search);
+  const id = q.get("console");
+  const shell = q.get("shell");
+  if (id !== null && /^[1-9]\d{2,8}$/.test(id)) {
+    const serial = q.get("serial") ?? "";
+    return /^(serial[0-3])?$/.test(serial) ? { guest: Number(id), serial } : null;
+  }
+  if (shell !== null && /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(shell)) return { node: shell };
+  return null;
+}
+
+/** The address of a console's own page, from where this page is. */
+export function aloneUrl(target) {
+  const q = new URLSearchParams(target.node ? { shell: target.node } : { console: String(target.guest), ...(target.serial ? { serial: target.serial } : {}) });
+  return `${location.pathname}?${q}`;
+}
+
+const alone = aloneTarget(location.search);
+if (alone) document.body.classList.add("alone");
+
+/** On its own page: open the console once the cluster is known (again after a sign-in), and close the tab with it. */
+function openAlone() {
+  if (!alone || my.aloneOpen) return;
+  my.aloneOpen = true;
+  my.signedOut = false;
+  if (alone.node) {
+    document.title = `Console: ${alone.node} · BossMox`;
+    return openNodeConsole(alone.node);
+  }
+  const v = cluster()?.vms.find((g) => g.id === alone.guest);
+  if (!v) return dialog(`<h3>Guest ${alone.guest} isn't here</h3><p>BossMox can't find guest ${alone.guest} in this cluster, or your account can't see it.</p>`);
+  document.title = `Console: ${v.name} · BossMox`;
+  return openConsole(v.id, alone.serial);
+}
+if (alone) {
+  onNewData(openAlone);
+  new MutationObserver(() => {
+    if (!my.aloneOpen || my.signedOut || document.querySelector("#windows .win")) return;
+    // The person closed the console: close the tab, or say so where a browser won't let a page close itself.
+    window.close();
+    if (!document.querySelector("#alonegone")) document.body.insertAdjacentHTML("beforeend", `<p id="alonegone">The console is closed. You can close this tab.</p>`);
+  }).observe(document.querySelector("#windows"), { childList: true });
+}
+
+/** Moves a console to its own tab: the tab opens it, and the window here closes. */
+function openInTab(target) {
+  const tab = window.open(aloneUrl(target), "_blank");
+  if (!tab) return dialog(`<h3>The new tab was blocked</h3><p>Your browser blocked BossMox from opening a tab. Allow pop-ups for this address, then try again.</p>${closeRow}`);
+  tab.opener = null;
+  if (target.node || openTerm()?.guest === target.guest) closeTerminal();
+  else {
+    closeVnc();
+    closeWindow("console");
+    renderTasks();
+  }
+}
 
 /* Console: a container gets a terminal, and a VM shows its screen */
 let vnc = null;
@@ -36,7 +98,8 @@ export function drawConsoleActions() {
     const html = `${up || !v.running ? "" : `<button class="btn primary" data-console="${id}" data-serial="${esc(!screen && my.serial?.id === id ? my.serial.port : "")}">Reconnect</button>`}
       ${v.running ? button("shutdown", "Shut down") + button("reboot", "Restart") + button("stop", "Force off") : button("start", "Start")}
       ${screen && v.type === "qemu" ? `<button class="btn" data-bootmenu="${id}">Force BIOS</button>` : ""}
-      ${screen && up ? `<button class="btn" data-vnccad="1">Send Ctrl+Alt+Del</button>` : ""}`;
+      ${screen && up ? `<button class="btn" data-vnccad="1">Send Ctrl+Alt+Del</button>` : ""}
+      ${alone ? "" : `<button class="btn" data-newtab="${id}" data-serial="${esc(!screen && my.serial?.id === id ? my.serial.port : "")}">Open in new tab</button>`}`;
     if (el.dataset.drawn !== html) {
       el.dataset.drawn = html;
       el.innerHTML = html;
@@ -135,6 +198,7 @@ export async function openConsole(id, serial = "") {
 onClick("console", (d) => openConsole(+d.console, d.serial ?? ""));
 onClick("nodeconsole", (d) => openNodeConsole(d.nodeconsole));
 onClick("vnccad", () => vnc?.sendCtrlAltDel());
+onClick("newtab", (d) => openInTab(d.newtab.startsWith("node:") ? { node: d.newtab.slice(5) } : { guest: Number(d.newtab), serial: d.serial ?? "" }));
 
 /* The window (ADR 0046). Other pieces open it with show("console", { guest }) or show("console", { node, typed, help, title }). */
 registerApp("console", {
@@ -143,6 +207,7 @@ registerApp("console", {
   w: 980,
   h: 680,
   noIcon: true,
+  resizable: true,
   view: () => `<div class="vncwrap"><div class="vnctools"><span id="vncstate">Connecting.</span><div class="actions conacts"></div></div><div id="vncbox"></div></div>`,
   close: () => {
     closeVnc();
@@ -151,4 +216,9 @@ registerApp("console", {
   show: (w) => (w.guest !== undefined ? openConsole(w.guest, w.serial ?? "") : openNodeConsole(w.node, w.typed ?? null, w.help ?? null, w.title ?? null)),
 });
 onRefresh(drawConsoleActions);
-onSignOut(closeVnc);
+onSignOut(() => {
+  closeVnc();
+  // Signed out on its own page: the windows close, but the tab stays for the sign-in and opens the console again.
+  my.signedOut = true;
+  my.aloneOpen = false;
+});

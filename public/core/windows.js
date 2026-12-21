@@ -12,8 +12,9 @@ let z = 100;
 /**
  * An app's window: title (and label, for screen readers, when it says more), colour, size, its desktop icon (glyph)
  * unless noIcon, extra title-bar buttons (tools), what its body starts as (view), what it does once drawn (opened),
- * whether opening it loads ahead (ahead), what its close button does first (close: true if it closed itself), and
- * what show(app, ...) does (show; without it, show just opens the window).
+ * whether opening it loads ahead (ahead), what its close button does first (close: true if it closed itself), what
+ * show(app, ...) does (show; without it, show just opens the window), and whether it can be resized and maximized
+ * (resizable: the consoles, 0.3.10).
  */
 export function registerApp(name, spec) {
   if (apps.has(name)) throw new Error(`${name} is registered twice`);
@@ -68,14 +69,22 @@ export function openWin(app) {
   el.style.cssText = `width:${w}px;height:${h}px;left:${Math.max(20, (vw - w) / 2 - 120 + n * 30)}px;top:${Math.max(58, (vh - h) / 2 - 10 + n * 26)}px`;
   const title = esc(a.title);
   const named = esc(a.label ?? a.title);
+  const max = a.resizable ? `<button class="wbtn wmax" data-max="${app}" aria-label="Maximize ${named}" title="Maximize"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>` : "";
   el.innerHTML = `<div class="tbar"><span>${title}</span>${a.tools ?? ""}
-    <button class="wbtn" data-min="${app}" aria-label="Minimize ${named}"><svg viewBox="0 0 16 16"><path d="M3 12h10"/></svg></button>
+    <button class="wbtn" data-min="${app}" aria-label="Minimize ${named}"><svg viewBox="0 0 16 16"><path d="M3 12h10"/></svg></button>${max}
     <button class="wbtn" data-close="${app}" aria-label="Close ${named}"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
-    <div class="wbody"></div>`;
+    <div class="wbody"></div>${a.resizable ? `<i class="grip e" data-edge="e"></i><i class="grip s" data-edge="s"></i><i class="grip se" data-edge="se"></i>` : ""}`;
   $("#windows").append(el);
   wins[app] = el;
   el.addEventListener("pointerdown", () => focusWin(app));
   drag(el, $(".tbar", el));
+  if (a.resizable) {
+    el.classList.add("sizable");
+    for (const g of el.querySelectorAll(".grip")) grip(el, g);
+    $(".tbar", el).addEventListener("dblclick", (e) => {
+      if (!e.target.closest("button")) toggleMax(app);
+    });
+  }
   render(app);
   focusWin(app);
   if (a.ahead) loadAhead();
@@ -97,9 +106,56 @@ export function renderTasks(active) {
     .join("");
 }
 
+/** The smallest a resizable window gets, and how a drag on an edge changes its size, kept inside the browser. */
+export const MIN_W = 420;
+export const MIN_H = 280;
+export function sizeFor(edge, start, dx, dy, view) {
+  const w = edge.includes("e") ? Math.round(Math.min(view.w - start.left, Math.max(MIN_W, start.w + dx))) : start.w;
+  const h = edge.includes("s") ? Math.round(Math.min(view.h - start.top, Math.max(MIN_H, start.h + dy))) : start.h;
+  return { w, h };
+}
+
+function grip(el, handle) {
+  handle.addEventListener("pointerdown", (e) => {
+    if (innerWidth <= 760 || el.classList.contains("max")) return;
+    e.preventDefault();
+    const start = { w: el.offsetWidth, h: el.offsetHeight, left: el.offsetLeft, top: el.offsetTop };
+    const sx = e.clientX,
+      sy = e.clientY;
+    handle.setPointerCapture(e.pointerId);
+    el.classList.add("sizing");
+    const move = (m) => {
+      const { w, h } = sizeFor(handle.dataset.edge, start, m.clientX - sx, m.clientY - sy, { w: innerWidth, h: innerHeight });
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+    };
+    const up = () => {
+      el.classList.remove("sizing");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+}
+
+/** Maximize fills the browser below the top bar; again puts it back where it was, at its size. */
+export function toggleMax(app) {
+  const el = wins[app];
+  if (!el) return;
+  const on = el.classList.toggle("max");
+  const b = $(".wmax", el);
+  if (b) {
+    const named = esc(apps.get(app).label ?? apps.get(app).title);
+    b.setAttribute("aria-label", `${on ? "Restore" : "Maximize"} ${named}`);
+    b.title = on ? "Restore" : "Maximize";
+    b.innerHTML = on ? `<svg viewBox="0 0 16 16"><path d="M5 3h8v8M3 5h8v8H3z"/></svg>` : `<svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg>`;
+  }
+}
+
 function drag(el, handle) {
   handle.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button") || innerWidth <= 760) return;
+    if (e.target.closest("button") || innerWidth <= 760 || el.classList.contains("max")) return;
     const sx = e.clientX - el.offsetLeft,
       sy = e.clientY - el.offsetTop;
     handle.setPointerCapture(e.pointerId);
@@ -123,6 +179,7 @@ onClick("close", (d) => {
   closeWindow(d.close);
   return renderTasks();
 });
+onClick("max", (d) => toggleMax(d.max));
 onClick("min", (d) => {
   wins[d.min].classList.add("hidden");
   return renderTasks();

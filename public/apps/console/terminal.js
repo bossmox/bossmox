@@ -47,7 +47,13 @@ export async function openTerminal(server) {
 
 export function showTerminal(server, id, title, help, guest = null, typed = null) {
   const isConsole = guest !== null;
-  const buttons = typeof guest === "number" ? `<div class="actions conacts" data-guest="${guest}"></div>` : "";
+  // A node's shell can move to its own tab too (0.3.10); the update terminal, which types its command, can't.
+  const buttons =
+    typeof guest === "number"
+      ? `<div class="actions conacts" data-guest="${guest}"></div>`
+      : guest === "node" && !typed
+        ? `<div class="actions"><button class="btn" data-newtab="node:${esc(server)}">Open in new tab</button></div>`
+        : "";
   setTitle("terminal", title);
   {
     openWin("terminal");
@@ -130,6 +136,7 @@ registerApp("terminal", {
   w: 860,
   h: 560,
   noIcon: true,
+  resizable: true,
   view: () => "",
   close: () => {
     if (term && !term.done) confirmAction("Close this window?", "If updates are installing, closing may interrupt them. Close it only if the install has finished.", "Close anyway", closeTerminal);
