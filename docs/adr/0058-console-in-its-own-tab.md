@@ -1,0 +1,19 @@
+# 0058: The console can be resized and moved to its own tab
+
+Date: 2026-12-21. Status: accepted (Rocky, 0.3.10 scope).
+
+## Context
+
+Rocky, during 0.3.9: Proxmox opens a console on a page of its own (`https://<node>:8006/?console=kvm&novnc=1&vmid=119&vmname=MCS-Task-02&node=pve-node3`), but BossMox's console window has a fixed size and can't leave the desktop. A Windows install or a long terminal session needs more room than 980 by 680.
+
+## Decision
+
+- **Resizable windows are a window-system flag** (`resizable` in `registerApp`, ADR 0046's core): grips on the right edge, bottom edge and corner, a Maximize/Restore button, double-click on the title. Only the console and terminal windows set it; every other window keeps its size. Sizes stay inside the browser and above 420 by 280. On a phone, windows already fill the screen, so there are no grips.
+- **A console's own page is BossMox's own page** with `?console=<id>` (`&serial=serialN`) or `?shell=<node>`: the desktop is hidden, the console fills the tab, and the tab closes when the console does. The address is checked by shape on the page (`aloneTarget`) and the server checks the console request as from the desktop. It never carries a command, so the update terminal (which types one) doesn't get a tab. The sign-in cookie is SameSite=Strict, so a link from another site lands on the sign-in page.
+- **Open in new tab moves the console**: the window on the desktop closes, so one console isn't open twice by accident. A blocked pop-up leaves it where it was and says so.
+- Sign-out on the console's page closes the window but not the tab; after signing in again the console opens again.
+
+## Consequences
+
+- noVNC already watches its box and rescales (`scaleViewport`); xterm refits from a ResizeObserver, now on the next frame, since refitting inside the observer's call made the browser report a loop on every resize step.
+- Found on the lab: the terminal sized its rows to its box's whole height, padding included, so its last line was cut off by a few pixels (more when maximized, where a one-pixel overflow also showed scroll bars). The box now has a margin, not padding, and console window bodies never scroll.

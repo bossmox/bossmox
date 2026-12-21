@@ -17,7 +17,7 @@ export const HELP_TOPICS: readonly { id: string; title: string; keys: readonly s
   {
     id: "guests",
     title: "VMs and containers",
-    keys: ["several-at-once", "pause-and-hibernate", "advanced-settings", "usb-and-pci-devices", "guest-agent", "cloud-init", "boot-order", "vm-hardware", "replication"],
+    keys: ["several-at-once", "console", "pause-and-hibernate", "advanced-settings", "usb-and-pci-devices", "guest-agent", "cloud-init", "boot-order", "vm-hardware", "replication"],
   },
   { id: "moves", title: "Moving VMs and containers", keys: ["moving-a-guest", "move-network", "move-a-disk"] },
   { id: "ha", title: "High availability (HA)", keys: ["ha-basics", "ha-turning-off", "ha-and-restarts", "ha-rules"] },
