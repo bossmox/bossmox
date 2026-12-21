@@ -175,6 +175,9 @@ const WAIT_WORDS = {
   nameserver: "DNS servers",
   searchdomain: "Search domain",
   bios: "Starts with",
+  // Added on a running VM, they wait for the next start too (0.3.9 lab: "A hardware change" said nothing).
+  tpmstate0: "A TPM",
+  efidisk0: "An EFI disk",
 };
 
 const pickOne = (id, choices, now) => {
