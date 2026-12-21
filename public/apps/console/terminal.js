@@ -53,7 +53,7 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
     typeof guest === "number"
       ? `<div class="actions conacts" data-guest="${guest}"></div>`
       : guest === "node" && !typed
-        ? `<div class="actions"><button class="btn" data-newtab="node:${esc(server)}">Open in new tab</button></div>`
+        ? `<div class="actions"><button class="btn" data-newtab="node:${esc(server)}" hidden>Open in new tab</button></div>`
         : "";
   setTitle("terminal", title);
   {
@@ -73,7 +73,13 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
       fit.fit();
       if (socket.readyState === 1) socket.send(`1:${xterm.cols}:${xterm.rows}:`);
     };
+    // A node's shell offers its own tab only while connected (review 0.3.10 D, round 1).
+    const tabButton = (on) => {
+      const b = windowOf("terminal")?.querySelector(`[data-newtab="node:${CSS.escape(server)}"]`);
+      if (b) b.hidden = !on;
+    };
     socket.onopen = () => {
+      tabButton(socket === term?.socket);
       resize();
       xterm.focus();
       drawConsoleActions();
@@ -112,6 +118,7 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
         xterm.write("\r\n\r\nThe session has ended. You can close this window.\r\n");
         // Signed out elsewhere cuts the connection first: check now, so a 401 closes the window (review 0.3.10 E).
         if (isConsole) refresh();
+        tabButton(false);
       }
       drawConsoleActions();
     };

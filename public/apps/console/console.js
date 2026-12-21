@@ -7,7 +7,7 @@ import { showLogin } from "../../core/session.js";
 
 import { closeTerminal, openTerm, showTerminal } from "./terminal.js";
 import { onClick } from "../../core/events.js";
-import { cluster, onNewData, onRefresh, refresh, stopPolling } from "../../core/live.js";
+import { cluster, forgetLive, onNewData, onRefresh, refresh, stopPolling } from "../../core/live.js";
 import { guestBody } from "../../features/forms.js";
 import { onSignOut } from "../../core/bus.js";
 
@@ -43,6 +43,9 @@ if (alone) document.body.classList.add("alone");
 function aloneNote(text, retry = false) {
   document.querySelector("#alonegone")?.remove();
   document.body.insertAdjacentHTML("beforeend", `<div id="alonegone"><p>${esc(text)}</p>${retry ? `<button class="btn primary" data-aloneretry="1">Try again</button>` : ""}</div>`);
+  // Under an open dialog it's out of reach of the keyboard too; the dialog's lock lifts it on close (round 1).
+  const note = document.querySelector("#alonegone");
+  if (note && document.querySelector("#scrim")?.classList.contains("on")) note.inert = true;
 }
 
 /** On its own page: open the console once the cluster is known (again after a sign-in), and close the tab with it. */
@@ -72,7 +75,9 @@ if (alone) {
     if (!closesTab({ ...my, hasWindow })) return;
     // The person closed the console: close the tab, or say so where a browser won't let a page close itself. A closed
     // console's page stops asking BossMox for news (review 0.3.10 E).
+    // forgetLive drops an answer already on its way, which would start polling again (round 1).
     stopPolling();
+    forgetLive();
     window.close();
     aloneNote("The console is closed. You can close this tab.");
   }).observe(document.querySelector("#windows"), { childList: true });
@@ -242,7 +247,9 @@ registerApp("console", {
 onRefresh(drawConsoleActions);
 onSignOut(() => {
   closeVnc();
-  // Signed out on its own page: the windows close, but the tab stays for the sign-in and opens the console again.
+  // Signed out on its own page: the windows close, but the tab stays for the sign-in and opens the console again. The
+  // "didn't open" note goes, so it can't cover the sign-in (round 1).
+  document.querySelector("#alonegone")?.remove();
   my.signedOut = true;
   my.aloneOpen = false;
 });

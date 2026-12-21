@@ -18,7 +18,7 @@
 
 - The tab's address holds only the guest's number (and a serial port's name) or the node's name. BossMox checks their shape before using them, and the server checks the console request as it does from the desktop, with your own Proxmox sign-in.
 - The address never holds a command. The BossMox update terminal, which types its command for you, stays on the desktop.
-- A console's address opens the console only when it comes from BossMox's own button, a bookmark or being typed in. A link to it on another site opens the plain desktop instead, so a page elsewhere can't open a console for you.
+- A console's address opens the console only when it comes from BossMox's own button, a bookmark or being typed in. A link to it on another site opens the plain desktop instead, so a page elsewhere can't open a console for you. Browsers only say where a link came from over HTTPS, so on an install reached over plain HTTP a link from elsewhere still opens the console.
 
 ## If something goes wrong
 

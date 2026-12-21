@@ -106,3 +106,13 @@ test("review 0.3.10 G: a window parked near the browser's edge doesn't shrink be
   assert.deepEqual(win.sizeFor("se", { w: 500, h: 300, left: 1320, top: 840 }, 1, 1, view), { w: win.MIN_W, h: win.MIN_H });
   assert.deepEqual(win.sizeFor("s", { w: 500, h: 300, left: 1320, top: 840 }, 0, 1, view), { w: 500, h: win.MIN_H });
 });
+
+test("review 0.3.10 A (round 1): Reconnect closes the old terminal only after the new one is ready", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(path.join(ROOT, "public", "apps", "console", "console.js"), "utf8");
+  const body = src.slice(src.indexOf("export async function openConsole"), src.indexOf("/* Buttons and fields this module answers"));
+  const asked = body.indexOf('await post("api/action/guest-console"');
+  const closed = body.indexOf("closeTerminal()");
+  assert.ok(asked > 0 && closed > 0, "both are in openConsole");
+  assert.ok(closed > asked, "the old terminal closes after the request, in the same step as the new one opens");
+});

@@ -34,7 +34,10 @@ export const windowOf = (app) => wins[app] ?? null;
 const placed = {};
 export function closeWindow(app) {
   if (!wins[app]) return;
-  if (apps.get(app).resizable) placed[app] = { css: wins[app].style.cssText, max: wins[app].classList.contains("max"), w: wins[app].offsetWidth, h: wins[app].offsetHeight };
+  const el = wins[app];
+  // Not while minimized: it has no size then (round 1).
+  if (apps.get(app).resizable && !el.classList.contains("hidden"))
+    placed[app] = { css: el.style.cssText, max: el.classList.contains("max"), w: el.offsetWidth, h: el.offsetHeight, left: el.offsetLeft, top: el.offsetTop };
   wins[app].remove();
   delete wins[app];
 }
@@ -70,10 +73,9 @@ export function openWin(app) {
     w = Math.min(a.w, vw - 40),
     h = Math.min(a.h, vh - 90);
   el.style.cssText = `width:${w}px;height:${h}px;left:${Math.max(20, (vw - w) / 2 - 120 + n * 30)}px;top:${Math.max(58, (vh - h) / 2 - 10 + n * 26)}px`;
-  // Put back where it last was, if that still fits the browser.
+  // Put back where it last was, if that still fits the browser and its title bar is in reach (the limits drag keeps).
   const was = a.resizable ? placed[app] : null;
-  if (was && was.w <= vw && was.h <= vh - 46) el.style.cssText = was.css;
-  if (was?.max) el.classList.add("max");
+  if (was && was.w <= vw && was.h <= vh - 46 && was.left <= vw - 120 && was.top <= vh - 60) el.style.cssText = was.css;
   const title = esc(a.title);
   const named = esc(a.label ?? a.title);
   const max = a.resizable ? `<button class="wbtn wmax" data-max="${app}" aria-label="Maximize ${named}" title="Maximize"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>` : "";
@@ -94,6 +96,8 @@ export function openWin(app) {
     });
     // Clicking Maximize leaves the keyboard with the console, so typing doesn't press it again (review 0.3.10 J).
     $(".wmax", el).addEventListener("mousedown", (e) => e.preventDefault());
+    // Maximized again if it was, with its button saying Restore; not on a phone or a console's own page (round 1).
+    if (was?.max && vw > 760 && !document.body.classList.contains("alone")) toggleMax(app);
   }
   render(app);
   focusWin(app);
