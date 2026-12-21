@@ -206,7 +206,7 @@ export interface HaEvent {
   kind: HaEventKind;
   /** Who asked, for the asked kinds. */
   who: string;
-  /** For recovered: the node it was on before. */
+  /** For recovered and moved: the node it was on before. */
   from: string;
   upid: string;
   /** The task's result when it didn't finish OK. */
@@ -221,6 +221,34 @@ const STOP = new Set(["qmshutdown", "qmstop", "vzshutdown", "vzstop"]);
 export const ASKED_WINDOW = 120;
 /** HA's local service runs its work as root@pam. */
 const HA_USER = "root@pam";
+/** A move's own shutdown starts at most this long before it, and its start on the new node at most this long after it ends. */
+const MOVE_LEAD = 30;
+const MOVE_TAIL = 90;
+
+/**
+ * The shutdown and start that are one HA move: a container (or a VM moved while off) is shut down on its node, moved,
+ * and started on the new one, three tasks by root@pam; a VM moved live has a start on the new node too. An HA move
+ * asked through Proxmox's API leaves no request task (lab, Proxmox VE 9.3.1, 2026-12-21), so without this the start read
+ * as "HA started it again". Gives each move's new node, and the tasks that belong to a move.
+ */
+function movePieces(mine: RawTask[]): { part: Set<string>; target: Map<string, string> } {
+  const part = new Set<string>();
+  const target = new Map<string, string>();
+  for (const m of mine) {
+    if (!MOVE.has(m.type ?? "") || m.user !== HA_USER) continue;
+    const at = m.starttime ?? 0;
+    const end = (m.endtime ?? at + 600) + MOVE_TAIL;
+    const same = (t: RawTask) => t.id === m.id && t.user === HA_USER && !part.has(t.upid);
+    const stop = mine.find((t) => same(t) && STOP.has(t.type ?? "") && t.node === m.node && (t.starttime ?? 0) <= at && at - (t.starttime ?? 0) <= MOVE_LEAD);
+    if (stop) part.add(stop.upid);
+    const start = mine.find((t) => same(t) && START.has(t.type ?? "") && t.node !== m.node && (t.starttime ?? 0) >= at && (t.starttime ?? 0) <= end);
+    if (start) {
+      part.add(start.upid);
+      if (start.node) target.set(m.upid, start.node);
+    }
+  }
+  return { part, target };
+}
 
 /**
  * The tasks of HA guests, read as what HA did and what people asked it to. A start, move or stop HA's local service ran
@@ -236,6 +264,7 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
       return guests.has(Number(t.id)) && Boolean(t.type) && Boolean(t.starttime);
     })
     .sort((a, b) => (a.starttime ?? 0) - (b.starttime ?? 0));
+  const { part, target } = movePieces(mine);
   const lastAsk = new Map<number, Map<string, number>>();
   const lastStartNode = new Map<number, string>();
   /** What HA last did to it: a stop through HA means a later unasked start is its setting turned back on, not a restart. */
@@ -259,6 +288,11 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
       continue;
     }
     if (t.user !== HA_USER) continue;
+    if (part.has(t.upid)) {
+      // Its move's shutdown or start: the start says where it now runs, and it stays as it was (running or off).
+      if (START.has(type) && !base.problem) lastStartNode.set(id, node);
+      continue;
+    }
     const asked = (kind: HaEventKind) => {
       const when = lastAsk.get(id)?.get(kind);
       return when !== undefined && at - when <= ASKED_WINDOW && at >= when;
@@ -273,8 +307,10 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
       else if (before && before !== node) out.push({ ...base, kind: "recovered", from: before });
       else out.push({ ...base, kind: was === "stop" ? "started" : "restarted" });
     } else if (MOVE.has(type)) {
-      lastStartNode.delete(id);
-      if (!asked("asked-move")) out.push({ ...base, kind: "moved" });
+      const to = target.get(t.upid);
+      if (to) lastStartNode.set(id, to);
+      else lastStartNode.delete(id);
+      if (!asked("asked-move")) out.push({ ...base, kind: "moved", node: to ?? "", from: node });
     } else if (STOP.has(type)) {
       if (!base.problem) lastWas.set(id, "stop");
       if (!asked("asked-stop")) out.push({ ...base, kind: "stopped" });

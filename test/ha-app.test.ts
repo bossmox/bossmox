@@ -148,7 +148,7 @@ test("history: a start long after the request, a move nobody asked for, a failed
     [
       [5000, "start-failed", "", "start failed: no space"],
       [4000, "recovered", "n1", ""],
-      [3000, "moved", "", ""],
+      [3000, "moved", "n1", ""],
       [2121, "restarted", "", ""],
       [2000, "asked-start", "", ""],
       [1000, "restarted", "", ""],
@@ -164,9 +164,29 @@ test("history: a start long after the request, a move nobody asked for, a failed
   );
   const asked = haEvents([t(100, "n1", "hastop", "100", "rocky@pve"), t(104, "n1", "qmshutdown", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam")], GUESTS);
   assert.equal(asked[0]?.kind, "started");
-  // After a move, the next start's node says nothing about a failure.
-  const moved = haEvents([t(1, "n1", "qmstart", "100", "root@pam"), t(10, "n1", "qmigrate", "100", "root@pam"), t(20, "n2", "qmstart", "100", "root@pam")], GUESTS);
-  assert.equal(moved[0]?.kind, "restarted");
+  // Lab 2026-12-21, tools_039/ha039_tasks.txt: a container moved by HA (Move, then a rule) is three tasks by HA with no
+  // request task: shut down here, move, start there. One event, with where from and to; not "started it again".
+  const ct = (at: number, node: string, type: string) => t(at, node, type, "100", "root@pam");
+  const moved = haEvents([ct(1797872669, "n1", "vzstart"), ct(1797872749, "n1", "vzshutdown"), ct(1797872754, "n1", "vzmigrate"), ct(1797872771, "n2", "vzstart")], GUESTS);
+  assert.deepEqual(
+    moved.map((e) => [e.kind, e.from, e.node]),
+    [
+      ["moved", "n1", "n2"],
+      ["restarted", "", "n1"],
+    ],
+  );
+  // A VM moved live: its start on the new node lands during the move (qmigrate 902, qmstart 910 on the other node).
+  const live = haEvents([ct(1797872902, "n2", "qmigrate"), ct(1797872910, "n3", "qmstart")], GUESTS);
+  assert.deepEqual(
+    live.map((e) => [e.kind, e.node]),
+    [["moved", "n3"]],
+  );
+  // A restart well after a move, on the node it moved to, is still a restart: the move only takes its own tasks.
+  const later = haEvents([ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart"), ct(5000, "n2", "qmstart")], GUESTS);
+  assert.deepEqual(
+    later.map((e) => e.kind),
+    ["restarted", "moved"],
+  );
 });
 
 function fake(opts: { state?: string; status?: string; pve8?: boolean; offline?: string; refuse?: number } = {}) {
