@@ -50,10 +50,11 @@ const FENCING_WORDS = {
 
 const EVENT_WORDS = {
   restarted: (e) => `HA started it again on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does.`,
+  started: (e) => `HA started it on ${e.node}: its HA setting was changed to keep it running.`,
   recovered: (e) => `HA started it on ${e.node} after ${e.from} stopped answering.`,
   "start-failed": (e) => `HA tried to start it on ${e.node} and it failed: ${e.problem}`,
   moved: (e) => `HA moved it off ${e.node} on its own: for a node shutting down, a rule, or to balance load.`,
-  stopped: (e) => `HA stopped it on ${e.node}.`,
+  stopped: (e) => `HA shut it down on ${e.node}: its HA setting was changed to keep it off, or its node was shutting down.`,
   "asked-start": (e) => `${e.who} turned it on.`,
   "asked-stop": (e) => `${e.who} turned it off.`,
   "asked-move": (e) => `${e.who} moved it.`,
@@ -85,7 +86,7 @@ function statusPane(s) {
     </div>
     <p class="meta">${esc(FENCING_WORDS[s.fencing] ?? (s.fencing ? `Watchdogs: ${s.fencing}.` : ""))}</p>
     <h3 class="sthd">Each node</h3>
-    ${s.nodes.map((n) => `<div class="snap"><div><b>${esc(n.name)}</b><small>${esc(NODE_WORDS[n.state] ?? n.state)}</small></div></div>`).join("") || `<p class="empty">No node has reported to HA yet.</p>`}
+    ${s.nodes.map((n) => `<div class="snap"><div><b><span class="dot ${n.state === "dead" ? "bad" : n.state === "maintenance" ? "warn" : "running"}"></span>${esc(n.name)}</b><small>${esc(NODE_WORDS[n.state] ?? n.state)}</small></div></div>`).join("") || `<p class="empty">No node has reported to HA yet.</p>`}
     <h3 class="sthd">When a node shuts down or restarts</h3>
     <p class="meta">What HA does with that node's guests when it's shut down or restarted outside BossMox. BossMox's own restarts move guests first either way.</p>
     ${policies.map(([k, [title, line]]) => `<label class="check hapolicy"><input type="radio" name="hapolicy" value="${k}" ${s.policy === k ? "checked" : ""}><span><b>${esc(title)}</b><small>${esc(line)}</small></span></label>`).join("")}

@@ -154,6 +154,15 @@ test("history: a start long after the request, a move nobody asked for, a failed
     ],
     "a guest not in HA (999) and a task not run by HA's service are left out",
   );
+  // Lab 2026-12-21: lab_down set HA to stopped (qmshutdown by HA, no request), lab_up set it to started: not a restart.
+  const setting = haEvents([t(100, "n1", "qmshutdown", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam"), t(900, "n1", "qmstart", "100", "root@pam")], GUESTS);
+  assert.deepEqual(
+    setting.map((e) => e.kind),
+    ["restarted", "started", "stopped"],
+    "after a stop through HA, its setting turned on; after that, a start again with nobody asking is a restart",
+  );
+  const asked = haEvents([t(100, "n1", "hastop", "100", "rocky@pve"), t(104, "n1", "qmshutdown", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam")], GUESTS);
+  assert.equal(asked[0]?.kind, "started");
   // After a move, the next start's node says nothing about a failure.
   const moved = haEvents([t(1, "n1", "qmstart", "100", "root@pam"), t(10, "n1", "qmigrate", "100", "root@pam"), t(20, "n2", "qmstart", "100", "root@pam")], GUESTS);
   assert.equal(moved[0]?.kind, "restarted");

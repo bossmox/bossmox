@@ -192,7 +192,11 @@ export interface RawTask {
   status?: string;
 }
 
-export type HaEventKind = "restarted" | "recovered" | "start-failed" | "moved" | "stopped" | "asked-start" | "asked-stop" | "asked-move";
+/**
+ * restarted: started again with nobody asking, after it was running (gone off on its own, as a shutdown from inside does);
+ * started: started with nobody asking, after it was stopped through HA (its HA setting changed back to on, lab 2026-12-21).
+ */
+export type HaEventKind = "restarted" | "started" | "recovered" | "start-failed" | "moved" | "stopped" | "asked-start" | "asked-stop" | "asked-move";
 
 export interface HaEvent {
   at: number;
@@ -234,6 +238,8 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
     .sort((a, b) => (a.starttime ?? 0) - (b.starttime ?? 0));
   const lastAsk = new Map<number, Map<string, number>>();
   const lastStartNode = new Map<number, string>();
+  /** What HA last did to it: a stop through HA means a later unasked start is its setting turned back on, not a restart. */
+  const lastWas = new Map<number, "start" | "stop">();
   const out: HaEvent[] = [];
   for (const t of mine) {
     const id = Number(t.id);
@@ -248,6 +254,7 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
       lastAsk.set(id, m);
       // A move asked for means the guest's node is about to change: the next start's node says nothing about a failure.
       if (ask === "asked-move") lastStartNode.delete(id);
+      if (ask === "asked-stop") lastWas.set(id, "stop");
       out.push({ ...base, kind: ask, who: t.user ?? "" });
       continue;
     }
@@ -258,15 +265,18 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
     };
     if (START.has(type)) {
       const before = lastStartNode.get(id);
+      const was = lastWas.get(id);
       lastStartNode.set(id, node);
+      if (!base.problem) lastWas.set(id, "start");
       if (asked("asked-start") || asked("asked-move")) continue;
       if (base.problem) out.push({ ...base, kind: "start-failed" });
       else if (before && before !== node) out.push({ ...base, kind: "recovered", from: before });
-      else out.push({ ...base, kind: "restarted" });
+      else out.push({ ...base, kind: was === "stop" ? "started" : "restarted" });
     } else if (MOVE.has(type)) {
       lastStartNode.delete(id);
       if (!asked("asked-move")) out.push({ ...base, kind: "moved" });
     } else if (STOP.has(type)) {
+      if (!base.problem) lastWas.set(id, "stop");
       if (!asked("asked-stop")) out.push({ ...base, kind: "stopped" });
     }
   }
