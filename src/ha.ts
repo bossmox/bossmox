@@ -6,7 +6,7 @@ import type { Session } from "./auth.js";
 import type { NetCheck } from "./cluster-net.js";
 import { HttpError } from "./http-error.js";
 import type { RawConfig, RawResource } from "./model.js";
-import type { PveClient } from "./pve.js";
+import { type PveClient, PveError } from "./pve.js";
 import type { HeartbeatState } from "./redundancy.js";
 import { tieBreakerVotes, type RawTask } from "./server-detail.js";
 
@@ -274,7 +274,7 @@ export function createHa(deps: HaDeps) {
    * resuming never starts a guest someone switched off on purpose (ADR 0057).
    */
   async function pause(session: Session, id: number, on: boolean) {
-    const { r, sid, name, conf } = await entry(session, id);
+    const { node, type, sid, name, conf } = await entry(session, id);
     if (on) {
       if (conf.state === "ignored") throw new HttpError(400, `HA is already paused for ${name}.`);
       await pve.put<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session, { state: "ignored" });
@@ -282,7 +282,10 @@ export function createHa(deps: HaDeps) {
       return;
     }
     if (conf.state !== "ignored") throw new HttpError(400, `HA isn't paused for ${name}.`);
-    const state = r.status === "running" ? "started" : "stopped";
+    // The guest's own status, not the cluster's list, which lags by seconds: shut down just now must stay off. A VM
+    // paused in memory is still on (review 0.3.9 H).
+    const live = await pve.get<{ status?: string }>(`/nodes/${encodeURIComponent(node)}/${type}/${id}/status/current`, session.ticket);
+    const state = live.status === "running" || live.status === "paused" ? "started" : "stopped";
     await pve.put<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session, { state });
     deps.audit("ha-resume", session.username, { guest: id, state });
   }
@@ -293,14 +296,15 @@ export function createHa(deps: HaDeps) {
     const form: Record<string, string> = {};
     const remove: string[] = [];
     const count = (v: unknown, label: string) => {
-      const n = Number(v);
+      const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,3}$/.test(v) ? Number(v) : Number.NaN;
       if (!Number.isInteger(n) || n < 0 || n > 100) throw new HttpError(400, `${label} is a whole number from 0 to 100.`);
       return String(n);
     };
     if (values.maxRestart !== undefined) form.max_restart = count(values.maxRestart, "Restarts on the same node");
     if (values.maxRelocate !== undefined) form.max_relocate = count(values.maxRelocate, "Moves to another node");
     if (values.comment !== undefined) {
-      const c = typeof values.comment === "string" ? values.comment.trim() : "";
+      if (typeof values.comment !== "string") throw new HttpError(400, "That request isn't valid.");
+      const c = values.comment.trim();
       if (c.length > 4096 || /[\p{Cc}\u2028\u2029]/u.test(c)) throw new HttpError(400, "Notes can be plain text up to 4096 characters.");
       if (c) form.comment = c;
       else if (conf.comment !== undefined) remove.push("comment");
@@ -351,7 +355,18 @@ export function createHa(deps: HaDeps) {
           done.push(name);
         }
       } catch (err) {
-        refused.push({ name, why: err instanceof Error ? err.message : "BossMox couldn't check it." });
+        // A sign-in that ran out ends the run and signs out, as everywhere else; other errors in plain words only,
+        // never a connection error's address (review 0.3.9 I).
+        if (err instanceof PveError && err.status === 401) throw err;
+        const why =
+          err instanceof HttpError
+            ? err.message
+            : err instanceof PveError && err.status === 403
+              ? "Your Proxmox account doesn't have permission to do that."
+              : err instanceof PveError && err.reason
+                ? `Proxmox refused it: ${err.reason.slice(0, 200)}`
+                : "BossMox couldn't reach Proxmox to check it.";
+        refused.push({ name, why });
       }
     }
     return { done, refused };

@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Session } from "../src/auth.js";
 import { createHa } from "../src/ha.js";
-import { refusal, ruleForm } from "../src/ha-rules.js";
+import { createHaRules, refusal, ruleForm } from "../src/ha-rules.js";
+import { guestId, policyForm } from "../src/actions/cluster.js";
 import { detailLines } from "../src/pve.js";
-import { buildStatus, haEvents, lrmState, type RawTask } from "../src/ha-status.js";
+import { buildStatus, HA_MARK, haEvents, lrmState, readHistory, type RawTask } from "../src/ha-status.js";
 import { type PveClient, PveError } from "../src/pve.js";
 
 const root = { username: "root@pam", ticket: "T" } as Session;
@@ -97,12 +98,35 @@ const GUESTS = new Map([
 ]);
 
 test("history: Rocky's case, powered off inside and started again by HA with nobody asking, is a restart (lab 2026-12-21)", () => {
-  // tools_039/lab_inguest_shutdown.txt: the only task is HA's qmstart by root@pam.
-  const ev = haEvents([t(1797869409, "bmx8-node1", "qmstart", "100", "root@pam")], GUESTS);
+  // tools_039/lab_inguest_shutdown.txt: it had been started through HA; the in-guest poweroff leaves no task, then HA's qmstart.
+  const ev = haEvents(
+    [t(1797868900, "bmx8-node1", "hastart", "100", "rocky@pve"), t(1797868913, "bmx8-node1", "qmstart", "100", "root@pam"), t(1797869409, "bmx8-node1", "qmstart", "100", "root@pam")],
+    GUESTS,
+  );
   assert.deepEqual(
     ev.map((e) => [e.kind, e.name, e.node]),
-    [["restarted", "bossmox", "bmx8-node1"]],
+    [
+      ["restarted", "bossmox", "bmx8-node1"],
+      ["asked-start", "bossmox", "bmx8-node1"],
+    ],
   );
+  // With nothing known before it (just protected, or it has run longer than the tasks read), it's said neutrally.
+  assert.deepEqual(
+    haEvents([t(1797869409, "bmx8-node1", "qmstart", "100", "root@pam")], GUESTS).map((e) => e.kind),
+    ["unasked-start"],
+  );
+});
+
+test("history: root@pam's own start of a paused guest is not HA's; it still counts as the guest's last start (review 0.3.9 A)", () => {
+  // Lab 2026-12-21: HA's tasks have HA_MARK in their log, root's own `pct start` of a paused guest hasn't; readHistory reads it.
+  const hand = t(1000, "n1", "qmstart", "100", "root@pam");
+  const ev = haEvents([hand, t(2000, "n1", "qmstart", "100", "root@pam")], GUESTS, new Set([hand.upid]));
+  assert.deepEqual(
+    ev.map((e) => [e.at, e.kind]),
+    [[2000, "restarted"]],
+    "the hand start isn't listed, and the later HA start after it is a restart",
+  );
+  assert.deepEqual(haEvents([hand], GUESTS, new Set([hand.upid])), []);
 });
 
 test("history: a start, stop or move someone asked for is theirs, not HA's (lab 2026-12-21, hastart 13 s before qmstart)", () => {
@@ -127,6 +151,33 @@ test("history: a start, stop or move someone asked for is theirs, not HA's (lab 
     ],
     "newest first, and HA's own tasks for those requests aren't listed again",
   );
+  // An asked relocate: its shutdown, move and start are all the request's (review 0.3.9 F).
+  const relocate = haEvents(
+    [t(100, "n1", "harelocate", "102", "rocky@pve"), t(104, "n1", "qmshutdown", "102", "root@pam"), t(170, "n1", "qmigrate", "102", "root@pam"), t(180, "n2", "qmstart", "102", "root@pam")],
+    GUESTS,
+  );
+  assert.deepEqual(
+    relocate.map((e) => e.kind),
+    ["asked-move"],
+  );
+  // The request on a node whose clock is ahead sorts after its own work: still asked (review 0.3.9 E).
+  assert.deepEqual(
+    haEvents([t(990, "n1", "qmstart", "100", "root@pam"), t(1000, "n2", "hastart", "100", "rocky@pve"), t(995, "n1", "qmstop", "100", "root@pam")], GUESTS).map((e) => e.kind),
+    ["asked-start", "stopped"],
+  );
+  // An asked start that failed is listed; a start with warnings isn't a failure.
+  const failed = haEvents([t(100, "n1", "hastart", "100", "rocky@pve"), t(110, "n1", "qmstart", "100", "root@pam", `start failed: ${"x".repeat(400)}`)], GUESTS);
+  assert.deepEqual(
+    failed.map((e) => [e.kind, e.problem.length]),
+    [
+      ["start-failed", 200],
+      ["asked-start", 0],
+    ],
+  );
+  assert.deepEqual(
+    haEvents([t(1, "n1", "qmstart", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam", "WARNINGS: 1")], GUESTS).map((e) => e.kind),
+    ["restarted", "unasked-start"],
+  );
 });
 
 test("history: a start long after the request, a move nobody asked for, a failed start, and a start on another node", () => {
@@ -144,14 +195,14 @@ test("history: a start long after the request, a move nobody asked for, a failed
     GUESTS,
   );
   assert.deepEqual(
-    ev.map((e) => [e.at, e.kind, e.from, e.problem]),
+    ev.map((e) => [e.at, e.kind, e.from, e.to, e.problem]),
     [
-      [5000, "start-failed", "", "start failed: no space"],
-      [4000, "recovered", "n1", ""],
-      [3000, "moved", "n1", ""],
-      [2121, "restarted", "", ""],
-      [2000, "asked-start", "", ""],
-      [1000, "restarted", "", ""],
+      [5000, "start-failed", "", "", "start failed: no space"],
+      [4000, "recovered", "n1", "", ""],
+      [3000, "moved", "", "", ""],
+      [2121, "unasked-start", "", "", ""],
+      [2000, "asked-start", "", "", ""],
+      [1000, "unasked-start", "", "", ""],
     ],
     "a guest not in HA (999) and a task not run by HA's service are left out",
   );
@@ -164,22 +215,31 @@ test("history: a start long after the request, a move nobody asked for, a failed
   );
   const asked = haEvents([t(100, "n1", "hastop", "100", "rocky@pve"), t(104, "n1", "qmshutdown", "100", "root@pam"), t(500, "n1", "qmstart", "100", "root@pam")], GUESTS);
   assert.equal(asked[0]?.kind, "started");
-  // Lab 2026-12-21, tools_039/ha039_tasks.txt: a container moved by HA (Move, then a rule) is three tasks by HA with no
-  // request task: shut down here, move, start there. One event, with where from and to; not "started it again".
-  const ct = (at: number, node: string, type: string) => t(at, node, type, "100", "root@pam");
+  // A person's own move (HA paused) clears the node it was on: HA's next start isn't a recovery (review 0.3.9 F).
+  const own = haEvents([t(10, "n1", "qmstart", "100", "root@pam"), t(100, "n1", "qmigrate", "100", "rocky@pve"), t(3000, "n2", "qmstart", "100", "root@pam")], GUESTS);
+  assert.deepEqual(
+    own.map((e) => e.kind),
+    ["restarted", "unasked-start"],
+  );
+});
+
+test("history: an HA move's own shutdown and start are part of it (lab 2026-12-21, review 0.3.9 C-E)", () => {
+  // tools_039/ha039_tasks.txt: a container moved by HA (Move, then a rule) is three tasks by HA with no request task.
+  const ct = (at: number, node: string, type: string, status = "OK") => t(at, node, type, "100", "root@pam", status);
   const moved = haEvents([ct(1797872669, "n1", "vzstart"), ct(1797872749, "n1", "vzshutdown"), ct(1797872754, "n1", "vzmigrate"), ct(1797872771, "n2", "vzstart")], GUESTS);
   assert.deepEqual(
-    moved.map((e) => [e.kind, e.from, e.node]),
+    moved.map((e) => [e.kind, e.node, e.to]),
     [
       ["moved", "n1", "n2"],
-      ["restarted", "", "n1"],
+      ["unasked-start", "n1", ""],
     ],
+    "the event keeps the move task's own node (its Log reads it there) and names where it went",
   );
   // A VM moved live: its start on the new node lands during the move (qmigrate 902, qmstart 910 on the other node).
   const live = haEvents([ct(1797872902, "n2", "qmigrate"), ct(1797872910, "n3", "qmstart")], GUESTS);
   assert.deepEqual(
-    live.map((e) => [e.kind, e.node]),
-    [["moved", "n3"]],
+    live.map((e) => [e.kind, e.node, e.to]),
+    [["moved", "n2", "n3"]],
   );
   // A restart well after a move, on the node it moved to, is still a restart: the move only takes its own tasks.
   const later = haEvents([ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart"), ct(5000, "n2", "qmstart")], GUESTS);
@@ -187,12 +247,28 @@ test("history: a start long after the request, a move nobody asked for, a failed
     later.map((e) => e.kind),
     ["restarted", "moved"],
   );
+  // A slow shutdown (Windows) that ends just before the move is still the move's; the new node's clock 5 s behind.
+  const slow = { ...ct(100, "n1", "qmshutdown"), endtime: 400 };
+  assert.deepEqual(
+    haEvents([ct(10, "n1", "qmstart"), slow, ct(410, "n1", "qmigrate"), { ...ct(405, "n2", "qmstart"), endtime: 420 }], GUESTS).map((e) => [e.kind, e.to]),
+    [
+      ["moved", "n2"],
+      ["unasked-start", ""],
+    ],
+  );
+  // A start that failed on the new node isn't swallowed by the move.
+  assert.deepEqual(
+    haEvents([ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart", "start failed: no memory")], GUESTS).map((e) => e.kind),
+    ["start-failed", "moved"],
+  );
 });
 
-function fake(opts: { state?: string; status?: string; pve8?: boolean; offline?: string; refuse?: number } = {}) {
+function fake(opts: { state?: string; status?: string; live?: string; pve8?: boolean; offline?: string; refuse?: number; getFails?: Error } = {}) {
   const calls: string[] = [];
   const pve = {
     get: async (path: string) => {
+      if (path === "/nodes/n1/qemu/101/status/current") return { status: opts.live ?? opts.status ?? "running" };
+      if (opts.getFails && path === "/nodes/n1/qemu/102/config") throw opts.getFails;
       if (path === "/cluster/resources?type=vm")
         return [
           { type: "qemu", vmid: 101, name: "web", node: "n1", status: opts.status ?? "running", ...(opts.state === "" ? {} : { hastate: opts.state ?? "started" }) },
@@ -238,12 +314,20 @@ test("Pause HA sets ignored; Resume sets started for a running guest and stopped
   f = fake({ state: "ignored", status: "running" });
   await f.ha.pause(root, 101, false);
   assert.deepEqual(f.calls, ['PUT /cluster/ha/resources/vm%3A101 {"state":"started"}']);
-  for (const [state, on] of [
-    ["ignored", true],
-    ["started", false],
+  // Review 0.3.9 H: the cluster's list still says running seconds after a shutdown inside; the guest's own status decides.
+  f = fake({ state: "ignored", status: "running", live: "stopped" });
+  await f.ha.pause(root, 101, false);
+  assert.deepEqual(f.calls, ['PUT /cluster/ha/resources/vm%3A101 {"state":"stopped"}']);
+  // A VM paused in memory is on: HA keeps it on, not shuts it down.
+  f = fake({ state: "ignored", status: "paused", live: "paused" });
+  await f.ha.pause(root, 101, false);
+  assert.deepEqual(f.calls, ['PUT /cluster/ha/resources/vm%3A101 {"state":"started"}']);
+  for (const [state, on, why] of [
+    ["ignored", true, /already paused/],
+    ["started", false, /isn't paused/],
   ] as const) {
     f = fake({ state });
-    await assert.rejects(f.ha.pause(root, 101, on), /already paused|isn't paused/);
+    await assert.rejects(f.ha.pause(root, 101, on), why);
     assert.deepEqual(f.calls, []);
   }
   f = fake({ state: "" });
@@ -284,8 +368,135 @@ test("Protect several: each checked on its own; one refused doesn't stop the oth
   const r = await f.ha.protectMany(root, [101, 102]);
   assert.deepEqual(r.done, ["web"]);
   assert.equal(r.refused.length, 1);
-  assert.match(r.refused[0]?.why ?? "", /isn't there anymore|local-lvm/);
+  assert.match(r.refused[0]?.why ?? "", /local-lvm/);
   assert.deepEqual(f.calls, ['POST /cluster/ha/resources {"sid":"vm:101","state":"started"}']);
+});
+
+test("Protect several: a sign-in that ran out ends it; other errors are plain words, never an address (review 0.3.9 I)", async () => {
+  await assert.rejects(fake({ state: "", getFails: new PveError(401, "Proxmox answered 401") }).ha.protectMany(root, [101, 102]), (e: unknown) => e instanceof PveError && e.status === 401);
+  const forbidden = await fake({ state: "", getFails: new PveError(403, "Proxmox answered 403 for /nodes/n1/qemu/102/config") }).ha.protectMany(root, [102]);
+  assert.deepEqual(forbidden.refused, [{ name: "Guest 102", why: "Your Proxmox account doesn't have permission to do that." }]);
+  const down = await fake({ state: "", getFails: new Error("connect ECONNREFUSED 10.0.30.245:8006") }).ha.protectMany(root, [102]);
+  assert.deepEqual(down.refused, [{ name: "Guest 102", why: "BossMox couldn't reach Proxmox to check it." }]);
+});
+
+test("Limits and guest numbers: only real numbers, and a note that isn't text is refused, not erased (review 0.3.9 Q)", async () => {
+  for (const bad of [null, true, [5], "", "0x5"]) {
+    const f = fake();
+    await assert.rejects(f.ha.settings(root, 101, { maxRestart: bad }), /whole number/);
+    assert.deepEqual(f.calls, []);
+  }
+  const f = fake();
+  await assert.rejects(f.ha.settings(root, 101, { comment: ["x"] }), /isn't valid/);
+  assert.deepEqual(f.calls, []);
+  await f.ha.settings(root, 101, { maxRestart: "2" });
+  assert.deepEqual(f.calls, ['PUT /cluster/ha/resources/vm%3A101 {"max_restart":"2"}']);
+  for (const bad of [true, null, [101], "0x65", "1e2", 1.5, 0]) assert.throws(() => guestId(bad), /isn't valid/);
+  assert.equal(guestId(101), 101);
+  assert.equal(guestId("101"), 101);
+});
+
+test("Shutdown policy: the other ha= settings kept; Proxmox's default written by leaving it out (review 0.3.9 T)", () => {
+  assert.deepEqual(policyForm({}, "migrate"), { ha: "shutdown_policy=migrate" });
+  assert.deepEqual(policyForm({ shutdown_policy: "migrate" }, "conditional"), { delete: "ha" });
+  assert.deepEqual(policyForm({ shutdown_policy: "freeze", "max-workers": "4" }, "conditional"), { ha: "max-workers=4" });
+  assert.deepEqual(policyForm({ "max-workers": "4", shutdown_policy: "freeze" }, "failover"), { ha: "max-workers=4,shutdown_policy=failover" });
+  assert.equal(buildStatus([], [], [], null, null).policy, null, "options that couldn't be read show no choice as current");
+});
+
+test("Rules: add refuses a duplicate, change a missing one or a type change, sends the digest; delete needs the name (review 0.3.9 W)", async () => {
+  const calls: string[] = [];
+  const rules = [{ rule: "keep", type: "node-affinity", resources: "vm:101", nodes: "n1", comment: "old", digest: "a".repeat(40) }];
+  const pve = {
+    get: async (path: string) => {
+      if (path === "/cluster/config/nodes") return [{ name: "n1" }, { name: "n2" }];
+      if (path === "/cluster/ha/resources") return [{ sid: "vm:101" }, { sid: "vm:102" }, {}];
+      if (path === "/cluster/ha/rules") return rules;
+      throw new Error(`unexpected ${path}`);
+    },
+    post: async (path: string, _w: unknown, form: Record<string, string>) => calls.push(`POST ${path} ${JSON.stringify(form)}`),
+    put: async (path: string, _w: unknown, form: Record<string, string>) => calls.push(`PUT ${path} ${JSON.stringify(form)}`),
+    delete: async (path: string) => calls.push(`DELETE ${path}`),
+  } as unknown as PveClient;
+  const r = createHaRules({ pve, audit: () => {} });
+  const node = { type: "node-affinity", affinity: "positive", resources: ["vm:101"], nodes: [{ name: "n2", priority: 1 }] };
+  await assert.rejects(r.save(root, { ...node, rule: "keep" }, true), /already a rule/);
+  await assert.rejects(r.save(root, { ...node, rule: "gone" }, false), /no rule called gone/);
+  await assert.rejects(r.save(root, { ...node, type: "resource-affinity", resources: ["vm:101", "vm:102"], rule: "keep" }, false), /can't be changed/);
+  await assert.rejects(r.save(root, { ...node, rule: "keep", resources: [["vm:101"]] }, false), /Pick the guests/);
+  await assert.rejects(r.save(root, { ...node, rule: "keep", nodes: [{ name: "n2", priority: "1" }] }, false), /priority/);
+  await r.save(root, { ...node, rule: "keep", comment: "", digest: "a".repeat(40) }, false);
+  assert.deepEqual(calls, [
+    'PUT /cluster/ha/rules/keep {"type":"node-affinity","resources":"vm:101","affinity":"positive","disable":"0","nodes":"n2:1","strict":"0","delete":"comment","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}',
+  ]);
+  calls.length = 0;
+  await assert.rejects(r.remove(root, "keep", "kep"), /wasn't confirmed/);
+  await assert.rejects(r.remove(root, "gone", "gone"), /no rule called/);
+  await r.remove(root, "keep", "keep");
+  assert.deepEqual(calls, ["DELETE /cluster/ha/rules/keep"]);
+  // A sign-in or permission answer isn't turned into "won't keep that rule".
+  const signedOut = new PveError(401, "x", "no ticket", ["more"]);
+  assert.equal(refusal(signedOut), signedOut);
+});
+
+test("readHistory: root@pam's own tasks found by their log, a month read before for one guest, full and offline nodes named (review 0.3.9 A, B)", async () => {
+  const now = 1797900000;
+  const task = (at: number, node: string, type: string, user = "root@pam") => ({
+    upid: `UPID:${node}:0:0:${at.toString(16)}:${type}:101:${user}:`,
+    type,
+    id: "101",
+    user,
+    starttime: at,
+    endtime: at + 4,
+    status: "OK",
+  });
+  // Started through HA ten days ago, so it's known to have been running; root's own start 50 min ago (paused) and HA's restart 10 min ago.
+  const old = task(now - 10 * 86400, "n1", "qmstart");
+  const hand = task(now - 3000, "n1", "qmstart");
+  const haRestart = task(now - 600, "n1", "qmstart");
+  const asked: string[] = [];
+  const pve = {
+    get: async (path: string) => {
+      asked.push(path.split("?")[0] as string);
+      if (path === "/cluster/resources?type=node")
+        return [
+          { node: "n1", status: "online" },
+          { node: "n2", status: "online" },
+          { node: "n3", status: "offline" },
+        ];
+      if (path === "/cluster/resources?type=vm") return [{ type: "qemu", vmid: 101, name: "web", node: "n1", status: "running" }];
+      if (path === "/cluster/ha/status/current") return [{ type: "service", sid: "vm:101", node: "n1", request_state: "started", state: "started" }];
+      if (path === "/cluster/options") return {};
+      if (path === "/cluster/ha/rules") return [];
+      if (path.startsWith("/nodes/n1/tasks?")) {
+        assert.match(path, new RegExp(`since=${now - 86400 - 30 * 86400}&`), "one guest: a month before the window");
+        assert.match(path, /vmid=101/);
+        return [old, hand, haRestart].map(({ ...t }) => {
+          delete (t as { node?: string }).node;
+          return t;
+        });
+      }
+      if (path.startsWith("/nodes/n2/tasks?"))
+        return Array.from({ length: 1000 }, (_, i) => ({ upid: `UPID:n2:0:0:1:vncproxy:${i}:rocky@pve:`, type: "vncproxy", id: String(i), user: "rocky@pve", starttime: now - 100 }));
+      if (path === `/nodes/n1/tasks/${encodeURIComponent(hand.upid)}/log?limit=5`) return [{ n: 1, t: "TASK OK" }];
+      if (path.startsWith("/nodes/n1/tasks/") && path.endsWith("/log?limit=5"))
+        return [
+          { n: 1, t: HA_MARK },
+          { n: 2, t: "TASK OK" },
+        ];
+      throw new Error(`unexpected ${path}`);
+    },
+  } as unknown as PveClient;
+  const realNow = Date.now;
+  const h = await readHistory(pve, "t", now - 86400, 101);
+  Date.now = realNow;
+  assert.deepEqual(
+    h.events.map((e) => [e.at, e.kind, e.node]),
+    [[now - 600, "restarted", "n1"]],
+    "the hand start isn't HA's, it still says it was running; the start ten days ago is outside the window",
+  );
+  assert.deepEqual(h.unreachable, ["n3"]);
+  assert.deepEqual(h.cut, ["n2"]);
 });
 
 const members = new Set(["n1", "n2", "n3"]);

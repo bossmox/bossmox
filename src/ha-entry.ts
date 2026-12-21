@@ -7,7 +7,7 @@ import type { Session } from "./auth.js";
 import { type PveClient, PveError } from "./pve.js";
 
 /** HA resource and rule settings BossMox puts back: what Proxmox's create calls take. */
-export const HA_FIELDS = ["state", "max_restart", "max_relocate", "comment", "group", "failback"];
+export const HA_FIELDS = ["state", "max_restart", "max_relocate", "comment", "group", "failback", "auto-rebalance"];
 export const RULE_FIELDS = ["type", "resources", "nodes", "strict", "affinity", "comment", "disable"];
 
 export interface HaEntry {

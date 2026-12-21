@@ -31,6 +31,8 @@ import { withDigest } from "../vm-devices.js";
 const POWER = new Set(["start", "shutdown", "reboot", "stop", "suspend", "resume", "hibernate"]);
 /** Pause, hibernate and resume are for VMs only: Proxmox's container suspend is experimental and failed on the lab (0.3.7). */
 const VM_ONLY = new Set(["suspend", "resume", "hibernate"]);
+/** Turn off's "Wait up to" choices, in minutes (review 0.3.9 G; Rocky: default 10). */
+export const SHUTDOWN_WAITS = [1, 3, 10, 30];
 const UEFI_WINDOW_MS = 8000;
 const UEFI_GAP_MS = 1200;
 const BIOS_SETTLE_MS = 8000;
@@ -50,7 +52,14 @@ export function guestActions(c: ActionContext): Record<string, Action> {
       // Hibernate is Proxmox's suspend to disk: memory goes to storage, the VM powers off, and Start resumes it.
       if (power === "hibernate") return pve.post<string>(`${path}/status/suspend`, who, { todisk: "1" });
       // Force off has to win over a shutdown that's stuck waiting for the guest.
-      return pve.post<string>(`${path}/status/${power}`, who, power === "stop" ? { "overrule-shutdown": "1" } : {});
+      if (power === "stop") return pve.post<string>(`${path}/status/stop`, who, { "overrule-shutdown": "1" });
+      // Turn off on an HA guest: how long HA waits before it cuts the power (its own default is 60 s; lab 2026-12-21,
+      // timeout=150 waited 152 s). Whole minutes from the choices the dialog offers.
+      if (power === "shutdown" && body.wait !== undefined) {
+        if (!SHUTDOWN_WAITS.includes(body.wait as number)) throw new HttpError(400, "That request isn't valid.");
+        return pve.post<string>(`${path}/status/shutdown`, who, { timeout: String((body.wait as number) * 60) });
+      }
+      return pve.post<string>(`${path}/status/${power}`, who, {});
     },
     "boot-on": async (_name, who, body) => {
       const ids = text(body.guests, 400);

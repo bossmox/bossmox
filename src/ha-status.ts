@@ -71,9 +71,14 @@ export interface HaStatus {
   guests: HaGuest[];
   /** Null on Proxmox 8, which has groups. */
   rules: HaRule[] | null;
+  /** The rules' digest as read, sent back with a change so Proxmox refuses one made over someone else's. */
+  rulesDigest: string;
   groups: HaGroup[] | null;
-  /** What HA does with its guests when a node shuts down: conditional (Proxmox's default), freeze, failover, migrate. */
-  policy: string;
+  /**
+   * What HA does with its guests when a node shuts down: conditional (Proxmox's default), freeze, failover, migrate;
+   * null when the cluster's options couldn't be read, so no choice is shown as current.
+   */
+  policy: string | null;
 }
 
 const listOf = (s: unknown) =>
@@ -99,7 +104,7 @@ export function sidParts(sid: string): { type: "qemu" | "lxc"; id: number } | nu
 
 type Raw = Record<string, unknown>;
 
-export function buildStatus(current: Raw[], vms: RawResource[], rawRules: Raw[] | null, rawGroups: Raw[] | null, options: Raw): HaStatus {
+export function buildStatus(current: Raw[], vms: RawResource[], rawRules: Raw[] | null, rawGroups: Raw[] | null, options: Raw | null): HaStatus {
   const byId = new Map(vms.map((v) => [Number(v.vmid), v]));
   const quorum = current.find((x) => x.type === "quorum");
   const master = current.find((x) => x.type === "master");
@@ -159,8 +164,9 @@ export function buildStatus(current: Raw[], vms: RawResource[], rawRules: Raw[] 
       .sort((a, b) => a.name.localeCompare(b.name)),
     guests,
     rules,
+    rulesDigest: typeof rawRules?.[0]?.digest === "string" ? (rawRules[0].digest as string) : "",
     groups,
-    policy: props(options.ha).shutdown_policy ?? "conditional",
+    policy: options ? (props(options.ha).shutdown_policy ?? "conditional") : null,
   };
 }
 
@@ -168,7 +174,7 @@ export async function readStatus(pve: PveClient, ticket: string): Promise<HaStat
   const [current, vms, options] = await Promise.all([
     pve.get<Raw[]>("/cluster/ha/status/current", ticket),
     pve.get<RawResource[]>("/cluster/resources?type=vm", ticket),
-    pve.get<Raw>("/cluster/options", ticket).catch(() => ({})),
+    pve.get<Raw>("/cluster/options", ticket).catch(() => null),
   ]);
   // Proxmox 9 has rules; 8 answers that the path isn't there and has groups instead.
   const rules = await pve.get<Raw[]>("/cluster/ha/rules", ticket).catch((err) => {
@@ -193,23 +199,28 @@ export interface RawTask {
 }
 
 /**
- * restarted: started again with nobody asking, after it was running (gone off on its own, as a shutdown from inside does);
- * started: started with nobody asking, after it was stopped through HA (its HA setting changed back to on, lab 2026-12-21).
+ * restarted: started again with nobody asking, right after it had been running (gone off on its own, as a shutdown from
+ * inside does); unasked-start: started with nobody asking where what came before isn't known (outside the window, or right
+ * after it was protected or its HA setting turned on); started: started with nobody asking after it was stopped (its HA
+ * setting changed back to on, lab 2026-12-21).
  */
-export type HaEventKind = "restarted" | "started" | "recovered" | "start-failed" | "moved" | "stopped" | "asked-start" | "asked-stop" | "asked-move";
+export type HaEventKind = "restarted" | "unasked-start" | "started" | "recovered" | "start-failed" | "moved" | "stopped" | "asked-start" | "asked-stop" | "asked-move";
 
 export interface HaEvent {
   at: number;
   id: number;
   name: string;
+  /** The node the task ran on (a move's: the node it left). */
   node: string;
   kind: HaEventKind;
   /** Who asked, for the asked kinds. */
   who: string;
-  /** For recovered and moved: the node it was on before. */
+  /** For recovered: the node it was on before. */
   from: string;
+  /** For moved: the node it went to, when its start there was found. */
+  to: string;
   upid: string;
-  /** The task's result when it didn't finish OK. */
+  /** The task's result when it didn't finish OK, cut to 200 characters (a failed start's can be the whole command line). */
   problem: string;
 }
 
@@ -219,29 +230,39 @@ const MOVE = new Set(["qmigrate", "vzmigrate"]);
 const STOP = new Set(["qmshutdown", "qmstop", "vzshutdown", "vzstop"]);
 /** A request and the work HA does for it are seconds apart on the lab (hastart 13 s before qmstart); two minutes is room for a busy cluster. */
 export const ASKED_WINDOW = 120;
+/** Node clocks can differ by a few seconds: a task on another node may carry a time slightly before the one it follows. */
+const SKEW = 15;
 /** HA's local service runs its work as root@pam. */
 const HA_USER = "root@pam";
-/** A move's own shutdown starts at most this long before it, and its start on the new node at most this long after it ends. */
+/** The first line of every task HA's local service runs (lab, Proxmox VE 9.3.1, 2026-12-21); root's own start of a paused guest hasn't it. */
+export const HA_MARK = "task started by HA resource agent";
+/** A move's own shutdown ends at most this long before it, and its start on the new node comes at most this long after it ends. */
 const MOVE_LEAD = 30;
 const MOVE_TAIL = 90;
 
+/** A task's result as a problem: "" when it finished OK, or with warnings only. */
+function problemOf(t: RawTask): string {
+  if (!t.endtime || !t.status || t.status === "OK" || /^WARNINGS/.test(t.status)) return "";
+  return t.status.slice(0, 200);
+}
+
 /**
- * The shutdown and start that are one HA move: a container (or a VM moved while off) is shut down on its node, moved,
- * and started on the new one, three tasks by root@pam; a VM moved live has a start on the new node too. An HA move
- * asked through Proxmox's API leaves no request task (lab, Proxmox VE 9.3.1, 2026-12-21), so without this the start read
- * as "HA started it again". Gives each move's new node, and the tasks that belong to a move.
+ * The shutdown and start that are one move: a container (or a VM moved while off) is shut down on its node, moved, and
+ * started on the new one; a VM moved live has a start on the new node too. An HA move asked through Proxmox's API leaves
+ * no request task (lab, Proxmox VE 9.3.1, 2026-12-21), so without this the start read as "HA started it again". Gives
+ * each move's new node, and the tasks that belong to a move. A start that failed isn't taken: it's listed on its own.
  */
-function movePieces(mine: RawTask[]): { part: Set<string>; target: Map<string, string> } {
+export function movePieces(mine: RawTask[]): { part: Set<string>; target: Map<string, string> } {
   const part = new Set<string>();
   const target = new Map<string, string>();
   for (const m of mine) {
-    if (!MOVE.has(m.type ?? "") || m.user !== HA_USER) continue;
+    if (!MOVE.has(m.type ?? "")) continue;
     const at = m.starttime ?? 0;
     const end = (m.endtime ?? at + 600) + MOVE_TAIL;
-    const same = (t: RawTask) => t.id === m.id && t.user === HA_USER && !part.has(t.upid);
-    const stop = mine.find((t) => same(t) && STOP.has(t.type ?? "") && t.node === m.node && (t.starttime ?? 0) <= at && at - (t.starttime ?? 0) <= MOVE_LEAD);
+    const same = (t: RawTask) => t.id === m.id && !part.has(t.upid);
+    const stop = mine.find((t) => same(t) && STOP.has(t.type ?? "") && t.node === m.node && (t.starttime ?? 0) <= at + SKEW && at - (t.endtime ?? t.starttime ?? 0) <= MOVE_LEAD);
     if (stop) part.add(stop.upid);
-    const start = mine.find((t) => same(t) && START.has(t.type ?? "") && t.node !== m.node && (t.starttime ?? 0) >= at && (t.starttime ?? 0) <= end);
+    const start = mine.find((t) => same(t) && START.has(t.type ?? "") && t.node !== m.node && !problemOf(t) && (t.starttime ?? 0) >= at - SKEW && (t.starttime ?? 0) <= end);
     if (start) {
       part.add(start.upid);
       if (start.node) target.set(m.upid, start.node);
@@ -251,11 +272,13 @@ function movePieces(mine: RawTask[]): { part: Set<string>; target: Map<string, s
 }
 
 /**
- * The tasks of HA guests, read as what HA did and what people asked it to. A start, move or stop HA's local service ran
- * with no request for that guest in the window before it is HA acting on its own; a start of a guest that last started
- * on another node is HA bringing it back after that node stopped answering.
+ * The tasks of HA guests, read as what HA did and what people asked it to. Every task of the guest, anyone's, tells where
+ * it runs and whether it was last started or stopped. Only a task HA's own service ran is listed as HA's: run as root@pam
+ * and, where its log was read, marked as HA's (`byHand` holds root@pam's own tasks, found by their log). A start with no
+ * request in the window before it is HA acting on its own; one on a node other than its last is HA bringing it back
+ * after that node stopped answering.
  */
-export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent[] {
+export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: Set<string> = new Set()): HaEvent[] {
   const seen = new Set<string>();
   const mine = tasks
     .filter((t) => {
@@ -265,9 +288,14 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
     })
     .sort((a, b) => (a.starttime ?? 0) - (b.starttime ?? 0));
   const { part, target } = movePieces(mine);
-  const lastAsk = new Map<number, Map<string, number>>();
-  const lastStartNode = new Map<number, string>();
-  /** What HA last did to it: a stop through HA means a later unasked start is its setting turned back on, not a restart. */
+  // Every request, known before the walk: on another node's clock a request can sort a few seconds after its own work.
+  const asks = new Map<number, { kind: HaEventKind; at: number }[]>();
+  for (const t of mine) {
+    const kind = REQUEST[t.type ?? ""];
+    if (kind) asks.set(Number(t.id), [...(asks.get(Number(t.id)) ?? []), { kind, at: t.starttime ?? 0 }]);
+  }
+  const lastNode = new Map<number, string>();
+  /** What last happened to it, by anyone: started or stopped. A stop then an unasked start is its setting turned back on. */
   const lastWas = new Map<number, "start" | "stop">();
   const out: HaEvent[] = [];
   for (const t of mine) {
@@ -275,70 +303,104 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>): HaEvent
     const at = t.starttime ?? 0;
     const type = t.type ?? "";
     const node = t.node ?? "";
-    const base = { at, id, name: guests.get(id) ?? String(id), node, who: "", from: "", upid: t.upid, problem: t.endtime && t.status && t.status !== "OK" ? t.status : "" };
+    const problem = problemOf(t);
+    const base = { at, id, name: guests.get(id) ?? String(id), node, who: "", from: "", to: "", upid: t.upid, problem };
     const ask = REQUEST[type];
     if (ask) {
-      const m = lastAsk.get(id) ?? new Map<string, number>();
-      m.set(ask, at);
-      lastAsk.set(id, m);
-      // A move asked for means the guest's node is about to change: the next start's node says nothing about a failure.
-      if (ask === "asked-move") lastStartNode.delete(id);
-      if (ask === "asked-stop") lastWas.set(id, "stop");
       out.push({ ...base, kind: ask, who: t.user ?? "" });
       continue;
     }
-    if (t.user !== HA_USER) continue;
+    const byHa = t.user === HA_USER && !byHand.has(t.upid);
+    const asked = (...kinds: HaEventKind[]) => (asks.get(id) ?? []).some((a) => kinds.includes(a.kind) && at - a.at <= ASKED_WINDOW && at >= a.at - SKEW);
     if (part.has(t.upid)) {
-      // Its move's shutdown or start: the start says where it now runs, and it stays as it was (running or off).
-      if (START.has(type) && !base.problem) lastStartNode.set(id, node);
+      // A move's own shutdown or start: the start says where it now runs; it stays as it was, running or off.
+      if (START.has(type)) {
+        lastNode.set(id, node);
+        lastWas.set(id, "start");
+      }
       continue;
     }
-    const asked = (kind: HaEventKind) => {
-      const when = lastAsk.get(id)?.get(kind);
-      return when !== undefined && at - when <= ASKED_WINDOW && at >= when;
-    };
     if (START.has(type)) {
-      const before = lastStartNode.get(id);
+      const before = lastNode.get(id);
       const was = lastWas.get(id);
-      lastStartNode.set(id, node);
-      if (!base.problem) lastWas.set(id, "start");
-      if (asked("asked-start") || asked("asked-move")) continue;
-      if (base.problem) out.push({ ...base, kind: "start-failed" });
+      if (!problem) {
+        lastNode.set(id, node);
+        lastWas.set(id, "start");
+      }
+      if (!byHa) continue;
+      if (problem) out.push({ ...base, kind: "start-failed" });
+      else if (asked("asked-start", "asked-move")) continue;
       else if (before && before !== node) out.push({ ...base, kind: "recovered", from: before });
-      else out.push({ ...base, kind: was === "stop" ? "started" : "restarted" });
+      else out.push({ ...base, kind: was === "stop" ? "started" : was === "start" ? "restarted" : "unasked-start" });
     } else if (MOVE.has(type)) {
       const to = target.get(t.upid);
-      if (to) lastStartNode.set(id, to);
-      else lastStartNode.delete(id);
-      if (!asked("asked-move")) out.push({ ...base, kind: "moved", node: to ?? "", from: node });
+      if (to) lastNode.set(id, to);
+      else lastNode.delete(id);
+      if (byHa && !problem && !asked("asked-move")) out.push({ ...base, kind: "moved", to: to ?? "" });
     } else if (STOP.has(type)) {
-      if (!base.problem) lastWas.set(id, "stop");
-      if (!asked("asked-stop")) out.push({ ...base, kind: "stopped" });
+      if (!problem) lastWas.set(id, "stop");
+      if (byHa && !problem && !asked("asked-stop", "asked-move")) out.push({ ...base, kind: "stopped" });
     }
   }
   return out.sort((a, b) => b.at - a.at);
 }
 
-/** Every online node's tasks since `since` (seconds), for the HA guests; nodes that couldn't be read are named. */
-export async function readHistory(pve: PveClient, ticket: string, since: number, onlyId?: number): Promise<{ events: HaEvent[]; unreachable: string[] }> {
+/**
+ * How far before the window the tasks are read, so what came just before it (a stop, a start, a request) is known: for
+ * one guest (its own list, small) a month, so a guest that has run for weeks still has its start; for all, two days.
+ */
+const LEAD_ONE = 30 * 86400;
+const LEAD_ALL = 2 * 86400;
+/** A node's task list is asked for this many; a list that comes back full may have lost its oldest. */
+export const TASK_LIMIT = 1000;
+/** Root@pam's starts and stops whose log is read to tell HA's from a person's, newest first. */
+const MARK_LOOKUPS = 60;
+
+async function inBatches<T>(items: T[], size: number, fn: (x: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(fn));
+}
+
+/**
+ * Every online node's tasks from a little before `since` (seconds), for the HA guests, read as events from `since` on.
+ * Nodes that couldn't be read are named, and so are nodes whose list came back full.
+ */
+export async function readHistory(pve: PveClient, ticket: string, since: number, onlyId?: number): Promise<{ events: HaEvent[]; unreachable: string[]; cut: string[] }> {
   const [nodes, status] = await Promise.all([pve.get<RawResource[]>("/cluster/resources?type=node", ticket), readStatus(pve, ticket)]);
   const guests = new Map(status.guests.filter((g) => onlyId === undefined || g.id === onlyId).map((g) => [g.id, g.name]));
   const unreachable: string[] = [];
+  const cut: string[] = [];
   const lists = await Promise.all(
     nodes.map(async (n) => {
       if (n.status !== "online" || !n.node) {
         if (n.node) unreachable.push(n.node);
         return [] as RawTask[];
       }
-      const q = new URLSearchParams({ limit: "1000", since: String(Math.floor(since)), source: "all" });
+      const q = new URLSearchParams({ limit: String(TASK_LIMIT), since: String(Math.floor(since - (onlyId === undefined ? LEAD_ALL : LEAD_ONE))), source: "all" });
       if (onlyId !== undefined) q.set("vmid", String(onlyId));
-      return pve.get<RawTask[]>(`/nodes/${encodeURIComponent(n.node)}/tasks?${q}`, ticket).catch(() => {
+      const list = await pve.get<RawTask[]>(`/nodes/${encodeURIComponent(n.node)}/tasks?${q}`, ticket).catch(() => {
         unreachable.push(n.node as string);
         return [] as RawTask[];
       });
+      if (list.length >= TASK_LIMIT) cut.push(n.node);
+      return list;
     }),
   );
   // A node's own list leaves out the node name on some versions: it comes from the UPID.
-  const tasks = lists.flat().map((t) => ({ ...t, node: t.node ?? t.upid.split(":")[1] }));
-  return { events: haEvents(tasks, guests), unreachable: unreachable.sort() };
+  const tasks = lists
+    .flat()
+    .filter((t) => typeof t.upid === "string")
+    .map((t) => ({ ...t, node: t.node ?? t.upid.split(":")[1] }));
+  // Root@pam is both HA's service and a person: the log's first lines say which (HA_MARK). A move's own pieces aren't read.
+  const { part } = movePieces(tasks.filter((t) => guests.has(Number(t.id))));
+  const toRead = tasks
+    .filter((t) => guests.has(Number(t.id)) && t.user === HA_USER && (START.has(t.type ?? "") || STOP.has(t.type ?? "")) && !part.has(t.upid) && t.node)
+    .sort((a, b) => (b.starttime ?? 0) - (a.starttime ?? 0))
+    .slice(0, MARK_LOOKUPS);
+  const byHand = new Set<string>();
+  await inBatches(toRead, 10, async (t) => {
+    const log = await pve.get<{ t?: string }[]>(`/nodes/${encodeURIComponent(t.node as string)}/tasks/${encodeURIComponent(t.upid)}/log?limit=5`, ticket).catch(() => null);
+    if (log && !log.some((l) => l.t === HA_MARK)) byHand.add(t.upid);
+  });
+  const events = haEvents(tasks, guests, byHand).filter((e) => e.at >= since);
+  return { events, unreachable: unreachable.sort(), cut: cut.sort() };
 }

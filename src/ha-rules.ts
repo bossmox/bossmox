@@ -30,10 +30,12 @@ export function ruleForm(input: unknown, members: Set<string>, inHa: Set<string>
   if (type !== "node-affinity" && type !== "resource-affinity") throw new HttpError(400, "Pick what the rule does.");
   const rule = typeof v.rule === "string" ? v.rule : "";
   if (!RULE_NAME.test(rule)) throw new HttpError(400, "The rule's name starts with a letter, then letters, numbers, - and _ (2 to 64).");
-  const resources = Array.isArray(v.resources) ? [...new Set(v.resources.map(String))] : [];
+  if (!Array.isArray(v.resources) || !v.resources.every((x) => typeof x === "string")) throw new HttpError(400, "Pick the guests the rule is for.");
+  const resources = [...new Set(v.resources as string[])];
   if (!resources.length) throw new HttpError(400, "Pick the guests the rule is for.");
   for (const sid of resources) if (!inHa.has(sid)) throw new HttpError(400, `${sid} isn't protected by HA. A rule can only name guests HA looks after.`);
   if (type === "resource-affinity" && resources.length < 2) throw new HttpError(400, "Keeping guests together or apart needs at least two of them.");
+  if (v.comment !== undefined && typeof v.comment !== "string") throw new HttpError(400, "That request isn't valid.");
   const comment = typeof v.comment === "string" ? v.comment.trim() : "";
   if (comment.length > 4096 || /[\p{Cc}\u2028\u2029]/u.test(comment)) throw new HttpError(400, "Notes can be plain text up to 4096 characters.");
   if (v.affinity !== "positive" && v.affinity !== "negative") throw new HttpError(400, "That request isn't valid.");
@@ -45,8 +47,9 @@ export function ruleForm(input: unknown, members: Set<string>, inHa: Set<string>
     const seen = new Set<string>();
     const parts: string[] = [];
     for (const n of nodes) {
-      const name = String((n as Record<string, unknown>)?.name ?? "");
-      const priority = Number((n as Record<string, unknown>)?.priority ?? 0);
+      const raw = (n && typeof n === "object" ? n : {}) as Record<string, unknown>;
+      const name = typeof raw.name === "string" ? raw.name : "";
+      const priority = raw.priority === undefined ? 0 : typeof raw.priority === "number" ? raw.priority : Number.NaN;
       if (!members.has(name)) throw new HttpError(400, `${name || "That node"} isn't in this cluster.`);
       if (seen.has(name)) continue;
       seen.add(name);
@@ -65,7 +68,8 @@ export function ruleForm(input: unknown, members: Set<string>, inHa: Set<string>
  * which only hold the rule's guests, nodes and name, nothing secret (lab 2026-12-21).
  */
 export function refusal(err: unknown): unknown {
-  if (!(err instanceof PveError) || !err.detail.length) return err;
+  // Only Proxmox's "that rule is invalid" (400, or 500 around it); a sign-in or permission answer stays as it is.
+  if (!(err instanceof PveError) || !err.detail.length || (err.status !== 400 && err.status !== 500)) return err;
   const why = err.detail.map((l) => l.replace(/^[a-z_-]+:\s*/, "")).join(" ");
   return new HttpError(400, `Proxmox won't keep that rule: ${why}.`.replace(/\.\.$/, "."));
 }
@@ -85,7 +89,7 @@ export function createHaRules(deps: { pve: PveClient; audit: (event: string, who
     // A single node has no cluster config; its own name comes from the node list then.
     const members = new Set(nodes.map((n) => n.name ?? "").filter(Boolean));
     if (!members.size) for (const n of await pve.get<{ node?: string }[]>("/nodes", session.ticket)) if (n.node) members.add(n.node);
-    return { members, inHa: new Set(resources.map((r) => r.sid ?? "")), rules };
+    return { members, inHa: new Set(resources.map((r) => r.sid ?? "").filter(Boolean)), rules };
   }
 
   async function save(session: Session, input: unknown, adding: boolean) {
@@ -102,6 +106,9 @@ export function createHaRules(deps: { pve: PveClient; audit: (event: string, who
       else {
         // A cleared note is removed, not left as it was.
         if (!form.comment && there?.comment) form.delete = "comment";
+        // Proxmox refuses the change when the rules changed since the page read them (review 0.3.9 U).
+        const digest = (input as Record<string, unknown>).digest;
+        if (typeof digest === "string" && /^[0-9a-f]{40,64}$/.test(digest)) form.digest = digest;
         await pve.put<null>(`/cluster/ha/rules/${encodeURIComponent(name)}`, session, form);
       }
     } catch (err) {
