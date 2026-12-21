@@ -39,6 +39,8 @@ const load = async (...p: string[]) => import(pathToFileURL(path.join(ROOT, "pub
 const con = (await load("apps", "console", "console.js")) as {
   aloneTarget: (s: string) => unknown;
   aloneUrl: (t: unknown) => string;
+  closesTab: (s: { aloneOpen?: boolean; signedOut?: boolean; hasWindow: boolean }) => boolean;
+  windowLeft: (t: unknown, inScreen: boolean) => string;
 };
 const win = (await load("core", "windows.js")) as {
   sizeFor: (edge: string, start: { w: number; h: number; left: number; top: number }, dx: number, dy: number, view: { w: number; h: number }) => { w: number; h: number };
@@ -83,4 +85,24 @@ test("a resizable window grows and shrinks with the drag, never below its smalle
   assert.deepEqual(win.sizeFor("s", start, 200, 100, view), { w: 980, h: 780 }, "the bottom edge changes only the height");
   assert.deepEqual(win.sizeFor("se", start, -2000, -2000, view), { w: win.MIN_W, h: win.MIN_H });
   assert.deepEqual(win.sizeFor("se", start, 5000, 5000, view), { w: 1500, h: 840 }, "it stops at the browser's edge");
+});
+
+test("review 0.3.10 A, E: the console's page closes its tab only when the person closed the console", () => {
+  assert.equal(con.closesTab({ aloneOpen: true, signedOut: false, hasWindow: false }), true, "closed by the person");
+  assert.equal(con.closesTab({ aloneOpen: true, signedOut: true, hasWindow: false }), false, "signed out: the tab stays for the sign-in");
+  assert.equal(con.closesTab({ aloneOpen: true, signedOut: false, hasWindow: true }), false, "a console is open (Reconnect swaps in one step)");
+  assert.equal(con.closesTab({ aloneOpen: false, signedOut: false, hasWindow: false }), false, "nothing opened yet");
+});
+
+test("review 0.3.10 C: Open in new tab leaves the window its button is in", () => {
+  assert.equal(con.windowLeft({ guest: 119, serial: "" }, true), "console", "the VM's screen, even with its serial port open too");
+  assert.equal(con.windowLeft({ guest: 119, serial: "serial0" }, false), "terminal", "the serial port");
+  assert.equal(con.windowLeft({ guest: 103, serial: "" }, false), "terminal", "a container");
+  assert.equal(con.windowLeft({ node: "pve1" }, false), "terminal", "a node's shell");
+});
+
+test("review 0.3.10 G: a window parked near the browser's edge doesn't shrink below its smallest size", () => {
+  const view = { w: 1440, h: 900 };
+  assert.deepEqual(win.sizeFor("se", { w: 500, h: 300, left: 1320, top: 840 }, 1, 1, view), { w: win.MIN_W, h: win.MIN_H });
+  assert.deepEqual(win.sizeFor("s", { w: 500, h: 300, left: 1320, top: 840 }, 0, 1, view), { w: 500, h: win.MIN_H });
 });

@@ -6,6 +6,7 @@ import { confirmAction, dialog } from "../../core/dialog.js";
 import { showLogin } from "../../core/session.js";
 import { drawConsoleActions } from "../console/console.js";
 import { emit, onSignOut } from "../../core/bus.js";
+import { refresh } from "../../core/live.js";
 
 /* Update terminal */
 let term = null;
@@ -109,6 +110,8 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
       if (term?.socket === socket) {
         term.done = true;
         xterm.write("\r\n\r\nThe session has ended. You can close this window.\r\n");
+        // Signed out elsewhere cuts the connection first: check now, so a 401 closes the window (review 0.3.10 E).
+        if (isConsole) refresh();
       }
       drawConsoleActions();
     };

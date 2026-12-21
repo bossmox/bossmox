@@ -134,10 +134,13 @@ h1,h2,h3,p{margin:0}
 .wbtn svg{width:15px;height:15px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round}
 .wbody{flex:1;min-height:0;overflow:auto;background:var(--surface)}
 /* Resizable windows (the consoles, 0.3.10): grips on the right edge, bottom edge and corner; Maximize fills the browser below the top bar. */
-.grip{position:absolute;z-index:2}
-.grip.e{top:44px;right:0;bottom:12px;width:7px;cursor:ew-resize}
-.grip.s{left:0;right:12px;bottom:0;height:7px;cursor:ns-resize}
-.grip.se{right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize}
+.grip{position:absolute;z-index:2;touch-action:none}
+.grip.e{top:44px;right:0;bottom:12px;width:6px;cursor:ew-resize}
+.grip.s{left:0;right:12px;bottom:0;height:6px;cursor:ns-resize}
+.grip.se{right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize}
+/* The screen keeps clear of the grips, so its edge still takes clicks (review 0.3.10 I). */
+.win.sizable:not(.max) #vncbox{margin:0 6px 6px 0}
+body.alone .win.sizable #vncbox{margin:0}
 .win.sizing{user-select:none}
 .win.sizing iframe,.win.sizing canvas{pointer-events:none}
 .win.max{inset:46px 0 0 0!important;width:auto!important;height:auto!important;border-radius:0}
@@ -149,7 +152,8 @@ body.alone #wall,body.alone #bar,body.alone #desk{display:none!important}
 body.alone .win{inset:0!important;width:auto!important;height:auto!important;border-radius:0;border:0;animation:none}
 body.alone .grip,body.alone .wmax,body.alone [data-min],body.alone [data-newtab]{display:none}
 body.alone .tbar{cursor:default}
-#alonegone{position:fixed;inset:0;display:grid;place-items:center;margin:0;font-size:17px;background:var(--surface)}
+#alonegone{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-size:17px;background:var(--surface);z-index:9000}
+#alonegone p{margin:0}
 
 /* Virtual machines app */
 .vms{display:grid;grid-template-columns:320px 1fr;height:100%}

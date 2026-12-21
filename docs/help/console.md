@@ -18,12 +18,13 @@
 
 - The tab's address holds only the guest's number (and a serial port's name) or the node's name. BossMox checks their shape before using them, and the server checks the console request as it does from the desktop, with your own Proxmox sign-in.
 - The address never holds a command. The BossMox update terminal, which types its command for you, stays on the desktop.
-- A link to a console from another site opens the sign-in page first: BossMox's sign-in isn't sent with links from other sites.
+- A console's address opens the console only when it comes from BossMox's own button, a bookmark or being typed in. A link to it on another site opens the plain desktop instead, so a page elsewhere can't open a console for you.
 
 ## If something goes wrong
 
 - **The new tab was blocked:** your browser stopped BossMox opening a tab. Allow pop-ups for BossMox's address, then press Open in new tab again. The console stays in its window until then.
 - **The tab didn't close:** some browsers don't let a page close a tab it didn't open itself, for example one opened from a bookmark. The page says the console is closed; close the tab yourself.
+- **The console didn't open:** the reason shows first (the guest is off, its node is down, or your account can't open its console). Press **Try again** once that's sorted.
 - **Guest isn't here:** the guest in the address isn't in this cluster any more, or your Proxmox account can't see it.
 - On a phone, the console always fills the screen, so it has no edges to drag.
 

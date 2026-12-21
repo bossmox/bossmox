@@ -1,3 +1,4 @@
+import { consoleFromElsewhere } from "./console-link.js";
 import { readFileSync } from "node:fs";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
@@ -106,6 +107,8 @@ const HEADERS = {
     "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
+  // A site that opened a BossMox tab keeps no handle on it, so it can't send it somewhere else later (review 0.3.10 B).
+  "Cross-Origin-Opener-Policy": "same-origin",
 };
 const CACHE_MS = 4000;
 const MAX_BODY = 8 * 1024;
@@ -1165,6 +1168,10 @@ const handler: http.RequestListener = async (req, res) => {
     }
     const file = STATIC[route];
     if (!file) return json(res, 404, { error: "Not found." });
+    if (consoleFromElsewhere(route, req.url, req.headers["sec-fetch-site"])) {
+      res.writeHead(303, { ...HEADERS, Location: "/", "Cache-Control": "no-store" });
+      return res.end();
+    }
     return send(res, 200, file[1], await readFile(path.join(PUBLIC, file[0])));
   } catch (err) {
     if (err instanceof HttpError) return json(res, err.status, { error: err.message });

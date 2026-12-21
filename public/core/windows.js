@@ -30,8 +30,11 @@ export const setTitle = (app, title) => {
 };
 export const isOpen = (app) => Boolean(wins[app]);
 export const windowOf = (app) => wins[app] ?? null;
+/** Where a resizable window last was, and whether maximized, so a Reconnect puts it back as it was (review 0.3.10 K). */
+const placed = {};
 export function closeWindow(app) {
   if (!wins[app]) return;
+  if (apps.get(app).resizable) placed[app] = { css: wins[app].style.cssText, max: wins[app].classList.contains("max"), w: wins[app].offsetWidth, h: wins[app].offsetHeight };
   wins[app].remove();
   delete wins[app];
 }
@@ -67,6 +70,10 @@ export function openWin(app) {
     w = Math.min(a.w, vw - 40),
     h = Math.min(a.h, vh - 90);
   el.style.cssText = `width:${w}px;height:${h}px;left:${Math.max(20, (vw - w) / 2 - 120 + n * 30)}px;top:${Math.max(58, (vh - h) / 2 - 10 + n * 26)}px`;
+  // Put back where it last was, if that still fits the browser.
+  const was = a.resizable ? placed[app] : null;
+  if (was && was.w <= vw && was.h <= vh - 46) el.style.cssText = was.css;
+  if (was?.max) el.classList.add("max");
   const title = esc(a.title);
   const named = esc(a.label ?? a.title);
   const max = a.resizable ? `<button class="wbtn wmax" data-max="${app}" aria-label="Maximize ${named}" title="Maximize"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>` : "";
@@ -81,9 +88,12 @@ export function openWin(app) {
   if (a.resizable) {
     el.classList.add("sizable");
     for (const g of el.querySelectorAll(".grip")) grip(el, g);
+    // Not on a phone, where windows fill the screen, nor on a console's own page (review 0.3.10 L).
     $(".tbar", el).addEventListener("dblclick", (e) => {
-      if (!e.target.closest("button")) toggleMax(app);
+      if (!e.target.closest("button") && innerWidth > 760 && !document.body.classList.contains("alone")) toggleMax(app);
     });
+    // Clicking Maximize leaves the keyboard with the console, so typing doesn't press it again (review 0.3.10 J).
+    $(".wmax", el).addEventListener("mousedown", (e) => e.preventDefault());
   }
   render(app);
   focusWin(app);
@@ -110,14 +120,15 @@ export function renderTasks(active) {
 export const MIN_W = 420;
 export const MIN_H = 280;
 export function sizeFor(edge, start, dx, dy, view) {
-  const w = edge.includes("e") ? Math.round(Math.min(view.w - start.left, Math.max(MIN_W, start.w + dx))) : start.w;
-  const h = edge.includes("s") ? Math.round(Math.min(view.h - start.top, Math.max(MIN_H, start.h + dy))) : start.h;
+  // The smallest size wins over the browser's edge: a window parked near the edge doesn't collapse (review 0.3.10 G).
+  const w = edge.includes("e") ? Math.round(Math.max(MIN_W, Math.min(view.w - start.left, start.w + dx))) : start.w;
+  const h = edge.includes("s") ? Math.round(Math.max(MIN_H, Math.min(view.h - start.top, start.h + dy))) : start.h;
   return { w, h };
 }
 
 function grip(el, handle) {
   handle.addEventListener("pointerdown", (e) => {
-    if (innerWidth <= 760 || el.classList.contains("max")) return;
+    if (innerWidth <= 760 || el.classList.contains("max") || (e.pointerType === "mouse" && e.button !== 0)) return;
     e.preventDefault();
     const start = { w: el.offsetWidth, h: el.offsetHeight, left: el.offsetLeft, top: el.offsetTop };
     const sx = e.clientX,
@@ -129,13 +140,15 @@ function grip(el, handle) {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
     };
+    // Ends however the drag ends: let go, cancelled by the browser (touch), or the capture lost (review 0.3.10 F).
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"];
     const up = () => {
       el.classList.remove("sizing");
       handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
+      for (const k of ends) handle.removeEventListener(k, up);
     };
     handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
+    for (const k of ends) handle.addEventListener(k, up);
   });
 }
 
@@ -146,7 +159,7 @@ export function toggleMax(app) {
   const on = el.classList.toggle("max");
   const b = $(".wmax", el);
   if (b) {
-    const named = esc(apps.get(app).label ?? apps.get(app).title);
+    const named = apps.get(app).label ?? apps.get(app).title;
     b.setAttribute("aria-label", `${on ? "Restore" : "Maximize"} ${named}`);
     b.title = on ? "Restore" : "Maximize";
     b.innerHTML = on ? `<svg viewBox="0 0 16 16"><path d="M5 3h8v8M3 5h8v8H3z"/></svg>` : `<svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg>`;

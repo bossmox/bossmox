@@ -415,6 +415,7 @@ onChange((e) => {
 // it opens on the next refresh after that one closes (#57).
 onNewData(({ wasRunning }) => {
   const run = currentRun();
-  if (run?.running && my.runView === undefined && !$("#scrim").classList.contains("on")) openRun();
+  // Not over a console on a page of its own (review 0.3.10 H).
+  if (run?.running && my.runView === undefined && !$("#scrim").classList.contains("on") && !document.body.classList.contains("alone")) openRun();
   else if (wasRunning && !run?.running && my.runView === undefined) emit("desktop-changed");
 });
