@@ -15,7 +15,7 @@ HA works by fencing. Once the first guest is protected, every node arms a watchd
 
 Once a guest is protected, its page shows an **HA** badge beside its state, in the header and in the guest list ("HA: kept running", "HA: kept off", "HA: paused"), and its Overview has a **High availability** section in place of the switch. That section says what HA does for it and has the buttons: **Turn off** or **Turn on**, **Pause HA**, **Move**, **Limits** and **Stop protecting**. How to switch off a protected guest, and why a shutdown from inside it doesn't stay, is in the Help article **Turning off a guest HA looks after**.
 
-The **High availability** app has everything HA in one place: every protected guest with the same buttons, HA's status on each node, the shutdown policy, the rules, and what HA did in the last 7 days. HA's state shows in plain words, such as "Protected and running", "HA is moving it", "Paused while its node restarts" or "HA gave up on it: Health check has the fix".
+The **High availability** app has everything HA in one place: every protected guest with the same buttons, HA's status on each node, the shutdown policy, the rules, and what HA did in the last 7 days. HA's state shows in plain words, such as "Protected and running", "HA is moving it", "Waiting for its node to come back" or "HA gave up on it: Health check has the fix".
 
 ## What BossMox checks first
 

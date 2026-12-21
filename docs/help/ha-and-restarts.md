@@ -4,7 +4,7 @@
 
 Proxmox's HA has a shutdown policy that decides what happens to protected guests when a node restarts or shuts down. BossMox recommends **Migrate**. Under it, HA moves its guests to another node before the node goes down and brings them back afterwards. Health check and Settings both offer to set it, and the **Status** tab of the **High availability** app offers all four of Proxmox's choices: **Depends on the kind of shutdown** (Proxmox's default), **Wait for the node**, **Start them elsewhere** and **Move them first** (Migrate).
 
-BossMox's own restarts move guests first either way. The policy matters for restarts done outside BossMox, from Proxmox or by hand. With Proxmox's default policy, those leave the HA guests stopped until their node is back.
+BossMox's own restarts move guests first either way. The policy matters for restarts done outside BossMox, from Proxmox or by hand. With Proxmox's default policy, a restart leaves the HA guests stopped until their node is back, and a shutdown starts them on another node once the node is gone.
 
 Migrate has one side effect. As a node goes down, HA puts it in maintenance. HA lets it out only once its manager notices the node is back, which is a few seconds after Proxmox lists the node online. Until then nothing can move onto that node.
 

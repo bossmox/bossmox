@@ -20,7 +20,7 @@ BossMox also follows the rules in its own work:
 
 ## What BossMox checks first
 
-Deleting a guest's HA entry also takes it out of every rule, and Proxmox deletes a rule left empty. So before BossMox takes a guest out of HA, it reads the guest's HA settings and every rule that names it, and keeps them.
+Deleting a guest's HA entry also takes it out of every rule, and Proxmox deletes a rule left empty. So when BossMox takes a guest out of HA for its own work (a node shutdown or removal), it reads the guest's HA settings and every rule that names it, and puts them back after. **Stop protecting** is for good: its confirm names the rules the guest leaves.
 
 - **Shut down everything** takes BossMox's own VM out of HA, with its rules kept. **Start them again** puts the VM back in HA and back in its rules.
 - **Remove a node** takes guests that HA froze on the gone node out of HA so their settings can move, then puts their HA settings and rules back. A guest whose disk was lost with the node stays out of HA, with its HA settings kept in BossMox's records.

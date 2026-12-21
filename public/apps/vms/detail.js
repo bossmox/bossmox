@@ -48,6 +48,8 @@ export function renderDetail() {
   if (my.tab === "overview" && v.running) loadAddress(v);
   if (my.tab === "overview") loadUsage();
   if (my.tab === "overview" && v.ha) loadHaNotice(v, "#hanotice");
+  // A TPM or EFI disk added on Hardware waits for a restart too: the box above says so, with HA's buttons (review 0.3.9 O).
+  if (my.tab === "hardware" && v.running) loadWaiting(v);
   if (my.tab === "settings") {
     loadCpuTypes(v.node);
     loadAdvanced(v.type);

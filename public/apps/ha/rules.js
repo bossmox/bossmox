@@ -4,7 +4,7 @@ import { confirmAction, dialog, formError } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { cluster, onlineNodes } from "../../core/live.js";
 import { NEXT, onChange, onClick } from "../../core/events.js";
-import { emit } from "../../core/bus.js";
+import { emit, onSignOut } from "../../core/bus.js";
 import { my } from "./state.js";
 
 const names = (s, sids) => sids.map((sid) => s.guests.find((g) => g.sid === sid)?.name ?? sid);
@@ -40,23 +40,26 @@ export function rulesPane(s) {
 
 /** The rule being added or changed: what the dialog started from. */
 let editing = null;
+/** A new rule as typed, kept until Proxmox takes it, so a refused one isn't typed again (review 0.3.9 U). */
+let draft = null;
 
 function askRule(rule) {
   const s = my.status;
   if (!s?.rules) return;
-  const r = rule ?? { rule: "", type: "node-affinity", resources: [], nodes: [], strict: false, affinity: "positive", comment: "", disabled: false };
+  const r = rule ?? draft ?? { rule: "", type: "node-affinity", resources: [], nodes: [], strict: false, affinity: "positive", comment: "", disabled: false };
   editing = { adding: !rule, rule: r.rule };
   const nodes = (cluster()?.nodes ?? []).map((n) => n.name);
   const pri = new Map(r.nodes.map((n) => [n.name, n.priority]));
   const type = (k, label) => `<option value="${k}" ${r.type === k ? "selected" : ""}>${label}</option>`;
   dialog(`<h3>${rule ? `Change ${esc(r.rule)}` : "Add a rule"}</h3>
-    ${rule ? "" : `<label class="field"><span>Name</span><input id="hrname" maxlength="64" placeholder="like keep-db-on-node1" autocomplete="off"></label>`}
+    <p class="meta">HA follows a rule as soon as it's saved, which can move running guests now.</p>
+    ${rule ? "" : `<label class="field"><span>Name</span><input id="hrname" maxlength="64" placeholder="like keep-db-on-node1" autocomplete="off" value="${esc(r.rule)}"></label>`}
     <label class="field"><span>What it does</span><select id="hrtype" ${rule ? "disabled" : ""}>${type("node-affinity", "Keep guests on chosen nodes")}${type("resource-affinity", "Keep guests together, or apart")}</select></label>
     <fieldset class="hapick"><legend>Guests</legend>${s.guests.map((g) => `<label class="check"><input type="checkbox" name="hrguest" value="${esc(g.sid)}" ${r.resources.includes(g.sid) ? "checked" : ""}> ${esc(g.name)} <small>on ${esc(g.node)}</small></label>`).join("")}</fieldset>
     <div id="hrnodeaff" ${r.type === "node-affinity" ? "" : "hidden"}>
       <label class="field"><span>These nodes are</span><select id="hrnodeway"><option value="positive" ${r.affinity === "positive" ? "selected" : ""}>Where they run</option><option value="negative" ${r.affinity === "negative" ? "selected" : ""}>Where they don't run</option></select></label>
       <fieldset class="hapick"><legend>Nodes, and how much each is preferred (higher first)</legend>${nodes.map((n) => `<label class="check hanode"><input type="checkbox" name="hrnode" value="${esc(n)}" ${pri.has(n) ? "checked" : ""}> ${esc(n)} <input type="number" class="hrpri" data-node="${esc(n)}" min="0" max="1000" value="${Number(pri.get(n) ?? 0)}" aria-label="Priority of ${esc(n)}"></label>`).join("")}</fieldset>
-      <label class="check"><input type="checkbox" id="hrstrict" ${r.strict ? "checked" : ""}> Only these nodes: if none of them is up, HA leaves the guests off rather than start them elsewhere</label>
+      <label class="check"><input type="checkbox" id="hrstrict" ${r.strict ? "checked" : ""}> Strict: if none of the nodes it allows is up, HA leaves the guests off rather than start them elsewhere</label>
     </div>
     <div id="hrresaff" ${r.type === "resource-affinity" ? "" : "hidden"}>
       <label class="field"><span>The guests stay</span><select id="hrresway"><option value="positive" ${r.affinity === "positive" ? "selected" : ""}>Together on one node</option><option value="negative" ${r.affinity === "negative" ? "selected" : ""}>On separate nodes</option></select></label>
@@ -87,7 +90,13 @@ function saveRule() {
   if (rule.nodes.some((n) => !Number.isInteger(n.priority) || n.priority < 0 || n.priority > 1000)) return formError("A node's priority is a whole number from 0 to 1000.");
   const adding = editing.adding;
   editing = null;
-  runAction("ha-rule-save", onlineNodes()[0], `${adding ? "Adding" : "Saving"} the rule ${rule.rule}`, { rule, adding }, () => emit("ha-changed"));
+  if (adding) draft = rule;
+  // The rules as the page read them: Proxmox refuses a change made over someone else's.
+  const sent = adding ? rule : { ...rule, digest: my.status?.rulesDigest || undefined };
+  runAction("ha-rule-save", onlineNodes()[0], `${adding ? "Adding" : "Saving"} the rule ${rule.rule}`, { rule: sent, adding }, () => {
+    draft = null;
+    emit("ha-changed");
+  });
 }
 
 /* Buttons and fields this module answers (ADR 0046). */
@@ -112,4 +121,9 @@ onChange((e) => {
   if (e.target.id !== "hrtype") return NEXT;
   $("#hrnodeaff").hidden = e.target.value !== "node-affinity";
   $("#hrresaff").hidden = e.target.value !== "resource-affinity";
+});
+
+onSignOut(() => {
+  editing = null;
+  draft = null;
 });

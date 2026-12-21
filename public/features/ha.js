@@ -3,9 +3,9 @@ import { $, esc } from "../core/dom.js";
 import { signal } from "../core/api.js";
 import { confirmAction, dialog, formError, setPending } from "../core/dialog.js";
 import { runAction } from "../core/tasks.js";
-import { cluster, onlineNodes, refresh } from "../core/live.js";
+import { cluster, generation, onlineNodes, refresh } from "../core/live.js";
 import { onClick } from "../core/events.js";
-import { emit } from "../core/bus.js";
+import { emit, onSignOut } from "../core/bus.js";
 import { when } from "../core/format.js";
 import { guestBody } from "./forms.js";
 
@@ -68,30 +68,46 @@ const changed = () => {
 
 /* The latest start HA made that nobody asked for, per guest, kept a minute (ADR 0057). */
 const notices = new Map();
+const TURN_OFF = "To switch it off and keep it off, use Turn off; to work on it, Pause HA.";
 const NOTICE_WORDS = {
   restarted: (e, v) =>
-    `HA started ${v.name} again ${when(e.at)}, on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does, and HA keeps it running. To switch it off and keep it off, use Turn off; to work on it, Pause HA.`,
+    `HA started ${v.name} again ${when(e.at)}, on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does, and HA keeps it running. ${TURN_OFF}`,
+  "unasked-start": (e, v) =>
+    `HA started ${v.name} ${when(e.at)}, on ${e.node}, with nobody asking. That's what HA does when a guest it keeps running goes off without HA being told, as a shutdown from inside the guest does, and right after a guest is protected or its HA setting is turned on. ${TURN_OFF}`,
   recovered: (e, v) => `HA started ${v.name} on ${e.node} ${when(e.at)}, after ${e.from} stopped answering.`,
   "start-failed": (e, v) => `HA tried to start ${v.name} on ${e.node} ${when(e.at)} and it failed: ${e.problem}`,
 };
+/** Events that mean the notice's start was dealt with after it: someone asked HA, or HA's setting changed. */
+const SETTLED = new Set(["asked-start", "asked-stop", "asked-move", "started", "stopped"]);
 
 export function haNotice(v) {
+  // Paused or kept off: HA isn't starting it, so a start it made earlier isn't news (review 0.3.9 A).
+  if (!v.ha || v.ha === "ignored" || v.ha === "stopped") return "";
   const n = notices.get(v.id);
-  const e = n?.events?.[0];
+  const events = n?.events ?? [];
+  const at = events.findIndex((e) => NOTICE_WORDS[e.kind] || SETTLED.has(e.kind));
+  const e = events[at];
   if (!e || !NOTICE_WORDS[e.kind]) return "";
-  return `<div class="advice"><div><b>${e.kind === "start-failed" ? "HA couldn't start it" : "HA started it again"}</b>${esc(NOTICE_WORDS[e.kind](e, v))}</div></div>`;
+  const gaps = [...(n.unreachable ?? []), ...(n.cut ?? [])];
+  const gap =
+    gaps.length && (e.kind === "restarted" || e.kind === "unasked-start")
+      ? ` BossMox couldn't read every task from ${gaps.join(", ")}, so this may also be HA bringing it back after a node failed.`
+      : "";
+  return `<div class="advice"><div><b>${e.kind === "start-failed" ? "HA couldn't start it" : e.kind === "restarted" ? "HA started it again" : "HA started it"}</b>${esc(NOTICE_WORDS[e.kind](e, v) + gap)}</div></div>`;
 }
 
-/** Reads the guest's last day from HA's point of view, then redraws the box it was asked for. */
+/** Reads the guest's last day from HA's point of view, then redraws the box it was asked for, if it's still this guest's. */
 export async function loadHaNotice(v, box) {
   const n = notices.get(v.id);
   if (n && Date.now() - n.at < 60000) return;
-  notices.set(v.id, { at: Date.now(), events: n?.events ?? [] });
+  notices.set(v.id, { ...n, at: Date.now(), events: n?.events ?? [] });
+  const run = generation();
   try {
     const h = await signal(`api/ha-history?id=${v.id}`);
-    notices.set(v.id, { at: Date.now(), events: h.events });
+    if (run !== generation()) return;
+    notices.set(v.id, { at: Date.now(), events: h.events, unreachable: h.unreachable, cut: h.cut });
     const el = $(box);
-    if (el) el.innerHTML = haNotice(v);
+    if (el && el.dataset.forguest === String(v.id)) el.innerHTML = haNotice(v);
   } catch {
     // The notice is extra: without it the panel still says what HA does.
   }
@@ -99,22 +115,26 @@ export async function loadHaNotice(v, box) {
 
 /* The dialogs. */
 
+/** Turn off's "Wait up to" choices in minutes; the server takes only these (review 0.3.9 G; Rocky: default 10). */
+const WAITS = [
+  [1, "1 minute (HA's own default)"],
+  [3, "3 minutes"],
+  [10, "10 minutes"],
+  [30, "30 minutes"],
+];
+
 function askTurn(on, v) {
-  const help = on
-    ? null
-    : {
-        guest: v.id,
-        waiting: `Waiting for ${v.name} to respond. Some systems ignore this request. If it doesn't answer, Proxmox gives up, or you can force it off now.`,
-        failed: `${v.name} didn't respond, so it's still running. Some systems ignore this request. Force off cuts the power, and anything unsaved is lost.`,
-      };
-  confirmAction(
-    on ? `Turn on ${v.name}?` : `Turn off ${v.name}?`,
-    on
-      ? `HA starts ${v.name} and keeps it running from now on.`
-      : `HA shuts ${v.name} down properly and keeps it off until it's turned on again. This is the way to switch off a guest HA looks after: a shutdown from inside it doesn't tell HA, so HA starts it again.`,
-    on ? "Turn on" : "Turn off",
-    () => runAction("guest-power", v.node, `${on ? "Turning on" : "Turning off"} ${v.name}`, { ...guestBody(v), power: on ? "start" : "shutdown", confirm: String(v.id) }, changed, help),
-  );
+  if (on)
+    return confirmAction(`Turn on ${v.name}?`, `HA starts ${v.name} and keeps it running from now on.`, "Turn on", () =>
+      runAction("guest-power", v.node, `Turning on ${v.name}`, { ...guestBody(v), power: "start", confirm: String(v.id) }, changed),
+    );
+  // HA's shutdown cuts the power once its wait is up (lab 2026-12-21: "terminating now with SIGTERM" at 60 s), so the
+  // wait is a choice, and the words say what happens after it.
+  setPending(() => runAction("guest-power", v.node, `Turning off ${v.name}`, { ...guestBody(v), power: "shutdown", wait: Number($("#hawait").value), confirm: String(v.id) }, changed));
+  dialog(`<h3>Turn off ${esc(v.name)}?</h3><p>HA asks ${esc(v.name)} to shut down properly and keeps it off until it's turned on again. This is the way to switch off a guest HA looks after: a shutdown from inside it doesn't tell HA, so HA starts it again.</p>
+    <label class="field"><span>Wait up to</span><select id="hawait">${WAITS.map(([m, label]) => `<option value="${m}" ${m === 10 ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label>
+    <p class="meta">If ${esc(v.name)} hasn't shut down by then, HA cuts its power, and anything unsaved is lost. A Windows guest installing updates as it shuts down can need the longer waits.</p>
+    <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-dlg="ok">Turn off</button></div>`);
 }
 
 function askPause(on, v) {
@@ -137,10 +157,18 @@ function askMove(v) {
   const to = onlineNodes().filter((n) => n !== v.node);
   if (!to.length) return dialog(`<h3>Nowhere to move ${esc(v.name)}</h3><p>No other node is online.</p><div class="row-end"><button class="btn" data-dlg="cancel">Close</button></div>`);
   const live = v.type === "qemu" && v.running;
-  setPending(() => runAction("ha-move", v.node, `Moving ${v.name}`, { id: v.id, node: $("#hagoto").value, how: live && $("#hagohow").value === "migrate" ? "migrate" : "relocate" }, changed));
+  setPending(() =>
+    runAction("ha-move", v.node, `Moving ${v.name}`, { id: v.id, node: $("#hagoto").value, how: live && $("#hagohow").value === "migrate" ? "migrate" : "relocate", confirm: String(v.id) }, changed),
+  );
+  const off =
+    v.type === "lxc" && v.running
+      ? "A container is shut down here and started there."
+      : v.ha === "stopped"
+        ? "It's off, so it's moved and stays off."
+        : "It's off now; HA keeps it running, so HA starts it there.";
   dialog(`<h3>Move ${esc(v.name)} with HA</h3><p>HA moves it and keeps looking after it on the node you pick. A rule that keeps it on ${esc(v.node)} can stop HA moving it there.</p>
     <label class="field"><span>Move it to</span><select id="hagoto">${to.map((n) => `<option>${esc(n)}</option>`).join("")}</select></label>
-    ${live ? `<label class="field"><span>How</span><select id="hagohow"><option value="migrate">While it runs (no downtime)</option><option value="relocate">Shut it down here, start it there</option></select></label>` : `<p class="meta">${v.type === "lxc" && v.running ? "A container is shut down here and started there." : "It's off, so it's moved and stays off."}</p>`}
+    ${live ? `<label class="field"><span>How</span><select id="hagohow"><option value="migrate">While it runs (no downtime)</option><option value="relocate">Shut it down here, start it there</option></select></label>` : `<p class="meta">${esc(off)}</p>`}
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-dlg="ok">Move</button></div>`);
 }
 
@@ -185,9 +213,21 @@ function saveLimits() {
   return runAction("ha-settings", v.node, `Saving ${v.name}'s HA limits`, { id: v.id, values }, changed);
 }
 
-function askDrop(v) {
-  confirmAction(`Stop protecting ${v.name}?`, `HA won't look after ${v.name} any more: it won't start it on another node if ${v.node} fails. It stays as it is now.`, "Stop protecting", () =>
-    runAction("ha-unprotect", v.node, `Stop protecting ${v.name}`, { id: v.id }, changed),
+/** Names the rules the guest leaves with it: Proxmox takes it out of each, and deletes a rule left with no guest (review 0.3.9 N). */
+async function askDrop(v) {
+  let rules = [];
+  try {
+    rules = (await signal("api/ha-status")).guests.find((x) => x.id === v.id)?.rules ?? [];
+  } catch (err) {
+    if (err.message === "signed out") return;
+  }
+  const leaves = rules.length ? ` It also comes out of ${rules.length === 1 ? "the rule" : "the rules"} ${rules.join(", ")}; a rule left with no guest in it is deleted.` : "";
+  confirmAction(
+    `Stop protecting ${v.name}?`,
+    `HA won't look after ${v.name} any more: it won't start it on another node if ${v.node} fails. It stays as it is now.${leaves}`,
+    "Stop protecting",
+    () => runAction("ha-unprotect", v.node, `Stop protecting ${v.name}`, { id: v.id }, changed),
+    rules.length > 0,
   );
 }
 
@@ -214,3 +254,9 @@ onClick("hadrop", (d) => {
   if (v) return askDrop(v);
 });
 onClick("halimsave", () => saveLimits());
+
+// Nothing of one person's HA view stays for the next one on this browser (review 0.3.9 K).
+onSignOut(() => {
+  notices.clear();
+  limitsFor = null;
+});

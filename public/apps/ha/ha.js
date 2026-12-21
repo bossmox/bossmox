@@ -1,13 +1,14 @@
 /* The High availability app (ADR 0057): HA's status, every protected guest, the rules, and what HA did lately. */
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
+import { showLogin } from "../../core/session.js";
 import { closeRow, confirmAction, dialog } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { cluster, generation, onlineNodes, refresh } from "../../core/live.js";
-import { onClick } from "../../core/events.js";
+import { NEXT, onChange, onClick } from "../../core/events.js";
 import { isOpen, registerApp } from "../../core/windows.js";
 import { onAhead } from "../../core/ahead.js";
-import { listen, onSignOut } from "../../core/bus.js";
+import { emit, listen, onSignOut } from "../../core/bus.js";
 import { when } from "../../core/format.js";
 import { HA_WORDS } from "../../features/forms.js";
 import { haBadge, haButtons } from "../../features/ha.js";
@@ -50,10 +51,12 @@ const FENCING_WORDS = {
 
 const EVENT_WORDS = {
   restarted: (e) => `HA started it again on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does.`,
+  "unasked-start": (e) =>
+    `HA started it on ${e.node} with nobody asking: it had gone off without HA being told (as a shutdown from inside does), or it had just been protected or its HA setting turned on.`,
   started: (e) => `HA started it on ${e.node}: its HA setting was changed to keep it running.`,
   recovered: (e) => `HA started it on ${e.node} after ${e.from} stopped answering.`,
   "start-failed": (e) => `HA tried to start it on ${e.node} and it failed: ${e.problem}`,
-  moved: (e) => `HA moved it from ${e.from}${e.node ? ` to ${e.node}` : ""}: asked for with Move, or on its own for a rule, a node shutting down, or to balance load.`,
+  moved: (e) => `HA moved it from ${e.node}${e.to ? ` to ${e.to}` : ""}: asked for with Move, or on its own for a rule, a node shutting down, or to balance load.`,
   stopped: (e) => `HA shut it down on ${e.node}: its HA setting was changed to keep it off, or its node was shutting down.`,
   "asked-start": (e) => `${e.who} turned it on.`,
   "asked-stop": (e) => `${e.who} turned it off.`,
@@ -89,14 +92,17 @@ function statusPane(s) {
     ${s.nodes.map((n) => `<div class="snap"><div><b><span class="dot ${n.state === "dead" ? "bad" : n.state === "maintenance" ? "warn" : "running"}"></span>${esc(n.name)}</b><small>${esc(NODE_WORDS[n.state] ?? n.state)}</small></div></div>`).join("") || `<p class="empty">No node has reported to HA yet.</p>`}
     <h3 class="sthd">When a node shuts down or restarts</h3>
     <p class="meta">What HA does with that node's guests when it's shut down or restarted outside BossMox. BossMox's own restarts move guests first either way.</p>
-    ${policies.map(([k, [title, line]]) => `<label class="check hapolicy"><input type="radio" name="hapolicy" value="${k}" ${s.policy === k ? "checked" : ""}><span><b>${esc(title)}</b><small>${esc(line)}</small></span></label>`).join("")}
+    ${s.policy === null ? `<p class="loginerr">BossMox couldn't read the cluster's options, so which of these is set isn't shown.</p>` : ""}
+    ${policies.map(([k, [title, line]]) => `<label class="check hapolicy"><input type="radio" name="hapolicy" value="${k}" ${(my.policyPick ?? s.policy) === k ? "checked" : ""}><span><b>${esc(title)}</b><small>${esc(line)}</small></span></label>`).join("")}
     <div class="row-end"><button class="btn primary" data-hapolicysave="1">Save</button></div>`;
 }
 
 function historyPane() {
   const h = my.history;
   if (!h) return `<p class="empty">${esc(my.historyError || "Reading every node's tasks from the last 7 days.")}</p>`;
-  const missing = h.unreachable.length ? `<p class="meta">Couldn't reach ${esc(h.unreachable.join(", "))}, so what HA did there isn't here.</p>` : "";
+  const missing = `${h.unreachable.length ? `<p class="meta">Couldn't reach ${esc(h.unreachable.join(", "))}, so what HA did there isn't here.</p>` : ""}${
+    h.cut?.length ? `<p class="meta">${esc(h.cut.join(", "))} had more tasks than BossMox reads at once, so the oldest there may be missing.</p>` : ""
+  }`;
   if (!h.events.length) return `${missing}<p class="empty">Nothing in the last 7 days.</p>`;
   return `${missing}${h.events
     .map(
@@ -137,11 +143,14 @@ export async function loadHa() {
 }
 
 async function loadHistory() {
+  const run = generation();
   try {
-    my.history = await signal("api/ha-history");
+    const h = await signal("api/ha-history");
+    if (run !== generation()) return;
+    my.history = h;
     my.historyError = "";
   } catch (err) {
-    if (err.message === "signed out") return;
+    if (err.message === "signed out" || run !== generation()) return;
     my.historyError = err.message || "BossMox lost contact with Proxmox.";
   }
   if ((my.tab ?? "guests") === "history") drawHa();
@@ -157,7 +166,7 @@ function askProtect() {
     ? `<div class="advice hafence"><div><b>This turns on fencing for the whole cluster</b>From now on, a node that loses touch with the others for about a minute restarts itself, and HA starts its protected guests on another node. That's right when a node has really failed. It's wrong when the node was fine and only its heartbeat network was busy: Health check says whether yours has a backup network.</div></div>`
     : "";
   dialog(`<h3>Protect guests with HA</h3><p>Pick the guests HA should keep running. Each one is checked first: its disks must be on storage every node shares, and it needs somewhere to go.</p>${first}
-    <div class="hapick">${can.map((v) => `<label class="check"><input type="checkbox" value="${v.id}"> ${esc(v.name)} <small>${v.type === "lxc" ? "Container" : "VM"} on ${esc(v.node)}</small></label>`).join("")}</div>
+    <div class="hapick">${can.map((v) => `<label class="check"><input type="checkbox" value="${v.id}"> ${esc(v.name)} <small>${v.type === "lxc" ? "Container" : "VM"} on ${esc(v.node)}${v.running ? "" : ". Off now: HA starts it once it's protected"}</small></label>`).join("")}</div>
     <p class="loginerr" id="formerr" hidden></p>
     <div class="row-end"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn primary" data-haprotectgo="1">Protect</button></div>`);
 }
@@ -174,6 +183,7 @@ async function protectPicked() {
   dialog(`<h3>Protecting ${ids.length === 1 ? "1 guest" : `${ids.length} guests`}</h3><p>Checking each one, then handing it to HA.</p>`);
   try {
     const res = await post("api/action/ha-protect-many", { server, ids });
+    if (res.status === 401) return showLogin("You've been signed out. Sign in again to continue.");
     const body = await res.json();
     if (!res.ok) throw new Error(body.error);
     const { done, refused } = body.task;
@@ -189,10 +199,18 @@ async function protectPicked() {
 
 function savePolicy() {
   const picked = document.querySelector('input[name="hapolicy"]:checked')?.value;
-  if (!picked || picked === my.status?.policy) return;
+  if (!picked || picked === my.status?.policy) {
+    my.policyPick = null;
+    return dialog(`<h3>Nothing to change</h3><p>${picked ? "That's already what HA does." : "Pick one of the choices first."}</p>${closeRow}`);
+  }
   const [title] = POLICY_WORDS[picked];
   confirmAction(`Change what HA does when a node shuts down?`, `From now on: ${title.toLowerCase()}. ${POLICY_WORDS[picked][1]}`, "Change it", () =>
-    runAction("ha-policy", onlineNodes()[0], "Changing HA's shutdown policy", { policy: picked }, () => loadHa()),
+    runAction("ha-policy", onlineNodes()[0], "Changing HA's shutdown policy", { policy: picked }, () => {
+      my.policyPick = null;
+      loadHa();
+      // Health check and Settings read the same cluster option.
+      emit("health-changed", { drop: true });
+    }),
   );
 }
 
@@ -205,6 +223,11 @@ onClick("hatab", (d) => {
 onClick("haprotect", () => askProtect());
 onClick("haprotectgo", () => protectPicked());
 onClick("hapolicysave", () => savePolicy());
+// A choice picked but not saved yet survives the redraws HA's status brings (review 0.3.9 T).
+onChange((e) => {
+  if (e.target.name !== "hapolicy") return NEXT;
+  my.policyPick = e.target.value;
+});
 listen("ha-changed", () => {
   if (isOpen("ha")) {
     loadHa();
@@ -234,4 +257,6 @@ onSignOut(() => {
   my.status = null;
   my.history = null;
   my.error = "";
+  my.historyError = "";
+  my.policyPick = null;
 });

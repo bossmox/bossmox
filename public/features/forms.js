@@ -93,7 +93,7 @@ export const HA_WORDS = {
   migrate: "HA is moving it",
   relocate: "HA is moving it",
   disabled: "Protected, but HA is set to leave it off",
-  freeze: "Paused while its node restarts",
+  freeze: "Waiting for its node to come back",
   request_stop: "HA is stopping it",
   ignored: "HA is ignoring it for now",
 };

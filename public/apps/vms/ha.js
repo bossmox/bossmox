@@ -22,7 +22,7 @@ export function haRow(v) {
     return `<div class="setrow harow"><div class="hctext"><b>Keep this guest running</b><small>Off. Turn it on and HA starts it on another node if this one fails.</small></div>
     <button class="sw" role="switch" aria-checked="false" aria-label="Keep ${esc(v.name)} running" data-haswitch="${v.id}"><i></i></button></div>`;
   return `<div class="hapanel"><div class="hahead"><b>High availability</b>${haBadge(v.ha)}<button class="linkbtn" data-open="ha">Open High availability</button>${helpAppLink("ha-turning-off", "Turning it off")}</div>
-    <small>${esc(haExplain(v))}</small><div id="hanotice">${haNotice(v)}</div><div class="actions">${haButtons(v)}</div></div>`;
+    <small>${esc(haExplain(v))}</small><div id="hanotice" data-forguest="${v.id}">${haNotice(v)}</div><div class="actions">${haButtons(v)}</div></div>`;
 }
 
 export async function askHa(id) {
