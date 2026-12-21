@@ -52,14 +52,20 @@ const FENCING_WORDS = {
 const EVENT_WORDS = {
   restarted: (e) => `HA started it again on ${e.node}. It had gone off without HA being told, which is what a shutdown from inside the guest does (or its node losing power for a moment).`,
   "hand-start": (e) => `${e.who} started it themselves, not through HA.`,
-  "hand-stop": (e) => `${e.who} shut it down themselves, not through HA.`,
+  "hand-stop": (e) => `${e.who} turned it off themselves, not through HA.`,
   "unasked-start": (e) =>
     `HA started it on ${e.node} with nobody asking: it had gone off without HA being told (as a shutdown from inside does), or it had just been protected or its HA setting turned on.`,
   started: (e) => `HA started it on ${e.node}: its HA setting was changed to keep it running.`,
   recovered: (e) => `HA started it on ${e.node} after ${e.from} stopped answering.`,
   "start-failed": (e) => `HA tried to start it on ${e.node} and it failed: ${e.problem}`,
-  moved: (e) => `HA moved it from ${e.node}${e.to ? ` to ${e.to}` : ""}: asked for with Move, or on its own for a rule, a node shutting down, or to balance load.`,
-  stopped: (e) => `HA shut it down on ${e.node}: its HA setting was changed to keep it off, or its node was shutting down.`,
+  moved: (e) =>
+    e.problem
+      ? `HA tried to move it from ${e.node} and it failed: ${e.problem}`
+      : `HA moved it from ${e.node}${e.to ? ` to ${e.to}` : ""}: asked for with Move, or on its own for a rule, a node shutting down, or to balance load.`,
+  stopped: (e) =>
+    e.problem
+      ? `HA tried to turn it off on ${e.node} and it failed, so it's still running: ${e.problem}`
+      : `HA turned it off on ${e.node}: its HA setting was changed to keep it off, or its node was shutting down.`,
   "asked-start": (e) => `${e.who} turned it on.`,
   "asked-stop": (e) => `${e.who} turned it off.`,
   "asked-move": (e) => `${e.who} moved it.`,
@@ -109,7 +115,7 @@ function historyPane() {
   return `${missing}${h.events
     .map(
       (e) =>
-        `<div class="snap haevent ${e.kind.startsWith("asked") ? "" : "own"}"><div><b>${esc(e.name)}</b><small>${esc(when(e.at))}. ${esc(EVENT_WORDS[e.kind]?.(e) ?? e.kind)}${e.problem && e.kind !== "start-failed" ? ` It failed: ${esc(e.problem)}` : ""}</small></div><div class="actions"><button class="btn" data-taskview="${esc(e.upid)}" data-tasknode="${esc(e.node)}">Log</button></div></div>`,
+        `<div class="snap haevent ${e.kind.startsWith("asked") || e.kind.startsWith("hand") ? "" : "own"}"><div><b>${esc(e.name)}</b><small>${esc(when(e.at))}. ${esc(EVENT_WORDS[e.kind]?.(e) ?? e.kind)}</small></div><div class="actions"><button class="btn" data-taskview="${esc(e.upid)}" data-tasknode="${esc(e.node)}">Log</button></div></div>`,
     )
     .join("")}`;
 }
@@ -214,7 +220,8 @@ function savePolicy() {
       my.policyPick = null;
       loadHa();
       // Health check and Settings read the same cluster option.
-      emit("health-changed", { drop: true, load: true });
+      emit("health-changed", { drop: true, load: isOpen("health") });
+      emit("settings-changed");
     }),
   );
 }

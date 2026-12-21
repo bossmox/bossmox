@@ -87,7 +87,8 @@ export function haNotice(v) {
   if (!v.ha || v.ha === "ignored" || v.ha === "stopped") return "";
   const n = notices.get(v.id);
   const events = n?.events ?? [];
-  const at = events.findIndex((e) => NOTICE_WORDS[e.kind] || SETTLED.has(e.kind));
+  // A stop that failed left it running: it doesn't settle what came before (round 2 L6).
+  const at = events.findIndex((e) => NOTICE_WORDS[e.kind] || (SETTLED.has(e.kind) && !e.problem));
   const e = events[at];
   if (!e || !NOTICE_WORDS[e.kind]) return "";
   // A failed start that HA's next try got past isn't news on a guest that's running now.
@@ -218,9 +219,12 @@ function saveLimits() {
 }
 
 /** Names the rules the guest leaves with it: Proxmox takes it out of each, and deletes a rule left with no guest (review 0.3.9 N). */
+let dropAsk = 0;
 async function askDrop(v) {
-  // A dialog first, so nothing else can be clicked while its rules are read (review 0.3.9 round 2).
+  // A dialog first, so nothing else can be clicked while its rules are read (review 0.3.9 round 2). Only the newest ask,
+  // still open, goes on: a Close, or Stop protecting on another guest, drops this one's answer.
   dialog(`<h3>Stop protecting ${esc(v.name)}?</h3><p>Reading its HA rules from Proxmox.</p>${closeRow}`);
+  const mine = ++dropAsk;
   const run = generation();
   let leaves = "";
   let rules = [];
@@ -233,7 +237,7 @@ async function askDrop(v) {
     if (err.message === "signed out") return;
     leaves = " BossMox couldn't read its HA rules: it also comes out of any rule it's in, and a rule left with no guest in it is deleted.";
   }
-  if (run !== generation() || !document.querySelector("#dialog")?.textContent?.includes("Reading its HA rules")) return;
+  if (run !== generation() || mine !== dropAsk || !$("#scrim").classList.contains("on")) return;
   confirmAction(
     `Stop protecting ${v.name}?`,
     `HA won't look after ${v.name} any more: it won't start it on another node if ${v.node} fails. It stays as it is now.${leaves}`,

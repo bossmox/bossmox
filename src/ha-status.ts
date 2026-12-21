@@ -279,6 +279,14 @@ export function movePieces(mine: RawTask[]): { part: Set<string>; target: Map<st
       moveOf.set(start.upid, m);
       if (start.node && !problemOf(m)) target.set(m.upid, start.node);
     }
+    // A failed live move stops what it had started on the new node: that clean-up isn't anyone's shutdown of the guest.
+    if (problemOf(m)) {
+      const cleanup = mine.find((t) => same(t) && STOP.has(t.type ?? "") && t.node !== m.node && (t.starttime ?? 0) >= at - SKEW && (t.starttime ?? 0) <= end);
+      if (cleanup) {
+        part.add(cleanup.upid);
+        moveOf.set(cleanup.upid, m);
+      }
+    }
   }
   return { part, target, began, moveOf };
 }
@@ -303,7 +311,7 @@ export function ordered(tasks: RawTask[], guests: Map<number, string>): RawTask[
  * one on a node other than its last is HA bringing it back after that node stopped answering. A person's own start or
  * stop (HA paused, or before it was protected) is listed as theirs.
  */
-export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: Set<string> = new Set()): HaEvent[] {
+export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: Set<string> = new Set(), gaps = false): HaEvent[] {
   const mine = ordered(tasks, guests);
   const { part, target, began, moveOf } = movePieces(mine);
   // Every request, known before the walk: on another node's clock a request can sort a few seconds after its own work.
@@ -336,10 +344,11 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: 
     if (part.has(t.upid)) {
       // A move's own shutdown or start. Its shutdown stops it; its start, when the move worked, says where it now runs.
       const m = moveOf.get(t.upid);
-      if (STOP.has(type) && !problem) lastWas.set(id, "stop");
+      if (STOP.has(type) && !problem && node === m?.node) lastWas.set(id, "stop");
       if (START.has(type) && m && !problemOf(m)) {
         lastNode.set(id, node);
-        lastWas.set(id, m.user === HA_USER && !byHand.has(m.upid) ? "ha-start" : "start");
+        // Only a move that shut it down started it again; a live move keeps who had it running (round 2 L5).
+        if (began.has(m.upid)) lastWas.set(id, m.user === HA_USER && !byHand.has(m.upid) ? "ha-start" : "start");
       }
       continue;
     }
@@ -350,8 +359,9 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: 
         lastNode.set(id, node);
         lastWas.set(id, byHa ? "ha-start" : "start");
       }
+      // With a node's list missing, root@pam's unmarked start may be a live move's whose move isn't in view: not listed.
       if (!byHa) {
-        if (!problem) out.push({ ...base, kind: "hand-start", who: t.user ?? "" });
+        if (!problem && !(gaps && t.user === HA_USER)) out.push({ ...base, kind: "hand-start", who: t.user ?? "" });
         continue;
       }
       if (problem) out.push({ ...base, kind: "start-failed" });
@@ -363,14 +373,14 @@ export function haEvents(tasks: RawTask[], guests: Map<number, string>, byHand: 
       if (to) lastNode.set(id, to);
       else if (!problem) lastNode.delete(id);
       // An asked relocate's window runs from its own shutdown, which can take minutes (Windows). A failed move is listed too.
-      if (byHa && !asked(Math.min(at, began.get(t.upid) ?? at), "asked-move")) out.push({ ...base, kind: "moved", to: to ?? "" });
+      if (byHa && (problem || !asked(Math.min(at, began.get(t.upid) ?? at), "asked-move"))) out.push({ ...base, kind: "moved", to: to ?? "" });
     } else if (STOP.has(type)) {
       if (!problem) lastWas.set(id, "stop");
       if (!byHa) {
-        if (!problem) out.push({ ...base, kind: "hand-stop", who: t.user ?? "" });
+        if (!problem && !(gaps && t.user === HA_USER)) out.push({ ...base, kind: "hand-stop", who: t.user ?? "" });
         continue;
       }
-      if (!asked(at, "asked-stop", "asked-move")) out.push({ ...base, kind: "stopped" });
+      if (problem || !asked(at, "asked-stop", "asked-move")) out.push({ ...base, kind: "stopped" });
     }
   }
   return out.sort((a, b) => b.at - a.at);
@@ -425,17 +435,21 @@ export async function readHistory(pve: PveClient, ticket: string, since: number,
     guests,
   );
   // Root@pam is both HA's service and a person: the log's first lines say which (HA_MARK). A move's own pieces aren't read.
-  // Only tasks in the window: the ones before it set the state, and count as HA's unread (as before the log was read).
+  // The window's tasks, and each guest's last start or move before it, which decides whether HA's next start is "again"
+  // (round 2 M1); that one is read first. Moves too: HA's carry the mark, root@pam's own move doesn't (round 2 L4).
   const { part } = movePieces(tasks);
-  const toRead = tasks
-    .filter((t) => (t.starttime ?? 0) >= since && t.user === HA_USER && (START.has(t.type ?? "") || STOP.has(t.type ?? "")) && !part.has(t.upid) && t.node)
-    .sort((a, b) => (b.starttime ?? 0) - (a.starttime ?? 0))
-    .slice(0, MARK_LOOKUPS);
+  const readable = (t: RawTask) => t.user === HA_USER && (START.has(t.type ?? "") || STOP.has(t.type ?? "") || MOVE.has(t.type ?? "")) && !part.has(t.upid) && Boolean(t.node);
+  const lastBefore = new Map<string, RawTask>();
+  for (const t of tasks) if ((t.starttime ?? 0) < since && !part.has(t.upid) && (START.has(t.type ?? "") || MOVE.has(t.type ?? "") || STOP.has(t.type ?? ""))) lastBefore.set(String(t.id), t);
+  const before = [...lastBefore.values()].filter((t) => !STOP.has(t.type ?? "") && readable(t));
+  const inWindow = tasks.filter((t) => (t.starttime ?? 0) >= since && readable(t)).sort((a, b) => (b.starttime ?? 0) - (a.starttime ?? 0));
+  const toRead = [...before, ...inWindow].slice(0, MARK_LOOKUPS);
   const byHand = new Set<string>();
   await inBatches(toRead, 10, async (t) => {
     const log = await pve.get<{ t?: string }[]>(`/nodes/${encodeURIComponent(t.node as string)}/tasks/${encodeURIComponent(t.upid)}/log?limit=5`, ticket).catch(() => null);
-    if (log && !log.some((l) => typeof l.t === "string" && l.t.includes(HA_MARK))) byHand.add(t.upid);
+    // An empty log (not written yet, or rotated) says nothing either way: it stays HA's (round 2 agy L3).
+    if (log && log.length > 0 && !log.some((l) => typeof l.t === "string" && l.t.includes(HA_MARK))) byHand.add(t.upid);
   });
-  const events = haEvents(tasks, guests, byHand).filter((e) => e.at >= since);
+  const events = haEvents(tasks, guests, byHand, unreachable.length + cut.length > 0).filter((e) => e.at >= since);
   return { events, unreachable: unreachable.sort(), cut: cut.sort() };
 }

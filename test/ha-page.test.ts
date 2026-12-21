@@ -76,5 +76,7 @@ test("the notice (round 2): a person's own start or stop settles it, and a faile
   boxes.set("#hanotice", { dataset: { forguest: "10" } });
   await page.loadHaNotice({ id: 10, name: "web", node: "n1", ha: "started", running: true }, "#hanotice");
   assert.equal(page.haNotice({ id: 10, name: "web", node: "n1", ha: "started", running: true }), "");
-  assert.match(page.haNotice({ id: 10, name: "web", node: "n1", ha: "started", running: false }), /couldn&#39;t start it|couldn't start it/);
+  assert.match(page.haNotice({ id: 10, name: "web", node: "n1", ha: "started", running: false }), /HA tried to start web on n1 .* and it failed: no memory/);
+  // A stop HA tried and failed left it running: the earlier restart is still the news (round 2 L6).
+  assert.match((await noticeFor(11, "started", [ev("stopped", 200, { problem: "got timeout" }), ev("restarted", 100)])).html, /HA started it again/);
 });

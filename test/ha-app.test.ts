@@ -287,10 +287,16 @@ test("history: an HA move's own shutdown and start are part of it (lab 2026-12-2
     [["moved", "n2", "n3"]],
   );
   // A restart well after a move, on the node it moved to, is still a restart: the move only takes its own tasks.
-  const later = haEvents([ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart"), ct(5000, "n2", "qmstart")], GUESTS);
+  // A live move keeps who had it running: HA's start before it makes the later one "again" (round 2 L5).
+  const later = haEvents([ct(1, "n1", "qmstart"), ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart"), ct(5000, "n2", "qmstart")], GUESTS);
   assert.deepEqual(
     later.map((e) => e.kind),
-    ["restarted", "moved"],
+    ["restarted", "moved", "unasked-start"],
+  );
+  // A person's start, then HA's live move: HA's next start isn't "again" (the move didn't start it).
+  assert.deepEqual(
+    haEvents([t(1, "n1", "qmstart", "100", "rocky@pve"), ct(10, "n1", "qmigrate"), ct(20, "n2", "qmstart"), ct(5000, "n2", "qmstart")], GUESTS).map((e) => e.kind),
+    ["unasked-start", "moved", "hand-start"],
   );
   // A slow shutdown (Windows) that ends just before the move is still the move's; the new node's clock 5 s behind.
   const slow = { ...ct(100, "n1", "qmshutdown"), endtime: 400 };
@@ -535,15 +541,99 @@ test("readHistory: root@pam's own tasks found by their log, a month read before 
   const h = await readHistory(pve, "t", now - 86400, 101);
   assert.deepEqual(
     h.events.map((e) => [e.at, e.kind, e.node]),
-    [
-      [now - 600, "unasked-start", "n1"],
-      [now - 3000, "hand-start", "n1"],
-    ],
-    "the hand start is root's own, found by its log; the start ten days ago is outside the window",
+    [[now - 600, "unasked-start", "n1"]],
+    "the hand start is root's own (its log has no mark), so HA's start isn't 'again'; with n3 offline and n2 cut it isn't listed",
   );
-  assert.deepEqual(logs.sort(), [hand.upid, haRestart.upid].sort(), "only the window's root@pam starts have their log read, not the one before it");
+  assert.deepEqual(logs.sort(), [old.upid, hand.upid, haRestart.upid].sort(), "the window's root@pam starts and the last one before it");
   assert.deepEqual(h.unreachable, ["n3"]);
   assert.deepEqual(h.cut, ["n2"]);
+});
+
+/** One guest's history from one node's tasks, with the logs that carry HA's mark. */
+async function oneGuest(now: number, tasks: { upid: string }[], marked: Set<string>, logs: string[] = []) {
+  const pve = {
+    get: async (path: string) => {
+      if (path === "/cluster/resources?type=node") return [{ node: "n1", status: "online" }];
+      if (path === "/cluster/resources?type=vm") return [{ type: "qemu", vmid: 101, name: "web", node: "n1", status: "running" }];
+      if (path === "/cluster/ha/status/current") return [{ type: "service", sid: "vm:101", node: "n1", request_state: "started", state: "started" }];
+      if (path === "/cluster/options") return {};
+      if (path === "/cluster/ha/rules") return [];
+      if (path.startsWith("/nodes/n1/tasks?")) return tasks;
+      if (path.endsWith("/log?limit=5")) {
+        const upid = decodeURIComponent(path.split("/")[4] ?? "");
+        logs.push(upid);
+        return marked.has(upid) ? [{ n: 1, t: HA_MARK }] : upid.includes(":empty") ? [] : [{ n: 1, t: "TASK OK" }];
+      }
+      throw new Error(`unexpected ${path}`);
+    },
+  } as unknown as PveClient;
+  return (await readHistory(pve, "t", now - 86400, 101)).events.map((e) => [e.kind, e.who]);
+}
+
+test("readHistory (round 2): the last start before the window is read, moves are read, and an empty log stays HA's", async () => {
+  const now = 1797900000;
+  const task = (at: number, type: string, tag = "") => ({
+    upid: `UPID:n1:0:0:${at.toString(16)}:${type}:101:root@pam:${tag}`,
+    type,
+    id: "101",
+    user: "root@pam",
+    starttime: at,
+    endtime: at + 4,
+    status: "OK",
+    node: "n1",
+  });
+  // root@pam started it by hand two days ago (before the window), it was shut down inside and protected while off: HA's start isn't "again".
+  const byRoot = task(now - 2 * 86400, "qmstart");
+  const ha = task(now - 600, "qmstart");
+  const logs: string[] = [];
+  assert.deepEqual(await oneGuest(now, [byRoot, ha], new Set([ha.upid]), logs), [["unasked-start", ""]]);
+  assert.ok(logs.includes(byRoot.upid), "the start before the window had its log read");
+  // HA started it two days ago: then it is "again".
+  assert.deepEqual(await oneGuest(now, [byRoot, ha], new Set([byRoot.upid, ha.upid])), [["restarted", ""]]);
+  // root@pam's own move (no mark) isn't HA's, and it doesn't make the next start "again".
+  const move = task(now - 3000, "qmigrate");
+  assert.deepEqual(await oneGuest(now, [byRoot, move, ha], new Set([ha.upid])), [["unasked-start", ""]], "root's own live move isn't listed as HA's");
+  // A log that comes back empty says nothing: the task stays HA's.
+  const empty = task(now - 600, "qmstart", "empty");
+  assert.deepEqual(await oneGuest(now, [{ ...byRoot }, empty], new Set([byRoot.upid])), [["restarted", ""]]);
+});
+
+test("history (round 2): failed asked moves and stops are listed, a failed move's clean-up stop isn't a shutdown, no hand start with a node missing", () => {
+  assert.deepEqual(
+    haEvents([t(100, "n1", "hamigrate", "100", "rocky@pve"), t(102, "n1", "qmigrate", "100", "root@pam", "migration aborted")], GUESTS).map((e) => [e.kind, e.problem]),
+    [
+      ["moved", "migration aborted"],
+      ["asked-move", ""],
+    ],
+  );
+  assert.deepEqual(
+    haEvents([t(100, "n1", "hastop", "100", "rocky@pve"), t(102, "n1", "qmshutdown", "100", "root@pam", "got timeout")], GUESTS).map((e) => [e.kind, e.problem]),
+    [
+      ["stopped", "got timeout"],
+      ["asked-stop", ""],
+    ],
+  );
+  // A failed live move stops its half-started copy on n2 (root@pam, unverified on 9.3.1): not a person's shutdown, and HA's later restart is "again".
+  assert.deepEqual(
+    haEvents(
+      [
+        t(10, "n1", "qmstart", "100", "root@pam"),
+        t(100, "n1", "qmigrate", "100", "root@pam", "migration aborted"),
+        t(110, "n2", "qmstop", "100", "root@pam"),
+        t(5000, "n1", "qmstart", "100", "root@pam"),
+      ],
+      GUESTS,
+      new Set(),
+    ).map((e) => e.kind),
+    ["restarted", "moved", "unasked-start"],
+  );
+  // With a node's list missing, root@pam's unmarked start isn't listed as a person's (it may be a live move's).
+  const hand = t(10, "n2", "qmstart", "100", "root@pam");
+  assert.deepEqual(haEvents([hand], GUESTS, new Set([hand.upid]), true), []);
+  assert.deepEqual(
+    haEvents([hand], GUESTS, new Set([hand.upid])).map((e) => e.kind),
+    ["hand-start"],
+  );
 });
 
 const members = new Set(["n1", "n2", "n3"]);
