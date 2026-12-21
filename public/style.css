@@ -479,7 +479,8 @@ dd.agenthelp code{font-size:12px}
 /* Update terminal */
 .termwrap{display:flex;flex-direction:column;height:100%;background:#07161C}
 .termhelp{margin:0;padding:9px 14px;font-size:14px;background:var(--surface2);color:var(--ink)}
-#termbox{flex:1;min-height:0;padding:8px;overflow:hidden}
+/* Margin, not padding: the terminal sizes its rows to this box's whole height, so padding would cut off its last line. */
+#termbox{flex:1;min-height:0;margin:8px;overflow:hidden}
 /* A console fills its window; the terminal scrolls its own lines, so the window body never shows scroll bars (0.3.10). */
 .wbody:has(>.termwrap),.wbody:has(>.vncwrap){overflow:hidden}
 
