@@ -6,7 +6,7 @@
 import type { Session } from "./auth.js";
 import { HttpError } from "./http-error.js";
 import { missing } from "./ha-entry.js";
-import type { PveClient } from "./pve.js";
+import { type PveClient, PveError } from "./pve.js";
 
 /** Proxmox's pve-configid: a letter, then letters, digits, - and _. */
 export const RULE_NAME = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/;
@@ -60,6 +60,16 @@ export function ruleForm(input: unknown, members: Set<string>, inHa: Set<string>
   return form;
 }
 
+/**
+ * Proxmox's own reason a rule can't be kept (it checks every rule against the others): its message's later lines,
+ * which only hold the rule's guests, nodes and name, nothing secret (lab 2026-12-21).
+ */
+export function refusal(err: unknown): unknown {
+  if (!(err instanceof PveError) || !err.detail.length) return err;
+  const why = err.detail.map((l) => l.replace(/^[a-z_-]+:\s*/, "")).join(" ");
+  return new HttpError(400, `Proxmox won't keep that rule: ${why}.`.replace(/\.\.$/, "."));
+}
+
 export function createHaRules(deps: { pve: PveClient; audit: (event: string, who: string, detail: Record<string, string | number>) => void }) {
   const { pve } = deps;
 
@@ -87,11 +97,15 @@ export function createHaRules(deps: { pve: PveClient; audit: (event: string, who
     if (!adding && !there) throw new HttpError(404, `There's no rule called ${name} any more.`);
     // Proxmox won't change a rule's type: the page only offers that when adding.
     if (!adding && there?.type !== form.type) throw new HttpError(400, "A rule's type can't be changed. Delete it and add a new one.");
-    if (adding) await pve.post<null>("/cluster/ha/rules", session, form);
-    else {
-      // A cleared note is removed, not left as it was.
-      if (!form.comment && there?.comment) form.delete = "comment";
-      await pve.put<null>(`/cluster/ha/rules/${encodeURIComponent(name)}`, session, form);
+    try {
+      if (adding) await pve.post<null>("/cluster/ha/rules", session, form);
+      else {
+        // A cleared note is removed, not left as it was.
+        if (!form.comment && there?.comment) form.delete = "comment";
+        await pve.put<null>(`/cluster/ha/rules/${encodeURIComponent(name)}`, session, form);
+      }
+    } catch (err) {
+      throw refusal(err);
     }
     deps.audit(adding ? "ha-rule-add" : "ha-rule-change", session.username, { rule: name, ...form });
   }

@@ -103,7 +103,7 @@ export class PveClient {
         res.on("end", () => {
           const status = res.statusCode ?? 0;
           if (status < 200 || status >= 300) {
-            reject(new PveError(status, `Proxmox answered ${status} for ${where}`, withFields(res.statusMessage, chunks)));
+            reject(new PveError(status, `Proxmox answered ${status} for ${where}`, withFields(res.statusMessage, chunks), detailLines(chunks)));
             return;
           }
           try {
@@ -219,12 +219,39 @@ export function withFields(reason: string | undefined, chunks: Buffer[]): string
   }
 }
 
+/**
+ * The lines of Proxmox's message after its first, where it says why (an HA rule: "resources: resource 'ct:103' is
+ * already used in another node affinity rule", lab 2026-12-21). Kept apart from `reason` and never logged: they can
+ * quote a value that was sent, so only a caller that knows its values hold nothing secret shows them.
+ */
+export function detailLines(chunks: Buffer[]): string[] {
+  try {
+    const message = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { message?: unknown }).message;
+    if (typeof message !== "string") return [];
+    return message
+      .split("\n")
+      .slice(1)
+      .map((l) =>
+        l
+          .replace(/[\p{Cc}\u2028\u2029]/gu, "")
+          .trim()
+          .slice(0, 300),
+      )
+      .filter(Boolean)
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
 export class PveError extends Error {
   /** `reason` is Proxmox's own explanation, which is worth showing when it refuses an action. */
   constructor(
     readonly status: number,
     message: string,
     readonly reason?: string,
+    /** Proxmox's lines after the first: see detailLines before showing them. */
+    readonly detail: string[] = [],
   ) {
     super(message);
   }

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Session } from "../src/auth.js";
 import { createHa } from "../src/ha.js";
-import { ruleForm } from "../src/ha-rules.js";
+import { refusal, ruleForm } from "../src/ha-rules.js";
+import { detailLines } from "../src/pve.js";
 import { buildStatus, haEvents, lrmState, type RawTask } from "../src/ha-status.js";
 import { type PveClient, PveError } from "../src/pve.js";
 
@@ -310,4 +311,16 @@ test("rules: refused before Proxmox for a bad name, a guest not in HA, a node no
     [{ comment: "x".repeat(4097) }, /4096/],
   ] as const)
     assert.throws(() => ruleForm(rule(over), members, inHa, true), why, JSON.stringify(over));
+});
+
+test("a refused rule says Proxmox's reason, from its message's later lines (lab 2026-12-21)", () => {
+  // The body Proxmox VE 9.3.1 sent for a second node rule on ct:103 (tools_039, 2026-12-21).
+  const body = Buffer.from(JSON.stringify({ data: null, message: "create ha rule failed: 400 Rule 'prt4' is invalid.\nresources: resource 'ct:103' is already used in another node affinity rule\n" }));
+  const lines = detailLines([body]);
+  assert.deepEqual(lines, ["resources: resource 'ct:103' is already used in another node affinity rule"]);
+  const err = refusal(new PveError(500, "x", "create ha rule failed: 400 Rule 'prt4' is invalid.", lines)) as Error;
+  assert.equal(err.message, "Proxmox won't keep that rule: resource 'ct:103' is already used in another node affinity rule.");
+  const plain = new PveError(500, "x", "no detail");
+  assert.equal(refusal(plain), plain, "nothing to add: Proxmox's own reason stands");
+  assert.deepEqual(detailLines([Buffer.from("not json")]), []);
 });
