@@ -115,7 +115,13 @@ export function showTerminal(server, id, title, help, guest = null, typed = null
     xterm.onData((d) => {
       if (socket.readyState === 1) socket.send(`0:${utf8.encode(d).length}:${d}`);
     });
-    const observer = new ResizeObserver(resize);
+    // Refit on the next frame: refitting inside the observer's own call changes the box it watches, and the browser
+    // reports a loop on every step of a window resize (0.3.10).
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(resize);
+    });
     observer.observe($("#termbox"));
     const ping = setInterval(() => (socket.readyState === 1 ? socket.send("2") : clearInterval(ping)), 30000);
     term = { socket, xterm, observer, server, done: isConsole, guest };
