@@ -6,17 +6,31 @@ import { canChangeCluster, KEEP_FREE_CHOICES, writePreferences } from "../prefer
 import { HA_MOVING, runMoveHome, runMoveOff } from "../moves.js";
 import { PveError } from "../pve.js";
 import { haHolds } from "../reboot.js";
-import { optionsForm, RecommendedError } from "../recommended.js";
+import { optionsForm, props, RecommendedError } from "../recommended.js";
 import { NODE_NAME, text } from "../checks.js";
 import type { ActionContext } from "../server.js";
 import type { Action } from "./action.js";
 import { HttpError } from "../http-error.js";
 
-const guestId = (v: unknown) => {
-  const id = Number(v);
+/** Proxmox's four HA shutdown policies; conditional is its default. */
+export const HA_POLICIES = ["conditional", "freeze", "failover", "migrate"];
+
+/** A guest's number, as a number or a string of digits: never true, null, [5] or "0x65" (review 0.3.9 Q). */
+export const guestId = (v: unknown) => {
+  const id = typeof v === "number" ? v : typeof v === "string" && /^\d{1,9}$/.test(v) ? Number(v) : Number.NaN;
   if (!Number.isInteger(id) || id < 1) throw new HttpError(400, "That guest isn't valid.");
   return id;
 };
+
+/**
+ * The /cluster/options form for a new shutdown policy: the other ha= settings kept as they are; Proxmox's default
+ * (conditional) written by leaving it out, and with nothing else left, by deleting ha= as Settings' recommended form does.
+ */
+export function policyForm(ha: Record<string, string>, policy: string): Record<string, string> {
+  const rest = Object.entries(ha).filter(([k]) => k !== "shutdown_policy");
+  const parts = [...rest, ...(policy === "conditional" ? [] : [["shutdown_policy", policy]])].map(([k, v]) => (k ? `${k}=${v}` : String(v)));
+  return parts.length ? { ha: parts.join(",") } : { delete: "ha" };
+}
 
 export function clusterActions(c: ActionContext): Record<string, Action> {
   const { audit, readOptions, pve, jobs, updates } = c;
@@ -39,6 +53,12 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
     const other = c.clusterChanging();
     if (other) throw new HttpError(409, `${other} Wait for that to finish.`);
   };
+  /** A run or move of BossMox's own plans where guests go; HA changing under it would undo that (R5, review 0.3.9 R). */
+  const notWhileMoving = () => {
+    const moving = c.jobs.busy();
+    if (moving) throw new HttpError(409, `${moving} Wait for that to finish.`);
+  };
+
   /** And those three don't start under a channel switch (review 0.3.4 G H6). */
   const notWhileSwitching = () => {
     if (switching) throw new HttpError(409, "BossMox is switching a node's update channel. Wait for that to finish.");
@@ -48,17 +68,80 @@ export function clusterActions(c: ActionContext): Record<string, Action> {
   return {
     "ha-protect": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       await c.ha.protect(who, guestId(body.id));
       return null;
     },
     "ha-unprotect": async (_name, who, body) => {
       notWhileNodesChange();
+      notWhileMoving();
       await c.ha.unprotect(who, guestId(body.id));
       return null;
     },
     "ha-recover": async (_name, who, body) => {
       notWhileNodesChange();
       await c.ha.recover(who, guestId(body.id), text(body.lock, 32));
+      return null;
+    },
+    // The High availability app and the guest's HA panel (ADR 0057).
+    "ha-pause": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      if (typeof body.on !== "boolean") throw new HttpError(400, "That request isn't valid.");
+      await c.ha.pause(who, guestId(body.id), body.on);
+      return null;
+    },
+    "ha-settings": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : null;
+      if (!values) throw new HttpError(400, "That request isn't valid.");
+      await c.ha.settings(who, guestId(body.id), values);
+      return null;
+    },
+    "ha-move": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      const id = guestId(body.id);
+      // A relocate shuts the guest down: bound to the guest the dialog was drawn for, like guest-power.
+      if (body.confirm !== String(id)) throw new HttpError(400, "That wasn't confirmed.");
+      const target = text(body.node, 64);
+      if (!NODE_NAME.test(target)) throw new HttpError(400, "Pick one of the cluster's nodes.");
+      if (body.how !== "migrate" && body.how !== "relocate") throw new HttpError(400, "That request isn't valid.");
+      await c.ha.move(who, id, target, body.how);
+      return null;
+    },
+    "ha-protect-many": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(guestId))] : [];
+      if (!ids.length || ids.length > 100) throw new HttpError(400, "Pick between 1 and 100 guests.");
+      return await c.ha.protectMany(who, ids);
+    },
+    "ha-rule-save": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      await c.haRules.save(who, body.rule, body.adding === true);
+      return null;
+    },
+    "ha-rule-delete": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      await c.haRules.remove(who, text(body.rule, 64), text(body.confirm, 64));
+      return null;
+    },
+    // What HA does with a node's guests when the node shuts down: all four of Proxmox's choices.
+    "ha-policy": async (_name, who, body) => {
+      notWhileNodesChange();
+      notWhileMoving();
+      const policy = text(body.policy, 16);
+      if (!HA_POLICIES.includes(policy)) throw new HttpError(400, "Pick one of the choices shown.");
+      const options = await pve.get<Record<string, unknown>>("/cluster/options", who.ticket);
+      const ha = props(options.ha);
+      if ((ha.shutdown_policy ?? "conditional") === policy) throw new HttpError(400, "Nothing changed.");
+      await pve.put<null>("/cluster/options", who, policyForm(ha, policy));
+      audit("cluster-option", who.username, "settings", { "ha-shutdown": policy });
+      c.bumpEpoch();
       return null;
     },
     "alerts-save": async (_name, who, body) => {

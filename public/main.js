@@ -16,6 +16,7 @@ import "./apps/storage/storage.js";
 import "./apps/network/network.js";
 import "./apps/tasks/tasks.js";
 import "./apps/backups/backups.js";
+import "./apps/ha/ha.js";
 import "./apps/health/health.js";
 import "./apps/settings/settings.js";
 import "./apps/help/help.js";
@@ -32,7 +33,7 @@ try {
 } catch {
   /* use the default */
 }
-drawIcons(["vms", "create", "monitor", "storage", "network", "tasklog", "backups", "health", "settings", "help", "terminal", "console"]);
+drawIcons(["vms", "create", "monitor", "storage", "network", "tasklog", "backups", "ha", "health", "settings", "help", "terminal", "console"]);
 setLook(q.get("look") || saved || "daylight");
 tick();
 setInterval(tick, 20000);

@@ -1,4 +1,5 @@
 /* VMs and Containers: the Settings tab. */
+import { haRestartNote } from "../../features/ha.js";
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { post, signal } from "../../core/api.js";
@@ -174,6 +175,9 @@ const WAIT_WORDS = {
   nameserver: "DNS servers",
   searchdomain: "Search domain",
   bios: "Starts with",
+  // Added on a running VM, they wait for the next start too (0.3.9 lab: "A hardware change" said nothing).
+  tpmstate0: "A TPM",
+  efidisk0: "An EFI disk",
 };
 
 const pickOne = (id, choices, now) => {
@@ -353,7 +357,7 @@ export function waitingWords(v) {
   const said = [
     ...new Set(list.map((w) => (w.key === "memory" ? `Memory, ${Number(w.next) / 1024} GB` : w.key === "cores" ? `Processor cores, ${w.next}` : (WAIT_WORDS[w.key] ?? "A hardware change")))),
   ];
-  return `<div class="advice"><div><b>Waiting for a restart</b>${esc(said.join(". "))}. ${v.running ? "These apply the next time it's shut down and started." : "These apply when it next starts."}</div></div>`;
+  return `<div class="advice"><div><b>Waiting for a restart</b>${esc(said.join(". "))}. ${v.running ? "These apply the next time it's shut down and started." : "These apply when it next starts."}${v.running ? haRestartNote(v) : ""}</div></div>`;
 }
 
 function drawWaiting(v) {

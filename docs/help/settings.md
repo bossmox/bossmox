@@ -21,7 +21,7 @@ The first three show on clusters with two or more nodes.
 
 - **Tie-breaker vote**: for a cluster with an even number of nodes, a small machine outside the cluster gives the deciding vote, so the cluster keeps its majority with one node down.
 - **Backup network for the heartbeat**: offered when every node has a second network on its own port.
-- **Guests HA keeps running**: each protected guest, its node and HA's state, with **Stop protecting**.
+- **Guests HA keeps running**: how many guests HA protects, with a button that opens the **High availability** app, where each one is listed with its buttons.
 
 **Supporting BossMox.** A link to sponsor the project on GitHub.
 

@@ -1,4 +1,5 @@
 /* VMs and Containers: the list. */
+import { haBadge } from "../../features/ha.js";
 import { helpAppLink } from "../../features/help-link.js";
 import { $, esc } from "../../core/dom.js";
 import { loadAddress, renderDetail } from "./detail.js";
@@ -84,9 +85,9 @@ export function renderList() {
         .map((v) =>
           my.picking
             ? `<button class="row guest pickrow ${picked.has(v.id) && !v.template ? "picked" : ""}" ${v.template ? 'disabled title="Templates are left out"' : `data-pickone="${v.id}"`} aria-pressed="${picked.has(v.id)}">
-      <span class="tick" aria-hidden="true"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`
+      <span class="tick" aria-hidden="true"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}${v.ha ? ` ${haBadge(v.ha)}` : ""}</small></button>`
             : `<button class="row guest ${v.id === my.sel ? "on" : ""}" data-pick="${v.id}">
-      <span class="dot ${dotClass(v)}"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}</small></button>`,
+      <span class="dot ${dotClass(v)}"></span><b>${esc(v.name)}</b>${typeIcon(v)}<small>${esc(stateWord(v))}${v.ha ? ` ${haBadge(v.ha)}` : ""}</small></button>`,
         )
         .join("")
     : `<p class="empty">No ${what} match${my.vmNode ? ` on ${esc(my.vmNode)}` : ""}. Try a different word or filter.</p>`;

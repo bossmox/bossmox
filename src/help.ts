@@ -20,7 +20,7 @@ export const HELP_TOPICS: readonly { id: string; title: string; keys: readonly s
     keys: ["several-at-once", "pause-and-hibernate", "advanced-settings", "usb-and-pci-devices", "guest-agent", "cloud-init", "boot-order", "vm-hardware", "replication"],
   },
   { id: "moves", title: "Moving VMs and containers", keys: ["moving-a-guest", "move-network", "move-a-disk"] },
-  { id: "ha", title: "High availability (HA)", keys: ["ha-basics", "ha-and-restarts", "ha-rules"] },
+  { id: "ha", title: "High availability (HA)", keys: ["ha-basics", "ha-turning-off", "ha-and-restarts", "ha-rules"] },
   { id: "shutdown", title: "Shut down everything", keys: ["shut-down-everything", "start-them-again"] },
   { id: "nodes", title: "Nodes in the cluster", keys: ["add-a-node", "remove-a-node"] },
   { id: "health", title: "Health check and Settings", keys: ["health-check", "settings"] },

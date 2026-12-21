@@ -10,23 +10,24 @@ import { onClick } from "../../core/events.js";
 import { my } from "./state.js";
 
 import { emit } from "../../core/bus.js";
-import { HA_WORDS } from "../../features/forms.js";
+import { haBadge, haButtons, haExplain, haNotice } from "../../features/ha.js";
+import { helpAppLink } from "../../features/help-link.js";
 
+/**
+ * The guest's High availability section (ADR 0057): a switch to turn HA on, and once it's on, what HA does for it and
+ * the buttons to turn it off properly, pause HA, move it, change its limits or stop protecting it.
+ */
 export function haRow(v) {
-  const on = Boolean(v.ha);
-  const words = on ? (HA_WORDS[v.ha] ?? `HA state: ${v.ha}`) : "Off. Turn it on and HA starts it on another node if this one fails.";
-  return `<div class="setrow harow"><div class="hctext"><b>Keep this guest running</b><small>${esc(words)}</small></div>
-    <button class="sw" role="switch" aria-checked="${on}" aria-label="Keep ${esc(v.name)} running" data-haswitch="${v.id}"><i></i></button></div>`;
+  if (!v.ha)
+    return `<div class="setrow harow"><div class="hctext"><b>Keep this guest running</b><small>Off. Turn it on and HA starts it on another node if this one fails.</small></div>
+    <button class="sw" role="switch" aria-checked="false" aria-label="Keep ${esc(v.name)} running" data-haswitch="${v.id}"><i></i></button></div>`;
+  return `<div class="hapanel"><div class="hahead"><b>High availability</b>${haBadge(v.ha)}<button class="linkbtn" data-open="ha">Open High availability</button>${helpAppLink("ha-turning-off", "Turning it off")}</div>
+    <small>${esc(haExplain(v))}</small><div id="hanotice" data-forguest="${v.id}">${haNotice(v)}</div><div class="actions">${haButtons(v)}</div></div>`;
 }
 
 export async function askHa(id) {
   const v = cluster()?.vms.find((x) => x.id === id);
-  if (!v) return;
-  if (v.ha) {
-    return confirmAction(`Stop protecting ${v.name}?`, `HA won't restart ${v.name} on another node any more if ${v.node} fails. It keeps running where it is.`, "Stop protecting", () =>
-      runAction("ha-unprotect", v.node, `Stop protecting ${v.name}`, { id }, () => refresh()),
-    );
-  }
+  if (!v || v.ha) return;
   dialog(`<h3>Checking ${esc(v.name)}</h3><p>Seeing whether HA can look after it.</p>`);
   let c;
   try {
@@ -44,7 +45,12 @@ export async function askHa(id) {
   const fencing = c.firstTime
     ? `<div class="advice hafence"><div><b>This turns on fencing for the whole cluster</b>From now on, a node that loses touch with the others for about a minute restarts itself, and HA starts its protected guests on another node. That's right when a node has really failed. It's wrong when the node was fine and only its heartbeat network was busy or had a hiccup: then guests that were running fine get restarted.${c.warnings.map((w) => `<span class="haline ${c.safe ? "ok" : ""}">${esc(w)}</span>`).join("")}</div></div>`
     : "";
-  setPending(() => runAction("ha-protect", c.node, `Protecting ${c.name}`, { id }, () => refresh()));
+  setPending(() =>
+    runAction("ha-protect", c.node, `Protecting ${c.name}`, { id }, () => {
+      refresh();
+      emit("ha-changed");
+    }),
+  );
   dialog(`<h3>Keep ${esc(c.name)} running?</h3>
     <p>If ${esc(c.node)} fails, HA starts ${esc(c.name)} on another node.${c.running ? "" : ` It's off now, so HA starts it as soon as it's protected.`}</p>
     ${fencing}

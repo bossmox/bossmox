@@ -6,7 +6,7 @@ import type { Session } from "./auth.js";
 import type { NetCheck } from "./cluster-net.js";
 import { HttpError } from "./http-error.js";
 import type { RawConfig, RawResource } from "./model.js";
-import type { PveClient } from "./pve.js";
+import { type PveClient, PveError } from "./pve.js";
 import type { HeartbeatState } from "./redundancy.js";
 import { tieBreakerVotes, type RawTask } from "./server-detail.js";
 
@@ -146,12 +146,16 @@ export function createHa(deps: HaDeps) {
     problems.push(...diskProblems(type, config, shared, node));
     // Where it could go, once its disks are fine: a disk problem would only be said twice.
     if (!problems.length) {
-      const why = await deps.cantMove(t, node, id).catch((err: Error) => `BossMox couldn't check where it could go: ${err.message}`);
+      const why = await deps.cantMove(t, node, id).catch((err: unknown) => {
+        // A sign-in that ran out signs out; anything else in plain words, never a connection error's address.
+        if (err instanceof PveError && err.status === 401) throw err;
+        return err instanceof HttpError ? `BossMox couldn't check where it could go: ${err.message}` : "BossMox couldn't check where it could go.";
+      });
       if (why) problems.push({ text: why });
     }
     const firstTime = !resources.some((x) => /^(vm|ct):/.test(x.sid ?? ""));
     const { lines, safe } = firstTime ? fencingWarnings(await deps.heartbeat(session).catch(() => null), await deps.netCheck(t).catch(() => null)) : { lines: [], safe: true };
-    return { id, type, name: r.name ?? `VM ${id}`, node, running: r.status === "running", state: r.hastate ?? null, problems, firstTime, warnings: lines, safe };
+    return { id, type, name: r.name ?? `VM ${id}`, node, running: r.status === "running" || r.status === "paused", state: r.hastate ?? null, problems, firstTime, warnings: lines, safe };
   }
 
   async function protect(session: Session, id: number) {
@@ -258,6 +262,120 @@ export function createHa(deps: HaDeps) {
     deps.audit("ha-recover", session.username, { guest: id, type, unlocked: config.lock ? String(config.lock) : "" });
   }
 
+  /** The guest's HA entry as Proxmox has it now; refused for a guest that isn't in HA. */
+  async function entry(session: Session, id: number) {
+    const { r, type, node } = await guest(session.ticket, id);
+    const name = r.name ?? String(id);
+    if (!r.hastate) throw new HttpError(400, `${name} isn't protected by HA.`);
+    const sid = sidOf(type, id);
+    const conf = await pve.get<Record<string, unknown>>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session.ticket);
+    return { r, type, node, name, sid, conf };
+  }
+
+  /**
+   * Pause HA (state ignored): HA leaves the guest alone until it's resumed, so it can be shut down any way, even from
+   * inside, and stay off (lab 2026-12-21). Resume puts it back as it is now: started if running, stopped if off, so
+   * resuming never starts a guest someone switched off on purpose (ADR 0057).
+   */
+  async function pause(session: Session, id: number, on: boolean) {
+    const { node, type, sid, name, conf } = await entry(session, id);
+    if (on) {
+      if (conf.state === "ignored") throw new HttpError(400, `HA is already paused for ${name}.`);
+      await pve.put<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session, { state: "ignored" });
+      deps.audit("ha-pause", session.username, { guest: id });
+      return;
+    }
+    if (conf.state !== "ignored") throw new HttpError(400, `HA isn't paused for ${name}.`);
+    // The guest's own status, not the cluster's list, which lags by seconds: shut down just now must stay off. A VM
+    // paused in memory is still on (review 0.3.9 H).
+    const live = await pve.get<{ status?: string }>(`/nodes/${encodeURIComponent(node)}/${type}/${id}/status/current`, session.ticket);
+    const state = live.status === "running" || live.status === "paused" ? "started" : "stopped";
+    await pve.put<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session, { state });
+    deps.audit("ha-resume", session.username, { guest: id, state });
+  }
+
+  /** How many times HA restarts or moves a guest that fails to start, its notes, and (Proxmox 9) failback and rebalancing. */
+  async function settings(session: Session, id: number, values: Record<string, unknown>) {
+    const { sid, name, conf } = await entry(session, id);
+    const form: Record<string, string> = {};
+    const remove: string[] = [];
+    const count = (v: unknown, label: string) => {
+      const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,3}$/.test(v) ? Number(v) : Number.NaN;
+      if (!Number.isInteger(n) || n < 0 || n > 100) throw new HttpError(400, `${label} is a whole number from 0 to 100.`);
+      return String(n);
+    };
+    if (values.maxRestart !== undefined) form.max_restart = count(values.maxRestart, "Restarts on the same node");
+    if (values.maxRelocate !== undefined) form.max_relocate = count(values.maxRelocate, "Moves to another node");
+    if (values.comment !== undefined) {
+      if (typeof values.comment !== "string") throw new HttpError(400, "That request isn't valid.");
+      const c = values.comment.trim();
+      if (c.length > 4096 || /[\p{Cc}\u2028\u2029]/u.test(c)) throw new HttpError(400, "Notes can be plain text up to 4096 characters.");
+      if (c) form.comment = c;
+      else if (conf.comment !== undefined) remove.push("comment");
+    }
+    // Asked of Proxmox 9 only: a version without the setting would refuse it (the status lists what it has).
+    const current = (await pve.get<Record<string, unknown>[]>("/cluster/ha/status/current", session.ticket)).find((x) => x.sid === sid) ?? {};
+    for (const [key, field] of [
+      ["failback", "failback"],
+      ["autoRebalance", "auto-rebalance"],
+    ] as const) {
+      if (values[key] === undefined) continue;
+      if (typeof values[key] !== "boolean") throw new HttpError(400, "That request isn't valid.");
+      if (current[field] === undefined) throw new HttpError(400, "This version of Proxmox doesn't have that setting.");
+      form[field] = values[key] ? "1" : "0";
+    }
+    if (remove.length) form.delete = remove.join(",");
+    if (!Object.keys(form).length) throw new HttpError(400, "Nothing changed.");
+    await pve.put<null>(`/cluster/ha/resources/${encodeURIComponent(sid)}`, session, form);
+    deps.audit("ha-settings", session.username, { guest: id, name, ...form });
+  }
+
+  /** Move through HA: migrate (live for a VM) or relocate (stopped here, started there). */
+  async function move(session: Session, id: number, target: string, how: "migrate" | "relocate") {
+    const { node, sid, name } = await entry(session, id);
+    if (target === node) throw new HttpError(400, `${name} is already on ${target}.`);
+    const nodes = await pve.get<RawResource[]>("/cluster/resources?type=node", session.ticket);
+    const to = nodes.find((n) => n.node === target);
+    if (!to) throw new HttpError(400, "Pick one of the cluster's nodes.");
+    if (to.status !== "online") throw new HttpError(409, `${target} is offline.`);
+    await pve.post<unknown>(`/cluster/ha/resources/${encodeURIComponent(sid)}/${how}`, session, { node: target });
+    deps.audit("ha-move", session.username, { guest: id, to: target, how });
+  }
+
+  /** Protect several, each with the same checks as one; what was refused is said per guest, and the rest still go ahead. */
+  async function protectMany(session: Session, ids: number[]) {
+    const done: string[] = [];
+    const refused: { name: string; why: string }[] = [];
+    for (const id of ids) {
+      let name = `Guest ${id}`;
+      try {
+        const c = await check(session, id);
+        name = c.name;
+        if (c.state) refused.push({ name, why: "It's already protected." });
+        else if (c.problems.length) refused.push({ name, why: (c.problems[0] as HaProblem).text });
+        else {
+          await pve.post<null>("/cluster/ha/resources", session, { sid: sidOf(c.type, id), state: "started" });
+          deps.audit("ha-protect", session.username, { guest: id });
+          done.push(name);
+        }
+      } catch (err) {
+        // A sign-in that ran out ends the run and signs out, as everywhere else; other errors in plain words only,
+        // never a connection error's address (review 0.3.9 I).
+        if (err instanceof PveError && err.status === 401) throw err;
+        const why =
+          err instanceof HttpError
+            ? err.message
+            : err instanceof PveError && err.status === 403
+              ? "Your Proxmox account doesn't have permission to do that."
+              : err instanceof PveError && err.reason
+                ? `Proxmox refused it: ${err.reason.slice(0, 200)}`
+                : "BossMox couldn't reach Proxmox to check it.";
+        refused.push({ name, why });
+      }
+    }
+    return { done, refused };
+  }
+
   /** The protected guests with HA's state each, for Settings. */
   async function list(ticket: string) {
     const all = await pve.get<RawResource[]>("/cluster/resources?type=vm", ticket);
@@ -267,5 +385,5 @@ export function createHa(deps: HaDeps) {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  return { check, protect, unprotect, recover, list };
+  return { check, protect, unprotect, recover, list, pause, settings, move, protectMany };
 }
