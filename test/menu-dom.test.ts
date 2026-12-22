@@ -207,6 +207,9 @@ beforeEach(() => {
   labels = ["Restart", "Pause", "Force off"];
   popRect = { left: 700, right: 890 };
   delete windows.attrs.inert;
+  windows.overflowX = "visible";
+  pane.rect = { left: 300, right: 1000 };
+  pane.clientWidth = 683;
   doc.activeElement = body;
   draw();
   fire("mousedown", outside); // forgets the button that last had the keyboard
@@ -342,6 +345,58 @@ test("a dialog over the page keeps the menu shut at the next refresh", () => {
 test("H: sign-out closes the open menu", async () => {
   press(btn());
   await bus.emit("signed-out");
+  assert.equal(isOpen(), false);
+  assert.equal(btn().getAttribute("aria-expanded"), "false");
+});
+
+test("round 2: a menu doesn't flip if it would then be cut on the left, and every clipping box around it counts", () => {
+  popRect = { left: 590, right: 990 }; // past the right edge; flipped from the button (880) it would start at 480
+  pane.rect = { left: 500, right: 1000 };
+  pane.clientWidth = 483;
+  draw();
+  press(btn());
+  assert.equal(pop().classList.contains("left"), false, "fits neither way: stays rightward");
+  menu.closeMenu();
+  pane.rect = { left: 300, right: 1000 };
+  pane.clientWidth = 683;
+  windows.overflowX = "hidden";
+  windows.rect = { left: 0, right: 960 };
+  windows.clientWidth = 960;
+  popRect = { left: 760, right: 958 }; // inside the pane, past the outer window's edge
+  draw();
+  press(btn());
+  assert.equal(pop().classList.contains("left"), true, "the outer box clips it too");
+  windows.overflowX = "visible";
+});
+
+test("round 2: focus the menu gives back never scrolls the pane, and a press on its padding keeps the keyboard", () => {
+  press(btn());
+  redraw();
+  assert.deepEqual(entryEl("Restart").focusOpts, { preventScroll: true }, "the entry put back after a refresh");
+  assert.equal(fire("mousedown", pop()).defaultPrevented, true, "the padding");
+  key("Escape");
+  assert.deepEqual(btn().focusOpts, { preventScroll: true }, "the button after Esc");
+});
+
+test("round 2: a button that went away, or sits behind a dialog, doesn't get the keyboard back later", () => {
+  btn().focus();
+  const keep = labels;
+  pane.children = [];
+  doc.activeElement = body;
+  menu.keepMenus(); // Power is gone (the VM stopped)
+  labels = keep;
+  redraw(); // Power is back (HA started it): the person has moved on
+  assert.equal(doc.activeElement, body);
+  btn().focus();
+  windows.setAttribute("inert", "");
+  redraw();
+  assert.equal(doc.activeElement, body, "a dialog is over the page");
+});
+
+test("round 2: a dialog over a page that didn't redraw the menu still leaves it closed, not drawn open", () => {
+  press(btn());
+  windows.setAttribute("inert", "");
+  menu.keepMenus(); // no redraw: the same elements
   assert.equal(isOpen(), false);
   assert.equal(btn().getAttribute("aria-expanded"), "false");
 });

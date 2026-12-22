@@ -14,7 +14,7 @@ A running VM's page had up to 12 buttons in one row (Console, SPICE viewer, Shut
 - **A greyed entry says why under its label** (Boot menu while the VM is on or hibernated), and stays reachable by keyboard with no key, so it does nothing. A disabled button shows no tooltip, which is why the old row wrapped Boot menu in a span with a title.
 - **Redraws keep the menu open.** The VM page redraws on every refresh; `menu.js` remembers the open menu and the entry with focus, and `keepMenus()` puts them back after the redraw: the entry is found again by its name, never its position, and if it is gone the menu closes with focus on its button. Menu ids carry the guest's id, so the memory never follows the person to another guest. A menu's button gets the keyboard back after a redraw (without scrolling the pane), and a dialog over the page keeps the menu shut. Sign-out closes it.
 
-The design was checked first against the standing rules (`50_AI_ASSISTANT/knowledge/coding/` in the Brain, S1–S14 and B1–B16); the first release built that way (`PLAN_0.3.11.md`, row 1).
+The design was checked first against the standing rules (`50_AI_ASSISTANT/knowledge/coding/` in the Brain, S1–S14 and B1–B15; B16 came from this release's own review); the first release built that way (`PLAN_0.3.11.md`, row 1).
 
 ## Consequences
 

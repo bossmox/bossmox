@@ -42,7 +42,7 @@ export const divider = `<hr role="separator">`;
 /**
  * Whether a menu opens leftward (review 0.3.11 A): when its right edge would pass the edge of the box that clips it, and
  * opened leftward from its button's right edge it would still clear that box's left edge. If it fits neither way it
- * stays as it is and its max-width does the rest.
+ * opens rightward, and the box it overflows scrolls.
  */
 export const opensLeft = (pop, anchorRight, clip) => pop.right > clip.right - 8 && anchorRight - (pop.right - pop.left) >= clip.left + 8;
 
@@ -96,7 +96,8 @@ function show(id, was) {
   const list = items(p.pop);
   const at = refocus(list.map(labelOf), was);
   open = { id, focus: was };
-  if (at >= 0) list[at].focus();
+  // preventScroll on every focus the menu gives: a refresh must never scroll the pane while someone reads it.
+  if (at >= 0) list[at].focus({ preventScroll: true });
   else if (was != null) closeMenu(true);
 }
 
@@ -108,7 +109,7 @@ export function closeMenu(back = false) {
   if (!p) return;
   p.pop.hidden = true;
   p.button.setAttribute("aria-expanded", "false");
-  if (back) p.button.focus();
+  if (back) p.button.focus({ preventScroll: true });
 }
 
 /** After a page redraws: the open menu is open again with the same entry focused, or its button has the keyboard again. */
@@ -117,7 +118,7 @@ export function keepMenus() {
     const p = parts(open.id);
     // A dialog that opened over the page (it makes the page inert) has the person now: the menu stays shut.
     if (p && !p.button.closest("[inert]")) show(open.id, open.focus);
-    else open = null;
+    else closeMenu();
   } else if (onButton && document.activeElement === document.body) {
     const p = parts(onButton);
     // preventScroll: giving the keyboard back must not scroll the pane to the top while someone reads it.

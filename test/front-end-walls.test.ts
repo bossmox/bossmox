@@ -100,11 +100,22 @@ test("each button key is claimed by exactly one module", () => {
       if (keys.length && !keys.some((k) => owner.has(k))) dead.push(`${f}: ${tag[0].slice(0, 90)}`);
     }
   // Menu entries (core/menu.js entry()) carry their keys as { key: value } (0.3.11 review L).
-  for (const f of files)
-    for (const call of (source.get(f) ?? "").matchAll(/\bentry\([^,]+,\s*\{([^}]*)\}/g)) {
-      const keys = [...(call[1] ?? "").matchAll(/(?:^|,)\s*([a-z0-9]+)\s*:/g)].map((m) => m[1] ?? "");
-      if (keys.length && !keys.some((k) => owner.has(k))) dead.push(`${f}: ${call[0].slice(0, 90)}`);
+  // Every call must be readable here (a plain label, then an object literal, keys written out), or the check says so
+  // instead of passing it by.
+  for (const f of files) {
+    const src = source.get(f) ?? "";
+    const calls = (src.match(/\bentry\(/g) ?? []).length - (src.match(/\bexport function entry\(/g) ?? []).length;
+    let read = 0;
+    for (const call of src.matchAll(/\bentry\("[^"]*",\s*\{([^}]*)\}/g)) {
+      read++;
+      for (const part of (call[1] ?? "").split(",").filter((x) => x.trim())) {
+        const k = /^\s*([a-z0-9]+)\s*:/.exec(part)?.[1];
+        if (!k) dead.push(`${f}: can't read the key in ${call[0].slice(0, 90)}`);
+        else if (!owner.has(k)) dead.push(`${f}: ${call[0].slice(0, 90)}`);
+      }
     }
+    if (read !== calls) dead.push(`${f}: ${calls - read} entry() call(s) the check can't read`);
+  }
   assert.deepEqual(dead, []);
 });
 
