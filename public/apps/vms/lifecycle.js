@@ -15,7 +15,10 @@ import { guestBody } from "../../features/forms.js";
 export async function askGuestDelete(id) {
   const v = cluster()?.vms.find((g) => g.id === id);
   if (!v) return;
-  if (v.running) return dialog(`<h3>Shut ${esc(v.name)} down first</h3><p>A running guest can't be deleted. Shut it down from its Overview, then delete it.</p>${closeRow}`);
+  if (v.running)
+    return dialog(
+      `<h3>Shut ${esc(v.name)} down first</h3><p>A running guest can't be deleted. ${v.paused ? "Resume it and shut it down (or choose Power, then Force off) at the top of its page" : "Shut it down with Shut down at the top of its page"}, then delete it.</p>${closeRow}`,
+    );
   const clones = (cluster()?.vms ?? []).filter((x) => x.id !== v.id && (x.refs ?? []).some((r) => r.includes(`base-${v.id}-disk-`))).map((x) => x.name);
   if (clones.length) {
     return dialog(

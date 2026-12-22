@@ -19,6 +19,7 @@ import { confirmAction } from "../../core/dialog.js";
 import { runAction } from "../../core/tasks.js";
 import { my } from "./state.js";
 import { guestBody } from "../../features/forms.js";
+import { closeMenu, divider, entry, keepMenus, menu } from "../../core/menu.js";
 
 export function renderDetail() {
   const box = $("#vmdetail");
@@ -26,24 +27,18 @@ export function renderDetail() {
   const v = selected();
   if (!v) {
     box.innerHTML = `<p class="empty">${cluster()?.vms.length ? "Pick a VM or container to see its details." : "There are no VMs or containers yet."}</p>`;
+    closeMenu();
     return;
   }
   box.innerHTML = `
     <div class="head"><div><h2>${esc(v.name)}</h2>
       <div class="state">${typeIcon(v, false)}${guestTypeWord(v)}</div>
       <div class="state"><span class="dot ${dotClass(v)}"></span>${esc(stateWord(v))}${haBadge(v.ha)}</div></div>
-      <div class="actions">${
-        v.template
-          ? `<button class="btn primary" data-clone="${v.id}">New from template</button>`
-          : v.paused
-            ? `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${v.id}">Console</button><button class="btn" data-power="stop">Force off</button>`
-            : v.running
-              ? `<button class="btn" data-console="${v.id}">Console</button>${v.type === "qemu" && spiceDisplay(v) ? `<button class="btn" data-spice="${v.id}">SPICE viewer</button>` : ""}<button class="btn" data-power="shutdown">Shut down</button><button class="btn" data-power="reboot">Restart</button>${v.type === "qemu" ? `<button class="btn" data-power="suspend">Pause</button><button class="btn" data-power="hibernate">Hibernate</button>` : ""}<button class="btn" data-power="stop">Force off</button>`
-              : `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>`
-      }${v.template ? "" : `<button class="btn" data-clone="${v.id}">Clone</button>`}${(cluster()?.nodes.length ?? 0) > 1 && !v.template ? `<button class="btn" data-move="${v.id}">Move</button>` : ""}${v.type === "qemu" && !v.template ? `<span ${v.running ? 'title="The machine has to be powered off to access this menu"' : v.hibernated ? 'title="Starting a hibernated VM resumes it, so there is no menu: Force off first"' : ""}><button class="btn" ${v.running || v.hibernated ? "disabled" : `data-bootmenu="${v.id}"`}>Boot menu</button></span>` : ""}${v.template ? "" : `<button class="btn" data-maketemplate="${v.id}">Make template</button>`}<button class="btn" data-guestdelete="${v.id}">Delete</button></div></div>
+      <div class="actions">${headActions(v)}</div></div>
     <div id="vmwaiting">${waitingWords(v)}</div>
     <div class="tabs" role="tablist">${[["overview", "Overview"], ["hardware", "Hardware"], ...(v.template ? [] : [["snapshots", "Snapshots"]]), ["settings", "Settings"]].map(([k, l]) => `<button role="tab" aria-selected="${my.tab === k}" class="${my.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
     <div class="tabpane">${TAB[my.tab](v)}</div>`;
+  keepMenus();
   if (my.tab === "snapshots") checkSnapshots(v);
   if (my.tab === "overview" && v.running) loadAddress(v);
   if (my.tab === "overview") loadUsage();
@@ -55,6 +50,46 @@ export function renderDetail() {
     loadAdvanced(v.type);
     loadWaiting(v);
   }
+}
+
+/**
+ * The header's buttons (0.3.11): at most four, the rest in menus. Every entry is the button it was before, with the same
+ * data-<key>, so it runs the same code and the server's checks are unchanged.
+ */
+export function headActions(v, nodes = cluster()?.nodes.length ?? 0) {
+  const id = v.id;
+  const vm = v.type === "qemu";
+  // A menu's id carries the guest's, so the memory of an open menu never follows the person to another guest.
+  const m = (name) => `${name}-${id}`;
+  const consoleBtn =
+    vm && !v.paused && spiceDisplay(v)
+      ? menu(m("vmconsole"), "Console", [entry("Console", { console: id }), entry("SPICE viewer", { spice: id })])
+      : `<button class="btn" data-console="${id}">Console</button>`;
+  const forceOff = entry("Force off", { power: "stop" }, { danger: true });
+  const more = [];
+  if (!v.template) more.push(entry("Clone", { clone: id }));
+  if (nodes > 1 && !v.template) more.push(entry("Move", { move: id }));
+  if (vm && !v.template)
+    more.push(
+      v.running
+        ? entry("Boot menu", {}, { why: "The machine has to be powered off to access this menu." })
+        : v.hibernated
+          ? entry("Boot menu", {}, { why: "Starting a hibernated VM resumes it, so there is no menu. Resume it and shut it down first." })
+          : entry("Boot menu", { bootmenu: id }),
+    );
+  if (!v.template) more.push(entry("Make template", { maketemplate: id }));
+  more.push(...(more.length ? [divider] : []), entry("Delete", { guestdelete: id }, { danger: true }));
+  const moreMenu = menu(m("vmmore"), "More", more);
+  if (v.template) return `<button class="btn primary" data-clone="${id}">New from template</button>${moreMenu}`;
+  if (v.paused) return `<button class="btn primary" data-power="resume">Resume</button><button class="btn" data-console="${id}">Console</button>${menu(m("vmpower"), "Power", [forceOff])}${moreMenu}`;
+  if (v.running)
+    return (
+      consoleBtn +
+      `<button class="btn" data-power="shutdown">Shut down</button>` +
+      menu(m("vmpower"), "Power", [entry("Restart", { power: "reboot" }), ...(vm ? [entry("Pause", { power: "suspend" }), entry("Hibernate", { power: "hibernate" })] : []), divider, forceOff]) +
+      moreMenu
+    );
+  return `<button class="btn primary" data-power="start">${v.hibernated ? "Resume" : "Start"}</button>${moreMenu}`;
 }
 
 const TAB = {
@@ -165,7 +200,7 @@ export const bootWords = (v, slot) => {
 function bootSection(v, lock) {
   const b = v.bootOrder;
   const list = b.order === null ? "Proxmox's old default: the first disk, then a disc, then the network" : b.order.length ? b.order.map((s) => bootWords(v, s)).join(", then ") : "Nothing is ticked";
-  return `<div class="hwhead"><h3>Starts from ${helpAppLink("boot-order")}</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, use Boot menu.</small></div></div>`;
+  return `<div class="hwhead"><h3>Starts from ${helpAppLink("boot-order")}</h3>${lock ? `<button class="btn" data-bootedit="1">Change the order</button>` : ""}</div><div class="snap"><div>${esc(list)}<small>Tried in this order each time ${esc(v.name)} starts. To start from something else just once, choose More, then Boot menu.</small></div></div>`;
 }
 
 /* Cloud-init (0.3.7): what the VM's cloud-init drive hands the system inside on its next start. */

@@ -14,7 +14,7 @@ While a guest moves, BossMox shows the percent done, each disk's and the memory'
 
 ## How to use it
 
-**One guest:** open it in Virtual Machines and press **Move**. Pick the node under **Move to** and press the Move button. The list holds the nodes Proxmox itself says can take the guest.
+**One guest:** open it in Virtual Machines and choose **More**, then **Move**. Pick the node under **Move to** and press the Move button. The list holds the nodes Proxmox itself says can take the guest.
 
 **A whole node:** in Nodes, pick the node and press **Empty this node**. BossMox shows where each running guest will go. Type the node's name to start. You can close the window and the moves carry on. **Stop after this one** lets the current move finish. When you're done, **Move everything back** on the node's Overview brings the guests home.
 

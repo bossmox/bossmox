@@ -6,7 +6,7 @@ A VM tries its disks, disc drives and network cards in an order each time it sta
 
 Two buttons are for one start only, without changing the order:
 
-- **Boot menu** (at the top of a stopped VM's page) starts it straight into its firmware's boot menu and opens the console, so you can pick a disc or the network this once.
+- **Boot menu** (under **More** at the top of a stopped VM's page) starts it straight into its firmware's boot menu and opens the console, so you can pick a disc or the network this once.
 - **Force BIOS** (in a running VM's console) restarts it into the same menu.
 
 ## How to use it
@@ -19,7 +19,7 @@ To change the order:
 
 To start from something else once:
 
-1. Shut the VM down and press **Boot menu**, or press **Force BIOS** in its console while it runs.
+1. Shut the VM down and choose **More**, then **Boot menu**, or press **Force BIOS** in its console while it runs.
 2. In the menu, pick the device with the arrow keys and Enter.
 
 ## What BossMox checks first
