@@ -13,14 +13,14 @@ Containers can't be paused or hibernated from BossMox: Proxmox's container check
 ## How to use it
 
 1. Open the VM in VMs and Containers.
-2. Press **Pause** or **Hibernate** at the top of its page. BossMox asks first and says what each does.
+2. Choose **Power** at the top of its page, then **Pause** or **Hibernate**. BossMox asks first and says what each does.
 3. Press **Resume** when you want it back.
 
 To do it to several VMs at once, use **Select** in the list (see "Several at once").
 
 ## What BossMox checks first
 
-- Only VMs are offered these buttons, and only when they're in a state that can take them: Pause on a running VM, Resume on a paused or hibernated one.
+- Only VMs are offered these choices, and only when they're in a state that can take them: Pause on a running VM, Resume on a paused or hibernated one.
 - The server checks again that it's a VM, so a container request is refused with a plain reason.
 - Each one runs with your own Proxmox sign-in, so Proxmox's permissions apply.
 
