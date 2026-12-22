@@ -7,7 +7,7 @@ HA keeps each protected guest the way it was last asked to: running, or off. A g
 So to switch off a protected guest and have it stay off, tell HA. BossMox does that for you:
 
 - **Turn off** in the guest's **High availability** section, and in the High availability app, asks HA to shut the guest down properly and keep it off until it's turned on again. You pick how long HA waits: 1, 3, 10 (the default) or 30 minutes. If the guest hasn't shut down by then, HA cuts its power, and anything unsaved is lost. A Windows guest installing updates as it shuts down can need the longer waits.
-- **Shut down** and **Force off** (under **Power**) at the top of a protected guest's page also go through HA. Shut down waits HA's own minute before it cuts the power, so for a guest that may take longer, use Turn off.
+- **Shut down** at the top of a protected guest's page, and **Force off** under **Power** beside it, also go through HA. Shut down waits HA's own minute before it cuts the power, so for a guest that may take longer, use Turn off.
 - **Pause HA** has HA leave the guest alone, for work that needs it off for a while or needs shutting down from inside. It can then be shut down any way, have hardware added (a TPM for Windows 11, say) and be started again, and HA won't step in. While HA is paused, HA also won't start it on another node if its node fails, so resume it when you're done.
 
 ## How to use it
