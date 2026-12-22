@@ -40,7 +40,7 @@ const detail = (await load("apps", "vms", "detail.js")) as { headActions: (v: Re
 const menu = (await load("core", "menu.js")) as {
   entry: (l: string, d?: Record<string, unknown>, o?: Record<string, unknown>) => string;
   menu: (id: string, l: string, e: string[]) => string;
-  opensLeft: (popRight: number, clipRight: number) => boolean;
+  opensLeft: (pop: { left: number; right: number }, anchorRight: number, clip: { left: number; right: number }) => boolean;
   refocus: (labels: string[], was: string | null) => number;
   keyFor: (key: string, w: { inMenu: boolean; repeat: boolean }) => string;
 };
@@ -149,8 +149,10 @@ test("review 0.3.11 L: every key the VM page's header uses is claimed by a modul
 });
 
 test("review 0.3.11 A: a menu opens leftward when it would pass the edge of the pane that clips it", () => {
-  assert.equal(menu.opensLeft(1004, 1000), true, "past the pane's edge, though well inside a 1440 px browser");
-  assert.equal(menu.opensLeft(980, 1000), false);
+  const pane = { left: 300, right: 1000 };
+  assert.equal(menu.opensLeft({ left: 804, right: 1004 }, 900, pane), true, "past the pane's edge, though well inside a 1440 px browser");
+  assert.equal(menu.opensLeft({ left: 780, right: 980 }, 880, pane), false);
+  assert.equal(menu.opensLeft({ left: 320, right: 1020 }, 400, pane), false, "fits neither way: left as is, not cut on the left");
 });
 
 test("review 0.3.11 C: after a redraw focus goes back to the same entry by name, never to another one by position", () => {

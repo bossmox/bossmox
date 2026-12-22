@@ -39,8 +39,12 @@ export function entry(label, data = {}, { danger = false, why = "" } = {}) {
 
 export const divider = `<hr role="separator">`;
 
-/** Whether a menu opens leftward: when its right edge would pass the edge of what clips it (review 0.3.11 A). */
-export const opensLeft = (popRight, clipRight) => popRight > clipRight - 8;
+/**
+ * Whether a menu opens leftward (review 0.3.11 A): when its right edge would pass the edge of the box that clips it, and
+ * opened leftward from its button's right edge it would still clear that box's left edge. If it fits neither way it
+ * stays as it is and its max-width does the rest.
+ */
+export const opensLeft = (pop, anchorRight, clip) => pop.right > clip.right - 8 && anchorRight - (pop.right - pop.left) >= clip.left + 8;
 
 /**
  * Which entry gets the keyboard after a redraw: the one that had it, by name. If it's gone the entries changed under
@@ -50,8 +54,9 @@ export const refocus = (labels, was) => (was == null ? -1 : labels.indexOf(was))
 
 /**
  * What a key does while a menu is open. `inMenu`: the key came from the menu or its button; anything else closes the
- * menu and the key goes on to where it was aimed (review 0.3.11 B). A held-down Enter or Space does nothing, so a key
- * repeat can't open a menu, choose an entry and confirm it (review 0.3.11 E).
+ * menu and the key goes on to where it was aimed (review 0.3.11 B). A held-down Enter or Space does nothing on a menu or
+ * its entries, so a key repeat can't open a menu and choose an entry (review 0.3.11 E). A dialog that an entry opens
+ * still takes a held Enter on its own button, as it always has (core/dialog.js, noted for a later release).
  */
 export function keyFor(key, { inMenu, repeat }) {
   if (!inMenu) return "close";
@@ -66,13 +71,19 @@ const parts = (id) => {
   const button = document.querySelector(`[data-menu="${CSS.escape(id)}"]`);
   return button ? { button, pop: button.nextElementSibling } : null;
 };
-/** The right edge of the nearest box that clips or scrolls the menu, or the browser's. */
-function clipEdge(el) {
+/**
+ * The left and right edges of the space the menu can show in: inside every box around it that clips or scrolls, and
+ * inside their scroll bars (clientLeft/clientWidth, not the outer box: review 0.3.11 round 2), and the browser's.
+ */
+export function clipBox(el) {
+  const box = { left: 0, right: window.innerWidth };
   for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
-    const o = getComputedStyle(n).overflowX;
-    if (o !== "visible") return Math.min(window.innerWidth, n.getBoundingClientRect().right);
+    if (getComputedStyle(n).overflowX === "visible") continue;
+    const r = n.getBoundingClientRect();
+    box.left = Math.max(box.left, r.left + n.clientLeft);
+    box.right = Math.min(box.right, r.left + n.clientLeft + n.clientWidth);
   }
-  return window.innerWidth;
+  return box;
 }
 
 function show(id, was) {
@@ -81,7 +92,7 @@ function show(id, was) {
   p.pop.hidden = false;
   p.button.setAttribute("aria-expanded", "true");
   p.pop.classList.remove("left");
-  if (opensLeft(p.pop.getBoundingClientRect().right, clipEdge(p.pop))) p.pop.classList.add("left");
+  if (opensLeft(p.pop.getBoundingClientRect(), p.button.getBoundingClientRect().right, clipBox(p.pop))) p.pop.classList.add("left");
   const list = items(p.pop);
   const at = refocus(list.map(labelOf), was);
   open = { id, focus: was };
@@ -103,9 +114,16 @@ export function closeMenu(back = false) {
 /** After a page redraws: the open menu is open again with the same entry focused, or its button has the keyboard again. */
 export function keepMenus() {
   if (open) {
-    if (parts(open.id)) show(open.id, open.focus);
+    const p = parts(open.id);
+    // A dialog that opened over the page (it makes the page inert) has the person now: the menu stays shut.
+    if (p && !p.button.closest("[inert]")) show(open.id, open.focus);
     else open = null;
-  } else if (onButton && document.activeElement === document.body) parts(onButton)?.button.focus();
+  } else if (onButton && document.activeElement === document.body) {
+    const p = parts(onButton);
+    // preventScroll: giving the keyboard back must not scroll the pane to the top while someone reads it.
+    if (p && !p.button.closest("[inert]")) p.button.focus({ preventScroll: true });
+    else onButton = null;
+  }
 }
 
 onClick("menu", (d) => {
@@ -135,11 +153,13 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("contextmenu", () => closeMenu());
 // A mouse press elsewhere takes the keyboard off a menu's button without a focus event, so the next redraw mustn't give
-// it back.
+// it back. A press on the open menu's divider or padding keeps the keyboard on its entry, so the arrows still work.
 document.addEventListener(
   "mousedown",
   (e) => {
     if (!e.target.closest?.("[data-menu]")) onButton = null;
+    const p = open && parts(open.id);
+    if (p?.pop.contains(e.target) && !e.target.closest('[role="menuitem"]')) e.preventDefault();
   },
   true,
 );
@@ -154,7 +174,8 @@ document.addEventListener("focusin", (e) => {
   else if (e.target !== p.button) closeMenu();
 });
 
-// Captured, so Esc closes the menu and not the window or dialog around it.
+// Captured, so the menu sees its keys before anything else on the page, and Esc closes only the menu (other Esc handlers,
+// such as the desktop's right-click menu, don't also act on it).
 document.addEventListener(
   "keydown",
   (e) => {

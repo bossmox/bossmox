@@ -61,7 +61,6 @@ export function headActions(v, nodes = cluster()?.nodes.length ?? 0) {
   const vm = v.type === "qemu";
   // A menu's id carries the guest's, so the memory of an open menu never follows the person to another guest.
   const m = (name) => `${name}-${id}`;
-  const btn = (label, attrs, primary = false) => `<button class="btn${primary ? " primary" : ""}" ${attrs}>${label}</button>`;
   const consoleBtn =
     vm && !v.paused && spiceDisplay(v)
       ? menu(m("vmconsole"), "Console", [entry("Console", { console: id }), entry("SPICE viewer", { spice: id })])

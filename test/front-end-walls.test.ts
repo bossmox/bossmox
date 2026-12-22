@@ -101,8 +101,8 @@ test("each button key is claimed by exactly one module", () => {
     }
   // Menu entries (core/menu.js entry()) carry their keys as { key: value } (0.3.11 review L).
   for (const f of files)
-    for (const call of (source.get(f) ?? "").matchAll(/\bentry\("[^"]*",\s*\{([^}]*)\}/g)) {
-      const keys = [...(call[1] ?? "").matchAll(/([a-z0-9]+):/g)].map((m) => m[1] ?? "");
+    for (const call of (source.get(f) ?? "").matchAll(/\bentry\([^,]+,\s*\{([^}]*)\}/g)) {
+      const keys = [...(call[1] ?? "").matchAll(/(?:^|,)\s*([a-z0-9]+)\s*:/g)].map((m) => m[1] ?? "");
       if (keys.length && !keys.some((k) => owner.has(k))) dead.push(`${f}: ${call[0].slice(0, 90)}`);
     }
   assert.deepEqual(dead, []);

@@ -36,7 +36,7 @@ On the Settings tab:
 2. **System information (SMBIOS)** sets the maker, product, version, serial number, SKU and family the system inside reads. Some software checks these. The VM's UUID isn't changed.
 3. **Processor types of your own** (in Settings): a processor type with the flags you choose, made once. Every VM can pick it in Processor type: one named fleet shows as `custom-fleet`. It's a way to give every VM the same processor on nodes of different ages.
 
-SPICE: set Display to SPICE (qxl) in Settings, shut the VM down and start it. Choosing **Console**, then **SPICE viewer**, then downloads a file that virt-viewer (Remote Viewer) opens.
+SPICE: set Display to SPICE (qxl) in Settings, shut the VM down and start it. Choose **Console**, then **SPICE viewer**: it downloads a file that virt-viewer (Remote Viewer) opens.
 
 ## What BossMox checks first
 
