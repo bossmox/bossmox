@@ -1,14 +1,16 @@
 /*
- * 0.3.12: a held key doesn't answer the dialog. public/core/dialog.js is loaded into a small stand-in page and its real
+ * 0.3.11 patch 1: a held key doesn't answer the dialog. public/core/dialog.js is loaded into a small stand-in page and its real
  * keydown handler runs: a repeated Enter or Space on a dialog's button is stopped while the dialog is up, a fresh press
- * is not, a held Space in a text field still types, and nothing is stopped once the dialog is closed.
+ * is not, a held Space in a text field still types, a button outside the dialog is left alone, and nothing is stopped
+ * once the dialog is closed. The handler must run in the capture phase, before the page's own key handlers.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-type Ev = { type: string; target: { tagName: string }; key: string; repeat: boolean; defaultPrevented: boolean; preventDefault(): void };
+type Target = { tagName: string; closest(s: string): unknown };
+type Ev = { type: string; target: Target; key: string; repeat: boolean; defaultPrevented: boolean; preventDefault(): void };
 
 const listeners: { type: string; fn: (e: Ev) => void; capture: boolean }[] = [];
 const classes = new Set<string>();
@@ -30,10 +32,11 @@ g.MutationObserver = class {
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
 await import(pathToFileURL(path.join(ROOT, "public", "core", "dialog.js")).href);
 
-function keydown(key: string, repeat: boolean, tagName = "BUTTON") {
+const dialogEl = { id: "dialog" };
+function keydown(key: string, repeat: boolean, tagName = "BUTTON", inDialog = true) {
   const e: Ev = {
     type: "keydown",
-    target: { tagName },
+    target: { tagName, closest: (s: string) => (s === "#dialog" && inDialog ? dialogEl : null) },
     key,
     repeat,
     defaultPrevented: false,
@@ -58,6 +61,16 @@ test("dialog up: a fresh press, other keys and text fields still work", () => {
   assert.equal(keydown("Tab", true), false);
   assert.equal(keydown(" ", true, "INPUT"), false);
   assert.equal(keydown("Enter", true, "TEXTAREA"), false);
+});
+
+test("the handler runs in the capture phase", () => {
+  assert.ok(listeners.some((l) => l.type === "keydown" && l.capture));
+  assert.ok(!listeners.some((l) => l.type === "keydown" && !l.capture));
+});
+
+test("dialog up: a held Enter on a button outside the dialog is left alone", () => {
+  classes.add("on");
+  assert.equal(keydown("Enter", true, "BUTTON", false), false);
 });
 
 test("dialog closed: a held Enter is left to the page", () => {

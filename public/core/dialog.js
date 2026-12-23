@@ -18,13 +18,14 @@ new MutationObserver(() => {
 /*
  * A held key doesn't answer the dialog (0.3.11, noted in its review). The dialog puts the keyboard on its last button,
  * often OK or Force off, and a key held down keeps sending presses: an Enter that chose a menu entry would go on to
- * press OK before the person had read the question. A repeated Enter or Space on a dialog's button does nothing; a
+ * press OK before the person had read the question. A repeated Enter or Space on the dialog's buttons does nothing; a
  * fresh press still does. Text fields are left alone, so holding Space still types spaces.
  */
 document.addEventListener(
   "keydown",
   (e) => {
-    if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target.tagName === "BUTTON" && $("#scrim").classList.contains("on")) e.preventDefault();
+    const held = e.repeat && (e.key === "Enter" || e.key === " ");
+    if (held && e.target.tagName === "BUTTON" && e.target.closest("#dialog") && $("#scrim").classList.contains("on")) e.preventDefault();
   },
   true,
 );

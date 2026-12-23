@@ -55,8 +55,8 @@ export const refocus = (labels, was) => (was == null ? -1 : labels.indexOf(was))
 /**
  * What a key does while a menu is open. `inMenu`: the key came from the menu or its button; anything else closes the
  * menu and the key goes on to where it was aimed (review 0.3.11 B). A held-down Enter or Space does nothing on a menu or
- * its entries, so a key repeat can't open a menu and choose an entry (review 0.3.11 E). A dialog that an entry opens
- * still takes a held Enter on its own button, as it always has (core/dialog.js, noted for a later release).
+ * its entries, so a key repeat can't open a menu and choose an entry (review 0.3.11 E). The dialog an entry opens ignores
+ * it too (core/dialog.js, 0.3.11 patch 1).
  */
 export function keyFor(key, { inMenu, repeat }) {
   if (!inMenu) return "close";
